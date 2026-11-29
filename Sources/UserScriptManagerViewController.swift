@@ -17,6 +17,7 @@ enum GMCookiePermission: String, CaseIterable, Codable {
 struct UserScriptMetadata {
     var name: String
     var match: String
+    var hasExplicitMatchRules: Bool
     var runAt: String
     var version: String?
     var namespace: String?
@@ -35,6 +36,7 @@ struct UserScript: Codable {
     var namespace: String?
     var updateURL: String?
     var downloadURL: String?
+    var excludedHosts: [String]?
 }
 
 struct RegisteredMenuCommand {
@@ -120,10 +122,86 @@ final class UserScriptStore {
         }
     }
 
+    func legacyMenuExcludedHosts(for script: UserScript) -> [String] {
+        guard script.excludedHosts == nil else { return [] }
+        let parsed = parseMetadata(from: script.code)
+        let codeExcludes = Set(
+            parsed.match.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { $0.hasPrefix("!") }
+        )
+        let rawParts = script.matchPattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var hosts: [String] = []
+        for part in rawParts where part.hasPrefix("!") {
+            let token = String(part.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !token.isEmpty,
+                  !token.contains("/"),
+                  !token.contains("*"),
+                  !token.contains(":"),
+                  !codeExcludes.contains("!\(token)") else {
+                continue
+            }
+            if !hosts.contains(token) {
+                hosts.append(token)
+            }
+        }
+        return hosts
+    }
+
+    func effectiveExcludedHosts(for script: UserScript) -> [String] {
+        if let explicit = script.excludedHosts {
+            return explicit
+        }
+        return legacyMenuExcludedHosts(for: script)
+    }
+
+    func resolvedMatchPattern(for script: UserScript, includeExcludedHosts: Bool = true) -> String {
+        let parsed = parseMetadata(from: script.code)
+        let basePattern: String
+        if parsed.hasExplicitMatchRules {
+            basePattern = parsed.match
+        } else {
+            let trimmed = script.matchPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+            basePattern = trimmed.isEmpty ? "*" : trimmed
+        }
+
+        guard includeExcludedHosts else {
+            return basePattern
+        }
+
+        let excludes = effectiveExcludedHosts(for: script)
+        guard !excludes.isEmpty else {
+            return basePattern
+        }
+
+        var parts = basePattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        for host in excludes {
+            let clean = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !clean.isEmpty else { continue }
+            let token = "!\(clean)"
+            if !parts.contains(where: { $0.lowercased() == token }) {
+                parts.append(token)
+            }
+        }
+
+        return parts.isEmpty ? "*" : parts.joined(separator: ", ")
+    }
+
     func isHostExcluded(_ host: String, for script: UserScript) -> Bool {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanHost.isEmpty else { return false }
-        let rawPatterns = script.matchPattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
+        for ex in effectiveExcludedHosts(for: script) {
+            if doesHost(cleanHost, matchPattern: ex) {
+                return true
+            }
+        }
+        let pattern = resolvedMatchPattern(for: script, includeExcludedHosts: true)
+        let rawPatterns = pattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let excludePatterns = rawPatterns.filter { $0.hasPrefix("!") }.map {
@@ -141,24 +219,20 @@ final class UserScriptStore {
     func excludeHost(_ host: String, for script: inout UserScript) {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanHost.isEmpty else { return }
-        let excludeToken = "!\(cleanHost)"
-        let parts = script.matchPattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        if parts.contains(where: { $0.lowercased() == excludeToken }) {
-            return
+        var list = effectiveExcludedHosts(for: script)
+        if !list.contains(where: { $0.lowercased() == cleanHost }) {
+            list.append(cleanHost)
         }
-        var updated = parts
-        if updated.isEmpty {
-            updated.append("*")
-        }
-        updated.append(excludeToken)
-        script.matchPattern = updated.joined(separator: ", ")
+        script.excludedHosts = list
     }
 
     func removeExcludedHost(_ host: String, for script: inout UserScript) {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanHost.isEmpty else { return }
+        var list = effectiveExcludedHosts(for: script)
+        list.removeAll { doesHost(cleanHost, matchPattern: $0) }
+        script.excludedHosts = list
+
         let parts = script.matchPattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -168,7 +242,12 @@ final class UserScriptStore {
             guard !ex.isEmpty else { return false }
             return !doesHost(cleanHost, matchPattern: ex)
         }
-        script.matchPattern = updated.isEmpty ? "*" : updated.joined(separator: ", ")
+        let parsed = parseMetadata(from: script.code)
+        if parsed.hasExplicitMatchRules {
+            script.matchPattern = parsed.match
+        } else {
+            script.matchPattern = updated.isEmpty ? "*" : updated.joined(separator: ", ")
+        }
     }
 
     func isScriptApplicableForPanel(script: UserScript, urlString: String) -> Bool {
@@ -182,7 +261,8 @@ final class UserScriptStore {
         let scriptEnabled = DomainSettingsStore.shared.getBool(domain: host, setting: "userScripts", defaultVal: true)
         if !scriptEnabled { return false }
 
-        let rawPatterns = script.matchPattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
+        let pattern = resolvedMatchPattern(for: script, includeExcludedHosts: false)
+        let rawPatterns = pattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
@@ -211,10 +291,28 @@ final class UserScriptStore {
         let doubleSlash = String(repeating: "/", count: 2)
 
         let lines = code.components(separatedBy: .newlines)
+        let hasHeaderMarker = lines.contains { line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix(doubleSlash) else { return false }
+            return String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines) == "==UserScript=="
+        }
+        var inHeaderBlock = !hasHeaderMarker
+
         for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.hasPrefix(doubleSlash) else { continue }
-            let content = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            let content = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if hasHeaderMarker {
+                if content == "==UserScript==" {
+                    inHeaderBlock = true
+                    continue
+                }
+                if content == "==/UserScript==" {
+                    if inHeaderBlock { break }
+                    continue
+                }
+                guard inHeaderBlock else { continue }
+            }
             guard content.hasPrefix("@") else { continue }
 
             let components = content.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
@@ -249,11 +347,13 @@ final class UserScriptStore {
         }
 
         let preferredName = nameMap["@name:zh-CN"] ?? nameMap["@name:zh"] ?? nameMap["@name:zh-TW"] ?? nameMap["@name"] ?? "未命名脚本"
-        let preferredMatch = matches.isEmpty ? "*" : matches.joined(separator: ", ")
+        let hasExplicitMatchRules = !matches.isEmpty
+        let preferredMatch = hasExplicitMatchRules ? matches.joined(separator: ", ") : "*"
 
         return UserScriptMetadata(
             name: preferredName,
             match: preferredMatch,
+            hasExplicitMatchRules: hasExplicitMatchRules,
             runAt: runAtVal,
             version: versionVal,
             namespace: namespaceVal,
@@ -346,12 +446,18 @@ final class UserScriptStore {
             return true
         }
 
-        let currentPath = url.path.lowercased()
+        var currentTarget = url.path.lowercased()
+        if targetPathPattern.contains("?"), let query = url.query, !query.isEmpty {
+            currentTarget += "?" + query.lowercased()
+        }
+        if targetPathPattern.contains("#"), let fragment = url.fragment, !fragment.isEmpty {
+            currentTarget += "#" + fragment.lowercased()
+        }
         let regexPattern = "^" + NSRegularExpression.escapedPattern(for: targetPathPattern)
             .replacingOccurrences(of: "\\*", with: ".*") + "$"
         if let regex = try? NSRegularExpression(pattern: regexPattern, options: []) {
-            let range = NSRange(location: 0, length: currentPath.utf16.count)
-            return regex.firstMatch(in: currentPath, options: [], range: range) != nil
+            let range = NSRange(location: 0, length: currentTarget.utf16.count)
+            return regex.firstMatch(in: currentTarget, options: [], range: range) != nil
         }
 
         return true
@@ -372,8 +478,11 @@ final class UserScriptStore {
         }
         p = p.trimmingCharacters(in: .whitespaces)
 
-        if p == "*" || p.isEmpty {
+        if p == "*" {
             return true
+        }
+        if p.isEmpty {
+            return false
         }
 
         if p.hasPrefix("*.") {
@@ -398,7 +507,8 @@ final class UserScriptStore {
         let scriptEnabled = DomainSettingsStore.shared.getBool(domain: host, setting: "userScripts", defaultVal: true)
         if !scriptEnabled { return false }
 
-        let rawPatterns = script.matchPattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
+        let pattern = resolvedMatchPattern(for: script, includeExcludedHosts: true)
+        let rawPatterns = pattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
@@ -734,7 +844,10 @@ final class UserScriptManagerViewController: UIViewController, UITableViewDataSo
         if query.isEmpty {
             filteredScripts = allScripts
         } else {
-            filteredScripts = allScripts.filter { $0.name.lowercased().contains(query) || $0.matchPattern.lowercased().contains(query) }
+            filteredScripts = allScripts.filter {
+                $0.name.lowercased().contains(query) ||
+                UserScriptStore.shared.resolvedMatchPattern(for: $0).lowercased().contains(query)
+            }
         }
         tableView.reloadData()
     }
@@ -914,7 +1027,7 @@ final class UserScriptRowCell: UITableViewCell {
 
     func configure(script: UserScript, index: Int) {
         nameLabel.text = script.name
-        matchLabel.text = "匹配: \(script.matchPattern)"
+        matchLabel.text = "匹配: \(UserScriptStore.shared.resolvedMatchPattern(for: script))"
         toggleSwitch.isOn = script.isEnabled
 
         let firstChar = String(script.name.prefix(1))
@@ -929,13 +1042,15 @@ final class UserScriptRowCell: UITableViewCell {
     }
 }
 
-final class UserScriptEditorViewController: UIViewController {
+final class UserScriptEditorViewController: UIViewController, UITextViewDelegate {
     private var script: UserScript?
     var onSave: ((UserScript) -> Void)?
 
-    private let nameField = UITextField()
-    private let matchField = UITextView()
-    private let textView = UITextView()
+    let nameField = UITextField()
+    let matchField = UITextView()
+    private let matchPlaceholderLabel = UILabel()
+    let textView = UITextView()
+    private var isMatchAutoSyncedFromCode = false
 
     init(script: UserScript?) {
         self.script = script
@@ -981,7 +1096,19 @@ final class UserScriptEditorViewController: UIViewController {
         matchField.textColor = .label
         matchField.autocapitalizationType = .none
         matchField.autocorrectionType = .no
+        matchField.spellCheckingType = .no
+        matchField.smartQuotesType = .no
+        matchField.smartDashesType = .no
+        matchField.smartInsertDeleteType = .no
         matchField.textContainerInset = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
+        matchField.delegate = self
+
+        matchPlaceholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        matchPlaceholderLabel.font = .systemFont(ofSize: 14)
+        matchPlaceholderLabel.textColor = .placeholderText
+        matchPlaceholderLabel.text = "匹配规则"
+        matchPlaceholderLabel.isUserInteractionEnabled = false
+        matchField.addSubview(matchPlaceholderLabel)
 
         textView.translatesAutoresizingMaskIntoConstraints = false
         textView.backgroundColor = .secondarySystemGroupedBackground
@@ -990,19 +1117,33 @@ final class UserScriptEditorViewController: UIViewController {
         textView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         textView.autocapitalizationType = .none
         textView.autocorrectionType = .no
+        textView.spellCheckingType = .no
+        textView.smartQuotesType = .no
+        textView.smartDashesType = .no
+        textView.smartInsertDeleteType = .no
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+        textView.delegate = self
 
         if let currentScript = script {
             nameField.text = currentScript.name
-            matchField.text = currentScript.matchPattern
             textView.text = currentScript.code
+            let parsed = UserScriptStore.shared.parseMetadata(from: currentScript.code)
+            if parsed.hasExplicitMatchRules {
+                matchField.text = parsed.match
+                isMatchAutoSyncedFromCode = true
+            } else {
+                let trimmedMatch = currentScript.matchPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+                matchField.text = (trimmedMatch == "*") ? "" : trimmedMatch
+                isMatchAutoSyncedFromCode = false
+            }
         } else {
             let defaultCode = "(function() {\n    'use strict';\n})();"
             textView.text = defaultCode
-            let parsed = UserScriptStore.shared.parseMetadata(from: defaultCode)
-            nameField.text = parsed.name == "未命名脚本" ? "" : parsed.name
-            matchField.text = parsed.match
+            nameField.text = ""
+            matchField.text = ""
+            isMatchAutoSyncedFromCode = false
         }
+        updateMatchPlaceholderVisibility()
 
         view.addSubview(nameField)
         view.addSubview(matchField)
@@ -1019,6 +1160,10 @@ final class UserScriptEditorViewController: UIViewController {
             matchField.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             matchField.heightAnchor.constraint(equalToConstant: 54),
 
+            matchPlaceholderLabel.topAnchor.constraint(equalTo: matchField.frameLayoutGuide.topAnchor, constant: 8),
+            matchPlaceholderLabel.leadingAnchor.constraint(equalTo: matchField.frameLayoutGuide.leadingAnchor, constant: 15),
+            matchPlaceholderLabel.trailingAnchor.constraint(equalTo: matchField.frameLayoutGuide.trailingAnchor, constant: -15),
+
             textView.topAnchor.constraint(equalTo: matchField.bottomAnchor, constant: 12),
             textView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             textView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
@@ -1026,26 +1171,67 @@ final class UserScriptEditorViewController: UIViewController {
         ])
     }
 
-    @objc private func handleSave() {
+    private func updateMatchPlaceholderVisibility() {
+        matchPlaceholderLabel.isHidden = !(matchField.text ?? "").isEmpty
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        if textView === matchField {
+            isMatchAutoSyncedFromCode = false
+            updateMatchPlaceholderVisibility()
+            return
+        }
+        if textView === self.textView {
+            let parsed = UserScriptStore.shared.parseMetadata(from: self.textView.text ?? "")
+            if parsed.hasExplicitMatchRules {
+                if matchField.text != parsed.match {
+                    matchField.text = parsed.match
+                }
+                isMatchAutoSyncedFromCode = true
+            } else if isMatchAutoSyncedFromCode {
+                matchField.text = ""
+                isMatchAutoSyncedFromCode = false
+            }
+            updateMatchPlaceholderVisibility()
+        }
+    }
+
+    @objc func handleSave() {
         let codeText = textView.text ?? ""
         var nameText = nameField.text?.trimmingCharacters(in: .whitespaces) ?? ""
-        var matchText = matchField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let manualMatchText = matchField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         let parsed = UserScriptStore.shared.parseMetadata(from: codeText)
         if nameText.isEmpty { nameText = parsed.name }
-        if matchText.isEmpty { matchText = parsed.match }
+
+        let finalMatchText: String
+        if parsed.hasExplicitMatchRules {
+            finalMatchText = parsed.match
+        } else if !manualMatchText.isEmpty {
+            finalMatchText = manualMatchText
+        } else {
+            finalMatchText = "*"
+        }
+
+        let preservedExcludedHosts: [String]?
+        if let existing = script {
+            preservedExcludedHosts = existing.excludedHosts ?? UserScriptStore.shared.legacyMenuExcludedHosts(for: existing)
+        } else {
+            preservedExcludedHosts = []
+        }
 
         let item = UserScript(
             id: script?.id ?? UUID().uuidString,
             name: nameText,
-            matchPattern: matchText,
+            matchPattern: finalMatchText,
             code: codeText,
             isEnabled: script?.isEnabled ?? true,
             runAt: parsed.runAt,
             version: parsed.version ?? script?.version,
             namespace: parsed.namespace ?? script?.namespace,
             updateURL: parsed.updateURL ?? script?.updateURL,
-            downloadURL: parsed.downloadURL ?? script?.downloadURL
+            downloadURL: parsed.downloadURL ?? script?.downloadURL,
+            excludedHosts: preservedExcludedHosts
         )
 
         onSave?(item)
