@@ -1100,6 +1100,7 @@ final class SimpleBrowserTests: XCTestCase {
         newEditor.textViewDidChange(newEditor.textView)
         XCTAssertEqual(newEditor.matchField.text, "https://*.example.com/watch?*, !https://admin.example.com/*")
 
+        newEditor.nameField.text = "缩放测试"
         var savedFromNew: UserScript?
         newEditor.onSave = { savedFromNew = $0 }
         newEditor.handleSave()
