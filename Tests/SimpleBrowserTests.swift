@@ -1100,7 +1100,6 @@ final class SimpleBrowserTests: XCTestCase {
         newEditor.textViewDidChange(newEditor.textView)
         XCTAssertEqual(newEditor.matchField.text, "https://*.example.com/watch?*, !https://admin.example.com/*")
 
-        newEditor.nameField.text = "缩放测试"
         var savedFromNew: UserScript?
         newEditor.onSave = { savedFromNew = $0 }
         newEditor.handleSave()
@@ -1159,8 +1158,29 @@ final class SimpleBrowserTests: XCTestCase {
             XCTAssertEqual(savedAfterManualDelete?.matchPattern, "https://newsite.org/*")
             XCTAssertEqual(savedAfterManualDelete?.excludedHosts, [])
             XCTAssertFalse(UserScriptStore.shared.isHostExcluded("m.example.com", for: savedAfterManualDelete!))
-            XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: savedAfterManualDelete!, urlString: "https://m.example.com/"))
+            XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: savedAfterManualDelete!, urlString: "https://newsite.org/"))
+            XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: savedAfterManualDelete!, urlString: "https://m.example.com/"))
         }
+
+        var wildcardExcluded = UserScript(
+            id: "wildcard-ex",
+            name: "通配符排除脚本",
+            matchPattern: "*://*/*",
+            code: "// ==UserScript==\n// @match *://*/*\n// ==/UserScript==",
+            isEnabled: true,
+            runAt: "document-start",
+            excludedHosts: ["m.example.com"]
+        )
+        let wildcardEditor = UserScriptEditorViewController(script: wildcardExcluded)
+        wildcardEditor.loadViewIfNeeded()
+        XCTAssertEqual(wildcardEditor.matchField.text, "*://*/*, !m.example.com")
+        wildcardEditor.matchField.text = "*://*/*"
+        wildcardEditor.textViewDidChange(wildcardEditor.matchField)
+        var savedWildcard: UserScript?
+        wildcardEditor.onSave = { savedWildcard = $0 }
+        wildcardEditor.handleSave()
+        XCTAssertEqual(savedWildcard?.excludedHosts, [])
+        XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: savedWildcard!, urlString: "https://m.example.com/"))
 
         if var updated = savedExisting {
             UserScriptStore.shared.removeExcludedHost("m.example.com", for: &updated)
