@@ -1126,7 +1126,7 @@ final class SimpleBrowserTests: XCTestCase {
 
         let existingEditor = UserScriptEditorViewController(script: staleScript)
         existingEditor.loadViewIfNeeded()
-        XCTAssertEqual(existingEditor.matchField.text, "https://*.example.com/watch?*, !https://admin.example.com/*")
+        XCTAssertEqual(existingEditor.matchField.text, "https://*.example.com/watch?*, !https://admin.example.com/*, !m.example.com")
 
         existingEditor.textView.text = """
         // ==UserScript==
@@ -1136,7 +1136,7 @@ final class SimpleBrowserTests: XCTestCase {
         // @match https://ignored.in.body/*
         """
         existingEditor.textViewDidChange(existingEditor.textView)
-        XCTAssertEqual(existingEditor.matchField.text, "https://newsite.org/*")
+        XCTAssertEqual(existingEditor.matchField.text, "https://newsite.org/*, !m.example.com")
 
         var savedExisting: UserScript?
         existingEditor.onSave = { savedExisting = $0 }
@@ -1144,11 +1144,43 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(savedExisting?.matchPattern, "https://newsite.org/*")
         XCTAssertEqual(savedExisting?.excludedHosts, ["m.example.com"])
 
+        if let savedWithExclude = savedExisting {
+            let removeExcludeEditor = UserScriptEditorViewController(script: savedWithExclude)
+            removeExcludeEditor.loadViewIfNeeded()
+            XCTAssertEqual(removeExcludeEditor.matchField.text, "https://newsite.org/*, !m.example.com")
+
+            removeExcludeEditor.matchField.text = "https://newsite.org/*"
+            removeExcludeEditor.textViewDidChange(removeExcludeEditor.matchField)
+
+            var savedAfterManualDelete: UserScript?
+            removeExcludeEditor.onSave = { savedAfterManualDelete = $0 }
+            removeExcludeEditor.handleSave()
+            XCTAssertEqual(savedAfterManualDelete?.matchPattern, "https://newsite.org/*")
+            XCTAssertEqual(savedAfterManualDelete?.excludedHosts, [])
+            XCTAssertFalse(UserScriptStore.shared.isHostExcluded("m.example.com", for: savedAfterManualDelete!))
+            XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: savedAfterManualDelete!, urlString: "https://m.example.com/"))
+        }
+
         if var updated = savedExisting {
             UserScriptStore.shared.removeExcludedHost("m.example.com", for: &updated)
             XCTAssertFalse(UserScriptStore.shared.isHostExcluded("m.example.com", for: updated))
             XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: updated, urlString: "https://newsite.org/index"))
         }
+
+        var pathExcludeScript = UserScript(
+            id: "path-ex",
+            name: "路径排除脚本",
+            matchPattern: "*://*/*",
+            code: "// ==UserScript==\n// @match *://*/*\n// @exclude https://example.com/login/*\n// ==/UserScript==",
+            isEnabled: true,
+            runAt: "document-end"
+        )
+        XCTAssertFalse(UserScriptStore.shared.isHostExcluded("example.com", for: pathExcludeScript))
+        XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: pathExcludeScript, urlString: "https://example.com/login/index"))
+        XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: pathExcludeScript, urlString: "https://example.com/home"))
+        UserScriptStore.shared.excludeHost("example.com", for: &pathExcludeScript)
+        XCTAssertTrue(UserScriptStore.shared.isHostExcluded("example.com", for: pathExcludeScript))
+        XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: pathExcludeScript, urlString: "https://example.com/home"))
 
         var legacyExcludedScript = UserScript(
             id: "legacy-ex",
@@ -1160,6 +1192,11 @@ final class SimpleBrowserTests: XCTestCase {
         )
         XCTAssertTrue(UserScriptStore.shared.isHostExcluded("legacy.example.com", for: legacyExcludedScript))
         XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: legacyExcludedScript, urlString: "https://legacy.example.com/page"))
+
+        let legacyEditor = UserScriptEditorViewController(script: legacyExcludedScript)
+        legacyEditor.loadViewIfNeeded()
+        XCTAssertEqual(legacyEditor.matchField.text, "*://*/*, !legacy.example.com")
+
         UserScriptStore.shared.removeExcludedHost("legacy.example.com", for: &legacyExcludedScript)
         XCTAssertFalse(UserScriptStore.shared.isHostExcluded("legacy.example.com", for: legacyExcludedScript))
         XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: legacyExcludedScript, urlString: "https://legacy.example.com/page"))
@@ -1167,13 +1204,15 @@ final class SimpleBrowserTests: XCTestCase {
         let plainEditor = UserScriptEditorViewController(script: nil)
         plainEditor.loadViewIfNeeded()
         plainEditor.nameField.text = "纯脚本"
-        plainEditor.matchField.text = "baidu.com"
+        plainEditor.matchField.text = "baidu.com, !tieba.baidu.com"
         plainEditor.textView.text = "console.log('plain');"
         var savedManual: UserScript?
         plainEditor.onSave = { savedManual = $0 }
         plainEditor.handleSave()
         XCTAssertEqual(savedManual?.matchPattern, "baidu.com")
+        XCTAssertEqual(savedManual?.excludedHosts, ["tieba.baidu.com"])
         XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: savedManual!, urlString: "https://www.baidu.com/"))
+        XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: savedManual!, urlString: "https://tieba.baidu.com/"))
         XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: savedManual!, urlString: "https://google.com/"))
 
         let emptyManualEditor = UserScriptEditorViewController(script: nil)
