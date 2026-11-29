@@ -1081,4 +1081,108 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertNotNil(encryptionField)
         XCTAssertFalse(encryptionField?.isSecureTextEntry ?? true)
     }
+
+    func testUserScriptCodeMatchTakesPrecedenceAndEditorSyncs() {
+        let newEditor = UserScriptEditorViewController(script: nil)
+        newEditor.loadViewIfNeeded()
+        XCTAssertEqual(newEditor.matchField.text, "")
+
+        let codeWithMatch = """
+        // ==UserScript==
+        // @name 缩放测试
+        // @match https://*.example.com/watch?*
+        // @exclude https://admin.example.com/*
+        // @run-at document-start
+        // ==/UserScript==
+        console.log('run');
+        """
+        newEditor.textView.text = codeWithMatch
+        newEditor.textViewDidChange(newEditor.textView)
+        XCTAssertEqual(newEditor.matchField.text, "https://*.example.com/watch?*, !https://admin.example.com/*")
+
+        var savedFromNew: UserScript?
+        newEditor.onSave = { savedFromNew = $0 }
+        newEditor.handleSave()
+        XCTAssertEqual(savedFromNew?.name, "缩放测试")
+        XCTAssertEqual(savedFromNew?.matchPattern, "https://*.example.com/watch?*, !https://admin.example.com/*")
+        XCTAssertEqual(savedFromNew?.runAt, "document-start")
+
+        var staleScript = UserScript(
+            id: "stale-id",
+            name: "旧脚本",
+            matchPattern: "*",
+            code: codeWithMatch,
+            isEnabled: true,
+            runAt: "document-start"
+        )
+        XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: staleScript, urlString: "https://m.example.com/watch?v=123"))
+        XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: staleScript, urlString: "https://other.com/watch?v=123"))
+        XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: staleScript, urlString: "https://admin.example.com/watch?v=123"))
+
+        UserScriptStore.shared.excludeHost("m.example.com", for: &staleScript)
+        XCTAssertTrue(UserScriptStore.shared.isHostExcluded("m.example.com", for: staleScript))
+        XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: staleScript, urlString: "https://m.example.com/watch?v=123"))
+        XCTAssertTrue(UserScriptStore.shared.isScriptApplicableForPanel(script: staleScript, urlString: "https://m.example.com/watch?v=123"))
+
+        let existingEditor = UserScriptEditorViewController(script: staleScript)
+        existingEditor.loadViewIfNeeded()
+        XCTAssertEqual(existingEditor.matchField.text, "https://*.example.com/watch?*, !https://admin.example.com/*")
+
+        existingEditor.textView.text = """
+        // ==UserScript==
+        // @name 旧脚本
+        // @match https://newsite.org/*
+        // ==/UserScript==
+        // @match https://ignored.in.body/*
+        """
+        existingEditor.textViewDidChange(existingEditor.textView)
+        XCTAssertEqual(existingEditor.matchField.text, "https://newsite.org/*")
+
+        var savedExisting: UserScript?
+        existingEditor.onSave = { savedExisting = $0 }
+        existingEditor.handleSave()
+        XCTAssertEqual(savedExisting?.matchPattern, "https://newsite.org/*")
+        XCTAssertEqual(savedExisting?.excludedHosts, ["m.example.com"])
+
+        if var updated = savedExisting {
+            UserScriptStore.shared.removeExcludedHost("m.example.com", for: &updated)
+            XCTAssertFalse(UserScriptStore.shared.isHostExcluded("m.example.com", for: updated))
+            XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: updated, urlString: "https://newsite.org/index"))
+        }
+
+        var legacyExcludedScript = UserScript(
+            id: "legacy-ex",
+            name: "旧排除脚本",
+            matchPattern: "*, !legacy.example.com",
+            code: "// ==UserScript==\n// @match *://*/*\n// ==/UserScript==",
+            isEnabled: true,
+            runAt: "document-end"
+        )
+        XCTAssertTrue(UserScriptStore.shared.isHostExcluded("legacy.example.com", for: legacyExcludedScript))
+        XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: legacyExcludedScript, urlString: "https://legacy.example.com/page"))
+        UserScriptStore.shared.removeExcludedHost("legacy.example.com", for: &legacyExcludedScript)
+        XCTAssertFalse(UserScriptStore.shared.isHostExcluded("legacy.example.com", for: legacyExcludedScript))
+        XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: legacyExcludedScript, urlString: "https://legacy.example.com/page"))
+
+        let plainEditor = UserScriptEditorViewController(script: nil)
+        plainEditor.loadViewIfNeeded()
+        plainEditor.nameField.text = "纯脚本"
+        plainEditor.matchField.text = "baidu.com"
+        plainEditor.textView.text = "console.log('plain');"
+        var savedManual: UserScript?
+        plainEditor.onSave = { savedManual = $0 }
+        plainEditor.handleSave()
+        XCTAssertEqual(savedManual?.matchPattern, "baidu.com")
+        XCTAssertTrue(UserScriptStore.shared.isScriptMatching(script: savedManual!, urlString: "https://www.baidu.com/"))
+        XCTAssertFalse(UserScriptStore.shared.isScriptMatching(script: savedManual!, urlString: "https://google.com/"))
+
+        let emptyManualEditor = UserScriptEditorViewController(script: nil)
+        emptyManualEditor.loadViewIfNeeded()
+        emptyManualEditor.nameField.text = "全站纯脚本"
+        emptyManualEditor.textView.text = "console.log('all');"
+        var savedFallback: UserScript?
+        emptyManualEditor.onSave = { savedFallback = $0 }
+        emptyManualEditor.handleSave()
+        XCTAssertEqual(savedFallback?.matchPattern, "*")
+    }
 }
