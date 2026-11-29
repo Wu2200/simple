@@ -623,6 +623,9 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
                     guard let self = self else { return }
                     if let idx = existingIndex, scripts.indices.contains(idx) {
                         var existing = scripts[idx]
+                        if existing.excludedHosts == nil {
+                            existing.excludedHosts = UserScriptStore.shared.legacyMenuExcludedHosts(for: existing)
+                        }
                         existing.name = metadata.name
                         existing.matchPattern = metadata.match
                         existing.code = code
