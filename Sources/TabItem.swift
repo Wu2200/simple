@@ -1163,12 +1163,13 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         let runAtMode = (script.runAt ?? "document-idle").lowercased()
         let runAtLiteral = javascriptStringLiteral(runAtMode)
         let escapedCode = script.code
-        let isAllUrls = script.matchPattern == "*" || script.matchPattern == "<all_urls>"
+        let effectiveMatchPattern = UserScriptStore.shared.resolvedMatchPattern(for: script)
+        let isAllUrls = effectiveMatchPattern == "*" || effectiveMatchPattern == "<all_urls>"
         let matchCheckJS: String
         if isAllUrls {
             matchCheckJS = "true"
         } else {
-            let rawParts = script.matchPattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
+            let rawParts = effectiveMatchPattern.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             let partsData = (try? JSONSerialization.data(withJSONObject: rawParts, options: [])) ?? Data()
@@ -1178,12 +1179,17 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
                 var currentUrl = window.location.href;
                 var currentHost = window.location.hostname.toLowerCase();
                 var currentPath = window.location.pathname.toLowerCase();
+                var currentSearch = (window.location.search || '').toLowerCase();
+                var currentHash = (window.location.hash || '').toLowerCase();
                 var patterns = \(partsJSON);
                 function matchHost(h, pat) {
-                    if (pat === '*' || pat === '<all_urls>' || !pat) return true;
-                    if (pat.indexOf('://') !== -1) pat = pat.split('://')[1];
+                    if (pat === '*' || pat === '<all_urls>') return true;
+                    var schemeIdx = pat.indexOf('://');
+                    if (schemeIdx !== -1) pat = pat.substring(schemeIdx + 3);
                     if (pat.indexOf('/') !== -1) pat = pat.split('/')[0];
                     pat = pat.trim().toLowerCase();
+                    if (pat === '*') return true;
+                    if (!pat) return false;
                     if (pat.indexOf('*.') === 0) {
                         var s = pat.substring(2);
                         return h === s || h.endsWith('.' + s);
@@ -1197,7 +1203,8 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
                 function matchUrl(u, rawPat) {
                     var pat = rawPat.trim().toLowerCase();
                     if (pat === '*' || pat === '<all_urls>') return true;
-                    if (pat.indexOf('://') !== -1) pat = pat.split('://')[1];
+                    var schemeIdx = pat.indexOf('://');
+                    if (schemeIdx !== -1) pat = pat.substring(schemeIdx + 3);
                     var patHost = pat;
                     var patPath = null;
                     var slashIdx = pat.indexOf('/');
@@ -1207,9 +1214,12 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
                     }
                     if (!matchHost(currentHost, patHost)) return false;
                     if (!patPath || patPath === '/*' || patPath === '/') return true;
+                    var targetPath = currentPath;
+                    if (patPath.indexOf('?') !== -1) targetPath += currentSearch;
+                    if (patPath.indexOf('#') !== -1) targetPath += currentHash;
                     var regStr = '^' + patPath.replace(/[.+?^${}()|[\\]\\\\]/g, '\\\\$&').replace(/\\*/g, '.*') + '$';
                     try {
-                        return new RegExp(regStr).test(currentPath);
+                        return new RegExp(regStr).test(targetPath);
                     } catch(e) {
                         return true;
                     }
