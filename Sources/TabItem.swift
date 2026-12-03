@@ -100,6 +100,9 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     private var lastNewTabRequestedURL: URL?
     private var lastNewTabRequestedTime: TimeInterval = 0
     private var lastAppliedAdBlockActive: Bool?
+    private(set) var cachedUserScriptCount: Int = 0
+    private(set) var cachedUserScriptChars: Int = 0
+    private var installedScriptsSignature: String?
     private var homeReturnURL: URL?
     private var homeReturnTitle: String?
     private var wasFailurePageWhenReturnedHome = false
@@ -136,12 +139,19 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         if (window.__simple_history_hooked__) return;
         window.__simple_history_hooked__ = true;
 
+        var lastSentHref = '';
+        var lastSentTitle = '';
         function notifyUrlChange() {
             try {
                 if (window !== window.top) return;
+                var href = window.location.href || '';
+                var title = document.title || '';
+                if (href === lastSentHref && title === lastSentTitle) return;
+                lastSentHref = href;
+                lastSentTitle = title;
                 window.webkit.messageHandlers.HistoryBridge.postMessage({
-                    url: window.location.href,
-                    title: document.title || ''
+                    url: href,
+                    title: title
                 });
             } catch(e) {}
         }
@@ -801,6 +811,13 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
             object: nil
         )
 
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePerformanceBoostUpdatedNotification(_:)),
+            name: PerformanceBoostManager.didUpdateNotification,
+            object: nil
+        )
+
         AdBlockManager.shared.attach(to: webView)
 
         webView.navigationDelegate = self
@@ -1031,19 +1048,46 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         }
     }
 
+    private static let cachedCoreHistoryScript = WKUserScript(
+        source: coreHistoryScriptSource,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true
+    )
+    private static let cachedCoreResourceScript = WKUserScript(
+        source: coreResourceScriptSource,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true
+    )
+    private static let cachedCoreDownloadScript = WKUserScript(
+        source: coreDownloadScriptSource,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: false
+    )
+    private static let cachedCoreContextMenuScript = WKUserScript(
+        source: coreContextMenuScriptSource,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: false
+    )
+    private static let cachedStaticBaseScriptsBytes: Int = (
+        coreHistoryScriptSource.utf8.count +
+        coreResourceScriptSource.utf8.count +
+        coreDownloadScriptSource.utf8.count +
+        coreContextMenuScriptSource.utf8.count
+    )
+
     @objc private func handleAdBlockRulesAppliedNotification(_ notification: Notification) {
         guard let targetWebView = notification.object as? WKWebView, targetWebView == self.webView else { return }
         let host = (notification.userInfo?["host"] as? String) ?? navigationActionURL?.host ?? url?.host ?? webView.url?.host
         lastAppliedAdBlockActive = AdBlockManager.shared.shouldBlock(for: host)
-        rebuildUserContentScripts(forHost: host)
+        rebuildUserContentScripts(forHost: host, force: true)
     }
 
     @objc private func handleUserScriptsUpdatedNotification(_ notification: Notification) {
         if Thread.isMainThread {
-            rebuildUserContentScripts()
+            rebuildUserContentScripts(force: true)
         } else {
             DispatchQueue.main.async { [weak self] in
-                self?.rebuildUserContentScripts()
+                self?.rebuildUserContentScripts(force: true)
             }
         }
     }
@@ -1059,8 +1103,22 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         }
     }
 
+    @objc private func handlePerformanceBoostUpdatedNotification(_ notification: Notification) {
+        let targetHost = notification.userInfo?["host"] as? String
+        let apply = { [weak self] in
+            guard let self = self else { return }
+            let effectiveHost = targetHost ?? self.navigationActionURL?.host ?? self.url?.host ?? self.webView.url?.host
+            self.rebuildUserContentScripts(forHost: effectiveHost, force: false)
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
     func applyDebugMonitoringState(enabled: Bool) {
-        rebuildUserContentScripts()
+        rebuildUserContentScripts(force: false)
         guard !isOnHome, !isDisplayingFailurePage, let currentURL = webView.url, currentURL.absoluteString != "about:blank" else {
             return
         }
@@ -1076,92 +1134,99 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         if lastAppliedAdBlockActive != shouldBlock {
             lastAppliedAdBlockActive = shouldBlock
             AdBlockManager.shared.applyRules(to: webView, targetHost: host)
+        } else {
+            rebuildUserContentScripts(forHost: host, force: false)
         }
     }
 
     private func ensureCoreScripts() {
-        ensureBaseCoreScripts()
-        syncDocumentStartUserScripts()
+        rebuildUserContentScripts(force: false)
     }
 
-    private func ensureBaseCoreScripts() {
-        let controller = webView.configuration.userContentController
+    private func computeScriptsSignature(
+        host: String?,
+        allowUserScripts: Bool,
+        activeDocStartScripts: [UserScript]
+    ) -> String {
+        let normalizedHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let adBlockActive = AdBlockManager.shared.shouldBlock(for: host)
+        let adBlockGen = AdBlockManager.shared.currentCosmeticGeneration()
+        let includeGeneric = PerformanceBoostManager.shared.shouldIncludeGenericAdBlockCSS(forHost: host)
+        let boostSig = PerformanceBoostManager.shared.boostSignature(forHost: host)
+        let debugOn = PerformanceDebugManager.shared.isEnabled
+        let dsSig = allowUserScripts
+            ? activeDocStartScripts.map { "\($0.id):\($0.code.utf8.count):\($0.matchPattern.utf8.count)" }.joined(separator: ",")
+            : "off"
+        return "\(normalizedHost)|ab:\(adBlockActive ? 1 : 0):\(adBlockGen):\(includeGeneric ? 1 : 0)|boost:\(boostSig)|dbg:\(debugOn ? 1 : 0)|ds:\(dsSig)"
+    }
 
-        let hasHistory = controller.userScripts.contains { $0.source.contains("__simple_history_hooked__") }
-        if !hasHistory {
-            let script = WKUserScript(
-                source: Self.coreHistoryScriptSource,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
-            )
-            controller.addUserScript(script)
-        }
-
-        let hasResource = controller.userScripts.contains { $0.source.contains("__simple_resource_tracker__") }
-        if !hasResource {
-            let script = WKUserScript(
-                source: Self.coreResourceScriptSource,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
-            )
-            controller.addUserScript(script)
-        }
-
-        let hasGMPolyfill = controller.userScripts.contains { $0.source.contains("__gm_polyfilled__") }
-        if !hasGMPolyfill {
-            let script = WKUserScript(
-                source: Self.makeCoreGMPolyfillScriptSource(bridgeToken: gmBridgeToken),
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false
-            )
-            controller.addUserScript(script)
-        }
-
-        let hasDownload = controller.userScripts.contains { $0.source.contains("__simple_download_hooked__") }
-        if !hasDownload {
-            let script = WKUserScript(
-                source: Self.coreDownloadScriptSource,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false
-            )
-            controller.addUserScript(script)
-        }
-
-        let hasCustomCallout = controller.userScripts.contains { $0.source.contains("__simple_custom_callout_injected__") }
-        if !hasCustomCallout {
-            let script = WKUserScript(
-                source: Self.coreContextMenuScriptSource,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false
-            )
-            controller.addUserScript(script)
-        }
-
-        if PerformanceDebugManager.shared.isEnabled {
-            let hasDebugProbe = controller.userScripts.contains { $0.source.contains(PerformanceDebugManager.probeScriptIdentifier) }
-            if !hasDebugProbe {
-                controller.addUserScript(PerformanceDebugManager.makeProbeUserScript())
+    private func rebuildUserContentScripts(forHost explicitHost: String? = nil, force: Bool = false) {
+        let effectiveHost = explicitHost ?? navigationActionURL?.host ?? url?.host ?? webView.url?.host
+        let allowUserScripts = PerformanceBoostManager.shared.shouldAllowUserScripts(forHost: effectiveHost)
+        let activeDocStartScripts: [UserScript]
+        if allowUserScripts {
+            activeDocStartScripts = UserScriptStore.shared.loadScripts().filter { script in
+                guard script.isEnabled else { return false }
+                let runAt = script.runAt?.lowercased() ?? ""
+                return runAt == "document-start"
             }
+        } else {
+            activeDocStartScripts = []
         }
-    }
 
-    private func rebuildUserContentScripts(forHost explicitHost: String? = nil) {
+        let signature = computeScriptsSignature(
+            host: effectiveHost,
+            allowUserScripts: allowUserScripts,
+            activeDocStartScripts: activeDocStartScripts
+        )
+        if !force && installedScriptsSignature == signature {
+            return
+        }
+
         PerformanceDebugManager.shared.incrementCounter("rebuildScripts")
         let controller = webView.configuration.userContentController
-        let effectiveHost = explicitHost ?? navigationActionURL?.host ?? url?.host ?? webView.url?.host
         controller.removeAllUserScripts()
-        ensureBaseCoreScripts()
 
-        let cosmeticScripts = AdBlockManager.shared.activeCosmeticScripts(for: effectiveHost)
-        for script in cosmeticScripts {
+        var totalCount = 0
+        var totalChars = 0
+
+        let boostScripts = PerformanceBoostManager.shared.activeUserScripts(forHost: effectiveHost)
+        for script in boostScripts {
             controller.addUserScript(script)
+            totalCount += 1
+            totalChars += script.source.utf8.count
         }
 
-        let activeDocStartScripts = UserScriptStore.shared.loadScripts().filter { script in
-            guard script.isEnabled else { return false }
-            let runAt = script.runAt?.lowercased() ?? ""
-            return runAt == "document-start"
+        controller.addUserScript(Self.cachedCoreHistoryScript)
+        controller.addUserScript(Self.cachedCoreResourceScript)
+        let gmSource = Self.makeCoreGMPolyfillScriptSource(bridgeToken: gmBridgeToken)
+        controller.addUserScript(WKUserScript(
+            source: gmSource,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        ))
+        controller.addUserScript(Self.cachedCoreDownloadScript)
+        controller.addUserScript(Self.cachedCoreContextMenuScript)
+        totalCount += 5
+        totalChars += Self.cachedStaticBaseScriptsBytes + gmSource.utf8.count
+
+        if PerformanceDebugManager.shared.isEnabled {
+            controller.addUserScript(PerformanceDebugManager.makeProbeUserScript())
+            totalCount += 1
+            totalChars += PerformanceDebugManager.probeScriptSource.utf8.count
         }
+
+        let includeGeneric = PerformanceBoostManager.shared.shouldIncludeGenericAdBlockCSS(forHost: effectiveHost)
+        let cosmeticResult = AdBlockManager.shared.activeCosmeticScriptsWithByteCount(
+            for: effectiveHost,
+            includeGeneric: includeGeneric
+        )
+        for script in cosmeticResult.scripts {
+            controller.addUserScript(script)
+            totalCount += 1
+        }
+        totalChars += cosmeticResult.totalUTF8Bytes
+
         for script in activeDocStartScripts {
             let tag = "__userscript_ds_\(script.id)__"
             let wrapped = wrapUserScriptForInjection(script: script, identifierTag: tag)
@@ -1171,32 +1236,13 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
                 forMainFrameOnly: false
             )
             controller.addUserScript(userScript)
-        }
-    }
-
-    private func syncDocumentStartUserScripts() {
-        let controller = webView.configuration.userContentController
-        let allScripts = UserScriptStore.shared.loadScripts()
-        let activeDocStartScripts = allScripts.filter { script in
-            guard script.isEnabled else { return false }
-            let runAt = script.runAt?.lowercased() ?? ""
-            return runAt == "document-start"
+            totalCount += 1
+            totalChars += wrapped.utf8.count
         }
 
-        let expectedTags = Set(activeDocStartScripts.map { "__userscript_ds_\($0.id)__" })
-        var currentTags = Set<String>()
-        for us in controller.userScripts {
-            for script in allScripts {
-                let tag = "__userscript_ds_\(script.id)__"
-                if us.source.contains(tag) {
-                    currentTags.insert(tag)
-                }
-            }
-        }
-
-        if currentTags != expectedTags {
-            rebuildUserContentScripts()
-        }
+        cachedUserScriptCount = totalCount
+        cachedUserScriptChars = totalChars
+        installedScriptsSignature = signature
     }
 
     private func javascriptStringLiteral(_ value: String) -> String {
@@ -2194,6 +2240,9 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         let currentUrlStr = url?.absoluteString ?? webView.url?.absoluteString ?? ""
         guard !currentUrlStr.isEmpty, currentUrlStr != "about:blank" else { return }
 
+        let currentHost = url?.host ?? webView.url?.host
+        guard PerformanceBoostManager.shared.shouldAllowUserScripts(forHost: currentHost) else { return }
+
         let candidates = UserScriptStore.shared.loadScripts().filter {
             ($0.runAt?.lowercased() ?? "document-idle") != "document-start"
         }
@@ -2223,7 +2272,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         hasInjectedScriptsForCurrentPage = false
         injectedRuntimeScriptIDs.removeAll()
         registeredCommands.removeAll()
-        rebuildUserContentScripts()
+        rebuildUserContentScripts(force: true)
         webView.reload()
     }
     func updateSnapshot(completion: (() -> Void)? = nil) {
