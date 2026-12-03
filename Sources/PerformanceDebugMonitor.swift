@@ -2310,7 +2310,7 @@ final class FloatingDebugOverlayView: UIView {
     private(set) var isExpanded = false
 
     var isUserInteracting: Bool {
-        contentTextView.isDragging || contentTextView.isDecelerating || isDraggingPanel
+        contentTextView.isTracking || contentTextView.isDragging || contentTextView.isDecelerating || isDraggingPanel
     }
 
     var onCopyTapped: ((@escaping (Bool) -> Void) -> Void)?
@@ -2623,8 +2623,10 @@ final class FloatingDebugOverlayView: UIView {
         renderSelectedSegment()
     }
 
-    private func renderSelectedSegment() {
-        guard !contentTextView.isDragging, !contentTextView.isDecelerating else { return }
+    private func renderSelectedSegment(resetScroll: Bool = false) {
+        if !resetScroll && isUserInteracting {
+            return
+        }
         guard let device = lastDevice, let native = lastNative, let web = lastWebSnapshot else { return }
 
         let text: String
@@ -2642,11 +2644,14 @@ final class FloatingDebugOverlayView: UIView {
         if contentTextView.text == text {
             return
         }
-        let savedOffset = contentTextView.contentOffset
+        let savedOffset = resetScroll ? .zero : contentTextView.contentOffset
         contentTextView.text = text
-        contentTextView.layoutIfNeeded()
-        let maxOffsetY = max(0, contentTextView.contentSize.height - contentTextView.bounds.height)
-        contentTextView.contentOffset = CGPoint(x: 0, y: min(savedOffset.y, maxOffsetY))
+        if savedOffset.y > 0 {
+            let maxOffsetY = max(0, contentTextView.contentSize.height - contentTextView.bounds.height)
+            contentTextView.setContentOffset(CGPoint(x: 0, y: min(savedOffset.y, maxOffsetY)), animated: false)
+        } else if resetScroll {
+            contentTextView.setContentOffset(.zero, animated: false)
+        }
     }
 
     private func formatOverviewText(
@@ -2815,7 +2820,7 @@ final class FloatingDebugOverlayView: UIView {
     }
 
     @objc private func handleSegmentChanged() {
-        renderSelectedSegment()
+        renderSelectedSegment(resetScroll: true)
     }
 
     @objc private func handleQuickCopy() {
