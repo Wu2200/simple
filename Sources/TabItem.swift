@@ -1160,13 +1160,12 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         let normalizedHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let adBlockActive = AdBlockManager.shared.shouldBlock(for: host)
         let adBlockGen = AdBlockManager.shared.currentCosmeticGeneration()
-        let includeGeneric = PerformanceBoostManager.shared.shouldIncludeGenericAdBlockCSS(forHost: host)
         let boostSig = PerformanceBoostManager.shared.boostSignature(forHost: host)
         let debugOn = PerformanceDebugManager.shared.isEnabled
         let dsSig = allowUserScripts
             ? activeDocStartScripts.map { "\($0.id):\($0.code.utf8.count):\($0.matchPattern.utf8.count)" }.joined(separator: ",")
             : "off"
-        return "\(normalizedHost)|ab:\(adBlockActive ? 1 : 0):\(adBlockGen):\(includeGeneric ? 1 : 0)|boost:\(boostSig)|dbg:\(debugOn ? 1 : 0)|ds:\(dsSig)"
+        return "\(normalizedHost)|ab:\(adBlockActive ? 1 : 0):\(adBlockGen)|boost:\(boostSig)|dbg:\(debugOn ? 1 : 0)|ds:\(dsSig)"
     }
 
     private func rebuildUserContentScripts(forHost explicitHost: String? = nil, force: Bool = false) {
@@ -1225,10 +1224,9 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
             totalChars += PerformanceDebugManager.probeScriptSource.utf8.count
         }
 
-        let includeGeneric = PerformanceBoostManager.shared.shouldIncludeGenericAdBlockCSS(forHost: effectiveHost)
         let cosmeticResult = AdBlockManager.shared.activeCosmeticScriptsWithByteCount(
             for: effectiveHost,
-            includeGeneric: includeGeneric
+            includeGeneric: true
         )
         for script in cosmeticResult.scripts {
             controller.addUserScript(script)
