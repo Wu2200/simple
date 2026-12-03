@@ -204,63 +204,76 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         if (window.__simple_resource_tracker__) return;
         window.__simple_resource_tracker__ = true;
 
-        function reportHosts(hosts) {
-            if (!hosts || hosts.length === 0) return;
+        var reported = {};
+        var pending = [];
+        var flushTimer = null;
+
+        function flushHosts() {
+            flushTimer = null;
+            if (pending.length === 0) return;
+            var batch = pending;
+            pending = [];
             try {
                 window.webkit.messageHandlers.ResourceBridge.postMessage({
                     main: window.location.hostname,
-                    resources: hosts
+                    resources: batch
                 });
             } catch(e) {}
         }
 
-        var reported = {};
-        function scanResources() {
+        function queueHost(urlStr) {
+            if (!urlStr) return;
             try {
-                var found = [];
-                var entries = performance.getEntriesByType('resource');
-                for (var i = 0; i < entries.length; i++) {
-                    try {
-                        var h = new URL(entries[i].name).hostname;
-                        if (h && !reported[h]) {
-                            reported[h] = true;
-                            found.push(h);
-                        }
-                    } catch(e) {}
-                }
-                var nodes = document.querySelectorAll('script[src], link[href], img[src], video[src], audio[src], iframe[src], source[src]');
-                for (var j = 0; j < nodes.length; j++) {
-                    try {
-                        var src = nodes[j].src || nodes[j].href;
-                        if (src) {
-                            var h2 = new URL(src).hostname;
-                            if (h2 && !reported[h2]) {
-                                reported[h2] = true;
-                                found.push(h2);
-                            }
-                        }
-                    } catch(e) {}
-                }
-                if (found.length > 0) {
-                    reportHosts(found);
+                var h = new URL(urlStr, window.location.href).hostname;
+                if (h && !reported[h]) {
+                    reported[h] = true;
+                    pending.push(h);
                 }
             } catch(e) {}
         }
 
+        function scheduleFlush() {
+            if (pending.length > 0 && !flushTimer) {
+                flushTimer = setTimeout(flushHosts, 600);
+            }
+        }
+
+        function scanPerformanceEntries(entries) {
+            if (!entries || entries.length === 0) return;
+            for (var i = 0; i < entries.length; i++) {
+                queueHost(entries[i].name);
+            }
+            scheduleFlush();
+        }
+
+        function scanDomResources() {
+            try {
+                var nodes = document.querySelectorAll('script[src], link[href], img[src], video[src], audio[src], iframe[src], source[src]');
+                for (var j = 0; j < nodes.length; j++) {
+                    queueHost(nodes[j].src || nodes[j].href);
+                }
+                scheduleFlush();
+            } catch(e) {}
+        }
+
+        function initialScan() {
+            try {
+                scanPerformanceEntries(performance.getEntriesByType('resource'));
+            } catch(e) {}
+            scanDomResources();
+        }
+
         if (window.PerformanceObserver) {
             try {
-                var observer = new PerformanceObserver(function() {
-                    scanResources();
+                var observer = new PerformanceObserver(function(list) {
+                    scanPerformanceEntries(list.getEntries());
                 });
                 observer.observe({ entryTypes: ['resource'] });
             } catch(e) {}
         }
 
-        document.addEventListener('DOMContentLoaded', scanResources);
-        window.addEventListener('load', scanResources);
-        setTimeout(scanResources, 600);
-        setTimeout(scanResources, 2000);
-        setTimeout(scanResources, 4500);
+        document.addEventListener('DOMContentLoaded', initialScan, { once: true });
+        window.addEventListener('load', initialScan, { once: true });
     })();
     """
 
@@ -735,7 +748,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         let userContentController: WKUserContentController
         if passedConfig != nil {
             userContentController = configuration.userContentController
-            for name in ["GM", "DownloadBridge", "ContextMenuBridge", "HistoryBridge", "ResourceBridge"] {
+            for name in ["GM", "DownloadBridge", "ContextMenuBridge", "HistoryBridge", "ResourceBridge", "DebugBridge"] {
                 userContentController.removeScriptMessageHandler(forName: name)
             }
         } else {
@@ -758,6 +771,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         userContentController.add(WeakScriptMessageHandler(target: self), name: "ContextMenuBridge")
         userContentController.add(WeakScriptMessageHandler(target: self), name: "HistoryBridge")
         userContentController.add(WeakScriptMessageHandler(target: self), name: "ResourceBridge")
+        userContentController.add(WeakScriptMessageHandler(target: self), name: "DebugBridge")
 
         NotificationCenter.default.addObserver(
             self,
@@ -777,6 +791,13 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
             self,
             selector: #selector(handleMemoryWarningNotification),
             name: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDebugModeToggledNotification(_:)),
+            name: PerformanceDebugManager.didToggleNotification,
             object: nil
         )
 
@@ -1027,6 +1048,29 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         }
     }
 
+    @objc private func handleDebugModeToggledNotification(_ notification: Notification) {
+        let enabled = PerformanceDebugManager.shared.isEnabled
+        if Thread.isMainThread {
+            applyDebugMonitoringState(enabled: enabled)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.applyDebugMonitoringState(enabled: enabled)
+            }
+        }
+    }
+
+    func applyDebugMonitoringState(enabled: Bool) {
+        rebuildUserContentScripts()
+        guard !isOnHome, !isDisplayingFailurePage, let currentURL = webView.url, currentURL.absoluteString != "about:blank" else {
+            return
+        }
+        if enabled {
+            webView.evaluateJavaScript(PerformanceDebugManager.probeScriptSource, completionHandler: nil)
+        } else {
+            webView.evaluateJavaScript("if (window.__simple_debug_probe__) { window.__simple_debug_probe__.stop(); }", completionHandler: nil)
+        }
+    }
+
     private func syncAdBlockStateIfNeeded(forHost host: String?) {
         let shouldBlock = AdBlockManager.shared.shouldBlock(for: host)
         if lastAppliedAdBlockActive != shouldBlock {
@@ -1092,9 +1136,17 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
             )
             controller.addUserScript(script)
         }
+
+        if PerformanceDebugManager.shared.isEnabled {
+            let hasDebugProbe = controller.userScripts.contains { $0.source.contains(PerformanceDebugManager.probeScriptIdentifier) }
+            if !hasDebugProbe {
+                controller.addUserScript(PerformanceDebugManager.makeProbeUserScript())
+            }
+        }
     }
 
     private func rebuildUserContentScripts(forHost explicitHost: String? = nil) {
+        PerformanceDebugManager.shared.incrementCounter("rebuildScripts")
         let controller = webView.configuration.userContentController
         let effectiveHost = explicitHost ?? navigationActionURL?.host ?? url?.host ?? webView.url?.host
         controller.removeAllUserScripts()
@@ -1443,6 +1495,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "ContextMenuBridge")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "HistoryBridge")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "ResourceBridge")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "DebugBridge")
         webView.load(URLRequest(url: URL(string: "about:blank")!))
         webView.removeFromSuperview()
         snapshot = nil
@@ -1559,7 +1612,13 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "DebugBridge" {
+            PerformanceDebugManager.shared.handleWebDebugMessage(message.body)
+            return
+        }
+
         if message.name == "ResourceBridge" {
+            PerformanceDebugManager.shared.incrementCounter("resourceBridge")
             guard let body = message.body as? [String: Any],
                   let mainHost = body["main"] as? String,
                   let resources = body["resources"] as? [String] else { return }
@@ -1568,6 +1627,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         }
 
         if message.name == "HistoryBridge" {
+            PerformanceDebugManager.shared.incrementCounter("historyBridge")
             guard message.frameInfo.isMainFrame else { return }
             guard let body = message.body as? [String: Any],
                   let urlStr = body["url"] as? String,
@@ -2019,7 +2079,8 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
                 window.__inline_video_helper_injected__ = true;
 
                 function fixInlineVideo(v) {
-                    if (!v) return;
+                    if (!v || v.__sb_inline_fixed__) return;
+                    v.__sb_inline_fixed__ = true;
                     v.setAttribute('playsinline', 'true');
                     v.setAttribute('webkit-playsinline', 'true');
                     v.playsInline = true;
@@ -2030,32 +2091,31 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
                     }
                 }
 
-                var videos = document.querySelectorAll('video');
-                for (var i = 0; i < videos.length; i++) {
-                    fixInlineVideo(videos[i]);
+                var liveVideos = document.getElementsByTagName('video');
+                var scheduled = false;
+                function scanLiveVideos() {
+                    scheduled = false;
+                    var len = liveVideos.length;
+                    for (var i = 0; i < len; i++) {
+                        fixInlineVideo(liveVideos[i]);
+                    }
                 }
 
-                var observer = new MutationObserver(function(mutations) {
-                    for (var i = 0; i < mutations.length; i++) {
-                        var added = mutations[i].addedNodes;
-                        for (var j = 0; j < added.length; j++) {
-                            var node = added[j];
-                            if (node.tagName === 'VIDEO') {
-                                fixInlineVideo(node);
-                            } else if (node.querySelectorAll) {
-                                var innerVideos = node.querySelectorAll('video');
-                                for (var k = 0; k < innerVideos.length; k++) {
-                                    fixInlineVideo(innerVideos[k]);
-                                }
-                            }
-                        }
-                    }
+                scanLiveVideos();
+
+                var observer = new MutationObserver(function() {
+                    if (liveVideos.length === 0 || scheduled) return;
+                    scheduled = true;
+                    setTimeout(scanLiveVideos, 120);
                 });
 
-                observer.observe(document.documentElement || document.body, {
-                    childList: true,
-                    subtree: true
-                });
+                var root = document.documentElement || document.body;
+                if (root) {
+                    observer.observe(root, {
+                        childList: true,
+                        subtree: true
+                    });
+                }
             } catch(e) {}
         })();
         """
@@ -2549,6 +2609,11 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         if let target = navigationActionURL ?? webView.url,
            ["http", "https"].contains(target.scheme?.lowercased() ?? "") {
             syncAdBlockStateIfNeeded(forHost: target.host)
+            PerformanceDebugManager.shared.recordEvent(
+                category: "nav",
+                level: "info",
+                message: "开始加载: \(PerformanceDebugSanitizer.sanitizeURLString(target.absoluteString))"
+            )
         }
         ensureCoreScripts()
         userScrolledDuringLoading = false
@@ -2620,6 +2685,11 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
             if let host = currentURL.host {
                 DomainRelationStore.shared.recordPrimaryDomain(host)
             }
+            PerformanceDebugManager.shared.recordEvent(
+                category: "nav",
+                level: "info",
+                message: "加载完成: \(PerformanceDebugSanitizer.sanitizeURLString(currentURL.absoluteString))"
+            )
         }
         injectAndRunUserScripts()
         extractHighResFaviconIfNeeded()
@@ -2639,6 +2709,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        PerformanceDebugManager.shared.recordWebProcessTermination(url: url ?? webView.url)
         hideReloadCover()
         isLoading = false
         hasCommittedCurrentPage = false
