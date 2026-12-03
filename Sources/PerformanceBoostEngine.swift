@@ -633,7 +633,7 @@ final class PerformanceBoostManager {
                             var reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
                             if (isTelemetryUrl(reqUrl)) {
                                 boostState.blockedTelemetryCount++;
-                                return Promise.resolve(new Response('', { status: 204, statusText: 'No Content' }));
+                                return Promise.resolve(new Response(null, { status: 204, statusText: 'No Content' }));
                             }
                             return origFetch.apply(this, arguments);
                         };
@@ -849,10 +849,7 @@ final class PerformanceBoostManager {
 final class PerformanceBoostSettingsViewController: UITableViewController {
     var onSettingsChanged: (() -> Void)?
 
-    private let currentHost: String?
-
-    init(currentHost: String?) {
-        self.currentHost = currentHost?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    init() {
         super.init(style: .insetGrouped)
     }
 
@@ -873,35 +870,16 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
         dismiss(animated: true)
     }
 
-    private var hasHostSection: Bool {
-        guard let host = currentHost else { return false }
-        return !host.isEmpty
-    }
-
     override func numberOfSections(in tableView: UITableView) -> Int {
-        return hasHostSection ? 3 : 2
+        return 2
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        if hasHostSection {
-            switch section {
-            case 0: return "当前网站"
-            case 1: return "全局模式"
-            default: return "优化策略"
-            }
-        }
         return section == 0 ? "全局模式" : "优化策略"
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        if hasHostSection && section == 0 {
-            return 1
-        }
-        let globalSection = hasHostSection ? 1 : 0
-        if section == globalSection {
-            return 1
-        }
-        return 6
+        return section == 0 ? 1 : 6
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -915,17 +893,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
 
         let cfg = PerformanceBoostManager.shared.config
 
-        if hasHostSection && indexPath.section == 0, let host = currentHost {
-            cell.textLabel?.text = host
-            cell.detailTextLabel?.text = "仅针对当前站点独立控制极速优化"
-            toggle.tag = 100
-            toggle.isOn = PerformanceBoostManager.shared.isEnabled(forHost: host)
-            cell.accessoryView = toggle
-            return cell
-        }
-
-        let globalSection = hasHostSection ? 1 : 0
-        if indexPath.section == globalSection {
+        if indexPath.section == 0 {
             cell.textLabel?.text = "全局极速优化"
             cell.detailTextLabel?.text = "默认对所有网页启用强力性能优化"
             toggle.tag = 101
@@ -972,12 +940,6 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
     }
 
     @objc private func handleSwitchChanged(_ sender: UISwitch) {
-        if sender.tag == 100, let host = currentHost {
-            PerformanceBoostManager.shared.setEnabled(sender.isOn, forHost: host)
-            onSettingsChanged?()
-            return
-        }
-
         var cfg = PerformanceBoostManager.shared.config
         switch sender.tag {
         case 101:
@@ -998,7 +960,6 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             return
         }
         PerformanceBoostManager.shared.config = cfg
-        tableView.reloadData()
         onSettingsChanged?()
     }
 }
