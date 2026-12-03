@@ -728,17 +728,22 @@ final class AdBlockManager {
                         scripts.append(WKUserScript(
                             source: exSource,
                             injectionTime: .atDocumentStart,
-                            forMainFrameOnly: true
+                            forMainFrameOnly: false
                         ))
                     }
 
                     if !matchedSelectors.isEmpty {
+                        let hostData = (try? JSONSerialization.data(withJSONObject: [cleanHost])) ?? Data("[\"\"]".utf8)
+                        let hostArrayJson = String(data: hostData, encoding: .utf8) ?? "[\"\"]"
+                        let hostLiteral = hostArrayJson.count >= 2 ? String(hostArrayJson.dropFirst().dropLast()) : "\"\""
                         let selData = (try? JSONSerialization.data(withJSONObject: matchedSelectors)) ?? Data()
                         let selJson = String(data: selData, encoding: .utf8) ?? "[]"
                         let selSource = """
                         (function() {
                             var core = window.__sb_ab_core__;
+                            var targetHost = \(hostLiteral);
                             if (!core || window.__sb_ab_host_rules__) return;
+                            if (core.host !== targetHost && !core.host.endsWith('.' + targetHost)) return;
                             window.__sb_ab_host_rules__ = true;
                             var list = \(selJson);
                             var cssBatch = [];
@@ -762,7 +767,7 @@ final class AdBlockManager {
                         scripts.append(WKUserScript(
                             source: selSource,
                             injectionTime: .atDocumentStart,
-                            forMainFrameOnly: true
+                            forMainFrameOnly: false
                         ))
                     }
 
@@ -837,6 +842,33 @@ final class AdBlockManager {
 
         applyRulesToAttachedWebViews()
         checkAndAutoUpdateSubscriptions()
+    }
+
+    func registerAttachedWebView(_ webView: WKWebView) {
+        attachedWebViews.add(webView)
+    }
+
+    @discardableResult
+    func configureContentRuleLists(on controller: WKUserContentController, targetHost: String?) -> Bool {
+        guard shouldBlock(for: targetHost) else {
+            return false
+        }
+
+        let enabledSubs = Set(loadSubscriptions().filter { $0.isEnabled }.map { $0.id })
+
+        stateLock.lock()
+        let compiledListsCopy = compiledListsBySource
+        stateLock.unlock()
+
+        for sourceId in compiledListsCopy.keys.sorted() {
+            if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
+                continue
+            }
+            for ruleList in compiledListsCopy[sourceId] ?? [] {
+                controller.add(ruleList)
+            }
+        }
+        return true
     }
 
     func attach(to webView: WKWebView) {
