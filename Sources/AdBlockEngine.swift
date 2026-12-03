@@ -12,6 +12,18 @@ struct AdBlockSubscription: Codable, Equatable {
     var ruleCount: Int
 }
 
+struct AdBlockDebugSummary {
+    let globalEnabled: Bool
+    let hostEnabled: Bool
+    let isReady: Bool
+    let enabledSubscriptionCount: Int
+    let totalSubscriptionCount: Int
+    let inMemoryRuleListCount: Int
+    let inMemoryCosmeticScriptCount: Int
+    let inMemoryCosmeticScriptChars: Int
+    let totalCompiledRuleCount: Int
+}
+
 struct AdBlockMemoryReport {
     var physicalFootprintBytes: UInt64
     var residentSizeBytes: UInt64
