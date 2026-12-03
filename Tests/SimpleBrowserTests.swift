@@ -1245,4 +1245,54 @@ final class SimpleBrowserTests: XCTestCase {
         emptyManualEditor.handleSave()
         XCTAssertEqual(savedFallback?.matchPattern, "*")
     }
+
+    func testPerformanceBoostPolicyAndTelemetryMatcher() {
+        let boost = PerformanceBoostManager.shared
+        let originalConfig = boost.config
+        defer {
+            boost.config = originalConfig
+            boost.clearHostOverride(forHost: "grok.com")
+            boost.clearHostOverride(forHost: "example.com")
+            DomainSettingsStore.shared.removeSetting(domain: "grok.com", setting: "userScripts")
+        }
+
+        boost.clearHostOverride(forHost: "grok.com")
+        boost.clearHostOverride(forHost: "example.com")
+
+        var cfg = PerformanceBoostConfig.defaultConfig()
+        cfg.isGlobalEnabled = false
+        cfg.skipGenericAdBlockCSS = true
+        cfg.pauseUserScriptsOnBoostedSites = false
+        boost.config = cfg
+
+        XCTAssertFalse(boost.isEnabled(forHost: "grok.com"))
+        XCTAssertTrue(boost.shouldIncludeGenericAdBlockCSS(forHost: "grok.com"))
+        XCTAssertTrue(boost.shouldAllowUserScripts(forHost: "grok.com"))
+
+        boost.setEnabled(true, forHost: "grok.com")
+        XCTAssertTrue(boost.isEnabled(forHost: "grok.com"))
+        XCTAssertTrue(boost.isEnabled(forHost: "sub.grok.com"))
+        XCTAssertFalse(boost.isEnabled(forHost: "example.com"))
+        XCTAssertFalse(boost.shouldIncludeGenericAdBlockCSS(forHost: "grok.com"))
+        XCTAssertTrue(boost.shouldIncludeGenericAdBlockCSS(forHost: "example.com"))
+
+        DomainSettingsStore.shared.setBool(domain: "grok.com", setting: "userScripts", value: false)
+        XCTAssertFalse(boost.shouldAllowUserScripts(forHost: "grok.com"))
+
+        XCTAssertTrue(PerformanceBoostManager.isTelemetryURL("https://grok.com/mp/track?verbose=1&ip=1"))
+        XCTAssertTrue(PerformanceBoostManager.isTelemetryURL("https://www.google.com/ccm/collect?en=page_view"))
+        XCTAssertTrue(PerformanceBoostManager.isTelemetryURL("https://o123.ingest.sentry.io/api/1/envelope/"))
+        XCTAssertFalse(PerformanceBoostManager.isTelemetryURL("https://grok.com/rest/app-chat/conversations_v2/abc"))
+        XCTAssertFalse(PerformanceBoostManager.isTelemetryURL("https://chatgpt.com/backend-api/conversation"))
+    }
+
+    func testDebugSanitizerRedactsSensitiveQueryParameters() {
+        let sanitized = PerformanceDebugSanitizer.sanitizeURLString(
+            "https://grok.com/c/123?token=secret_value&auth_key=abc&rid=normal123#access_token=xyz"
+        )
+        XCTAssertFalse(sanitized.contains("secret_value"))
+        XCTAssertFalse(sanitized.contains("abc"))
+        XCTAssertFalse(sanitized.contains("xyz"))
+        XCTAssertTrue(sanitized.contains("rid=normal123"))
+    }
 }
