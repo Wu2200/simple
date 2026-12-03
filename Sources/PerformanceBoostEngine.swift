@@ -5,9 +5,6 @@ struct PerformanceBoostConfig: Codable, Equatable {
     var isGlobalEnabled: Bool
     var alwaysApplyCompatibilityPolyfills: Bool
     var throttleFramesAndTimers: Bool
-    var blockTelemetryRequests: Bool
-    var skipGenericAdBlockCSS: Bool
-    var pauseUserScriptsOnBoostedSites: Bool
     var suspendBackgroundTabs: Bool
 
     static func defaultConfig() -> PerformanceBoostConfig {
@@ -15,9 +12,6 @@ struct PerformanceBoostConfig: Codable, Equatable {
             isGlobalEnabled: false,
             alwaysApplyCompatibilityPolyfills: true,
             throttleFramesAndTimers: true,
-            blockTelemetryRequests: true,
-            skipGenericAdBlockCSS: true,
-            pauseUserScriptsOnBoostedSites: false,
             suspendBackgroundTabs: true
         )
     }
@@ -26,17 +20,11 @@ struct PerformanceBoostConfig: Codable, Equatable {
         isGlobalEnabled: Bool,
         alwaysApplyCompatibilityPolyfills: Bool,
         throttleFramesAndTimers: Bool,
-        blockTelemetryRequests: Bool,
-        skipGenericAdBlockCSS: Bool,
-        pauseUserScriptsOnBoostedSites: Bool,
         suspendBackgroundTabs: Bool = true
     ) {
         self.isGlobalEnabled = isGlobalEnabled
         self.alwaysApplyCompatibilityPolyfills = alwaysApplyCompatibilityPolyfills
         self.throttleFramesAndTimers = throttleFramesAndTimers
-        self.blockTelemetryRequests = blockTelemetryRequests
-        self.skipGenericAdBlockCSS = skipGenericAdBlockCSS
-        self.pauseUserScriptsOnBoostedSites = pauseUserScriptsOnBoostedSites
         self.suspendBackgroundTabs = suspendBackgroundTabs
     }
 
@@ -46,9 +34,6 @@ struct PerformanceBoostConfig: Codable, Equatable {
         self.isGlobalEnabled = try c.decodeIfPresent(Bool.self, forKey: .isGlobalEnabled) ?? defaults.isGlobalEnabled
         self.alwaysApplyCompatibilityPolyfills = try c.decodeIfPresent(Bool.self, forKey: .alwaysApplyCompatibilityPolyfills) ?? defaults.alwaysApplyCompatibilityPolyfills
         self.throttleFramesAndTimers = try c.decodeIfPresent(Bool.self, forKey: .throttleFramesAndTimers) ?? defaults.throttleFramesAndTimers
-        self.blockTelemetryRequests = try c.decodeIfPresent(Bool.self, forKey: .blockTelemetryRequests) ?? defaults.blockTelemetryRequests
-        self.skipGenericAdBlockCSS = try c.decodeIfPresent(Bool.self, forKey: .skipGenericAdBlockCSS) ?? defaults.skipGenericAdBlockCSS
-        self.pauseUserScriptsOnBoostedSites = try c.decodeIfPresent(Bool.self, forKey: .pauseUserScriptsOnBoostedSites) ?? defaults.pauseUserScriptsOnBoostedSites
         self.suspendBackgroundTabs = try c.decodeIfPresent(Bool.self, forKey: .suspendBackgroundTabs) ?? defaults.suspendBackgroundTabs
     }
 }
@@ -146,23 +131,11 @@ final class PerformanceBoostManager {
         NotificationCenter.default.post(name: Self.didUpdateNotification, object: nil, userInfo: ["host": cleanHost])
     }
 
-    func shouldIncludeGenericAdBlockCSS(forHost host: String?) -> Bool {
-        let cfg = config
-        if isEnabled(forHost: host) && cfg.skipGenericAdBlockCSS {
-            return false
-        }
-        return true
-    }
-
     func shouldAllowUserScripts(forHost host: String?) -> Bool {
         if let cleanHost = normalizedHost(host) {
             if !DomainSettingsStore.shared.getBool(domain: cleanHost, setting: "userScripts", defaultVal: true) {
                 return false
             }
-        }
-        let cfg = config
-        if isEnabled(forHost: host) && cfg.pauseUserScriptsOnBoostedSites {
-            return false
         }
         return true
     }
@@ -171,7 +144,7 @@ final class PerformanceBoostManager {
         let cfg = config
         let boosted = isEnabled(forHost: host)
         let polyfill = cfg.alwaysApplyCompatibilityPolyfills || boosted
-        return "\(polyfill ? 1 : 0)|\(boosted ? 1 : 0)|\(cfg.throttleFramesAndTimers ? 1 : 0)|\(cfg.blockTelemetryRequests ? 1 : 0)|\(cfg.skipGenericAdBlockCSS ? 1 : 0)|\(cfg.pauseUserScriptsOnBoostedSites ? 1 : 0)"
+        return "\(polyfill ? 1 : 0)|\(boosted ? 1 : 0)|\(cfg.throttleFramesAndTimers ? 1 : 0)"
     }
 
     func activeUserScripts(forHost host: String?) -> [WKUserScript] {
@@ -183,18 +156,15 @@ final class PerformanceBoostManager {
             result.append(Self.cachedCompatibilityScript)
         }
 
-        if boosted {
-            let sig = "\(cfg.throttleFramesAndTimers ? 1 : 0)|\(cfg.blockTelemetryRequests ? 1 : 0)"
+        if boosted && cfg.throttleFramesAndTimers {
+            let sig = "throttle:1"
             stateLock.lock()
             if cachedBoostScriptSignature == sig, let cached = cachedBoostScript {
                 stateLock.unlock()
                 result.append(cached)
             } else {
                 stateLock.unlock()
-                let source = Self.makePerformanceBoostScriptSource(
-                    throttleFramesAndTimers: cfg.throttleFramesAndTimers,
-                    blockTelemetryRequests: cfg.blockTelemetryRequests
-                )
+                let source = Self.makePerformanceBoostScriptSource()
                 let script = WKUserScript(
                     source: source,
                     injectionTime: .atDocumentStart,
@@ -209,65 +179,6 @@ final class PerformanceBoostManager {
         }
 
         return result
-    }
-
-    static func isTelemetryURL(_ rawURL: String) -> Bool {
-        guard let url = URL(string: rawURL),
-              let host = url.host?.lowercased() else {
-            return false
-        }
-        let path = url.path.lowercased()
-
-        let blockedPathPrefixes = [
-            "/mp/track",
-            "/mp/engage",
-            "/mp/decide",
-            "/ces/v1/t",
-            "/backend-api/lat/r",
-            "/v1/rgstr"
-        ]
-        for prefix in blockedPathPrefixes {
-            if path == prefix || path.hasPrefix(prefix + "/") {
-                return true
-            }
-        }
-
-        if (host == "www.google.com" || host == "google.com") &&
-            (path.hasPrefix("/ccm/collect") || path.hasPrefix("/rmkt/collect")) {
-            return true
-        }
-
-        let blockedHosts = [
-            "google-analytics.com",
-            "analytics.google.com",
-            "googletagmanager.com",
-            "doubleclick.net",
-            "sentry.io",
-            "browser-intake-datadoghq.com",
-            "api.segment.io",
-            "cdn.segment.com",
-            "statsigapi.net",
-            "ab.chatgpt.com",
-            "api-js.mixpanel.com",
-            "api.mixpanel.com",
-            "heapanalytics.com",
-            "hotjar.com",
-            "clarity.ms",
-            "fullstory.com",
-            "amplitude.com",
-            "ads.linkedin.com",
-            "alb.reddit.com",
-            "static.ads-twitter.com",
-            "tags.srv.stackadapt.com",
-            "analytics.tiktok.com",
-            "cdn.cookielaw.org"
-        ]
-        for blocked in blockedHosts {
-            if host == blocked || host.hasSuffix("." + blocked) {
-                return true
-            }
-        }
-        return false
     }
 
     static let compatibilityPolyfillScriptSource: String = """
@@ -567,21 +478,13 @@ final class PerformanceBoostManager {
     })();
     """
 
-    static func makePerformanceBoostScriptSource(
-        throttleFramesAndTimers: Bool,
-        blockTelemetryRequests: Bool
-    ) -> String {
-        let throttleFlag = throttleFramesAndTimers ? "true" : "false"
-        let telemetryFlag = blockTelemetryRequests ? "true" : "false"
-
+    static func makePerformanceBoostScriptSource() -> String {
         return """
         (function() {
             if (window.__simple_perf_boost__) return;
             var boostState = {
                 active: true,
-                throttleFramesAndTimers: \(throttleFlag),
-                blockTelemetryRequests: \(telemetryFlag),
-                blockedTelemetryCount: 0,
+                throttleFramesAndTimers: true,
                 throttledRafDrops: 0,
                 throttledResizeBatches: 0
             };
@@ -592,125 +495,6 @@ final class PerformanceBoostManager {
             }
             if (!window.__simple_native_caf__ && typeof window.cancelAnimationFrame === 'function') {
                 window.__simple_native_caf__ = window.cancelAnimationFrame.bind(window);
-            }
-
-            if (boostState.blockTelemetryRequests) {
-                var blockedPathPrefixes = [
-                    '/mp/track',
-                    '/mp/engage',
-                    '/mp/decide',
-                    '/ces/v1/t',
-                    '/backend-api/lat/r',
-                    '/v1/rgstr'
-                ];
-                var blockedHosts = [
-                    'google-analytics.com',
-                    'analytics.google.com',
-                    'googletagmanager.com',
-                    'doubleclick.net',
-                    'sentry.io',
-                    'browser-intake-datadoghq.com',
-                    'api.segment.io',
-                    'cdn.segment.com',
-                    'statsigapi.net',
-                    'ab.chatgpt.com',
-                    'api-js.mixpanel.com',
-                    'api.mixpanel.com',
-                    'heapanalytics.com',
-                    'hotjar.com',
-                    'clarity.ms',
-                    'fullstory.com',
-                    'amplitude.com',
-                    'ads.linkedin.com',
-                    'alb.reddit.com',
-                    'static.ads-twitter.com',
-                    'tags.srv.stackadapt.com',
-                    'analytics.tiktok.com',
-                    'cdn.cookielaw.org'
-                ];
-
-                var isTelemetryUrl = function(raw) {
-                    if (!raw || typeof raw !== 'string') return false;
-                    try {
-                        var u = new URL(raw, location.href);
-                        var host = (u.hostname || '').toLowerCase();
-                        var path = (u.pathname || '').toLowerCase();
-                        for (var i = 0; i < blockedPathPrefixes.length; i++) {
-                            var p = blockedPathPrefixes[i];
-                            if (path === p || path.indexOf(p + '/') === 0) return true;
-                        }
-                        if ((host === 'www.google.com' || host === 'google.com') &&
-                            (path.indexOf('/ccm/collect') === 0 || path.indexOf('/rmkt/collect') === 0)) {
-                            return true;
-                        }
-                        for (var j = 0; j < blockedHosts.length; j++) {
-                            var bh = blockedHosts[j];
-                            if (host === bh || host.endsWith('.' + bh)) return true;
-                        }
-                    } catch (e) {}
-                    return false;
-                };
-
-                try {
-                    if (typeof window.fetch === 'function') {
-                        var origFetch = window.fetch;
-                        window.fetch = function(input, init) {
-                            var reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-                            if (isTelemetryUrl(reqUrl)) {
-                                boostState.blockedTelemetryCount++;
-                                return Promise.resolve(new Response(null, { status: 204, statusText: 'No Content' }));
-                            }
-                            return origFetch.apply(this, arguments);
-                        };
-                    }
-                } catch (e) {}
-
-                try {
-                    if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
-                        var origOpen = XMLHttpRequest.prototype.open;
-                        var origSend = XMLHttpRequest.prototype.send;
-                        XMLHttpRequest.prototype.open = function(method, url) {
-                            this.__sb_boost_block = isTelemetryUrl(url ? String(url) : '');
-                            return origOpen.apply(this, arguments);
-                        };
-                        XMLHttpRequest.prototype.send = function() {
-                            if (this.__sb_boost_block) {
-                                boostState.blockedTelemetryCount++;
-                                var xhr = this;
-                                setTimeout(function() {
-                                    try {
-                                        Object.defineProperty(xhr, 'readyState', { value: 4, configurable: true });
-                                        Object.defineProperty(xhr, 'status', { value: 200, configurable: true });
-                                        Object.defineProperty(xhr, 'statusText', { value: 'OK', configurable: true });
-                                        Object.defineProperty(xhr, 'responseText', { value: '1', configurable: true });
-                                        Object.defineProperty(xhr, 'response', { value: '1', configurable: true });
-                                        if (typeof xhr.onreadystatechange === 'function') xhr.onreadystatechange();
-                                        xhr.dispatchEvent(new Event('readystatechange'));
-                                        if (typeof xhr.onload === 'function') xhr.onload();
-                                        xhr.dispatchEvent(new Event('load'));
-                                        if (typeof xhr.onloadend === 'function') xhr.onloadend();
-                                        xhr.dispatchEvent(new Event('loadend'));
-                                    } catch (_) {}
-                                }, 0);
-                                return;
-                            }
-                            return origSend.apply(this, arguments);
-                        };
-                    }
-                } catch (e) {}
-
-                try {
-                    if (navigator && typeof navigator.sendBeacon === 'function') {
-                        var origBeacon = navigator.sendBeacon.bind(navigator);
-                        navigator.sendBeacon = function(url, data) {
-                            if (isTelemetryUrl(url ? String(url) : '')) {
-                                boostState.blockedTelemetryCount++;
-                                return true;
-                            }
-                            return origBeacon(url, data);
-                        };
-                    }
-                } catch (e) {}
             }
 
             if (boostState.throttleFramesAndTimers) {
@@ -919,7 +703,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return section == 0 ? 1 : 6
+        return section == 0 ? 1 : 3
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -953,21 +737,6 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             cell.detailTextLabel?.text = "仅在滑动或高频刷新时节流回调，不破坏页面显示"
             toggle.tag = 202
             toggle.isOn = cfg.throttleFramesAndTimers
-        case 2:
-            cell.textLabel?.text = "阻断高耗时遥测请求"
-            cell.detailTextLabel?.text = "拦截站点埋点与统计上报，减少主线程和网络阻塞"
-            toggle.tag = 203
-            toggle.isOn = cfg.blockTelemetryRequests
-        case 3:
-            cell.textLabel?.text = "跳过通用广告样式注入"
-            cell.detailTextLabel?.text = "保留网络拦截与站点规则，跳过海量通用隐藏样式"
-            toggle.tag = 204
-            toggle.isOn = cfg.skipGenericAdBlockCSS
-        case 4:
-            cell.textLabel?.text = "极速站点暂停油猴脚本"
-            cell.detailTextLabel?.text = "避免翻译类等全页扫描脚本拖慢对话输出与滚动"
-            toggle.tag = 205
-            toggle.isOn = cfg.pauseUserScriptsOnBoostedSites
         default:
             cell.textLabel?.text = "后台标签自动休眠"
             cell.detailTextLabel?.text = "多标签时自动释放久未访问页面内存，防进程被杀"
@@ -988,12 +757,6 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             cfg.alwaysApplyCompatibilityPolyfills = sender.isOn
         case 202:
             cfg.throttleFramesAndTimers = sender.isOn
-        case 203:
-            cfg.blockTelemetryRequests = sender.isOn
-        case 204:
-            cfg.skipGenericAdBlockCSS = sender.isOn
-        case 205:
-            cfg.pauseUserScriptsOnBoostedSites = sender.isOn
         case 206:
             cfg.suspendBackgroundTabs = sender.isOn
         default:
