@@ -146,6 +146,7 @@ final class AdBlockManager {
     private var cosmeticScriptsBySource: [String: [WKUserScript]] = [:]
     private var cosmeticScriptCharsBySource: [String: Int] = [:]
     private var cosmeticIndexBySource: [String: CosmeticSourceIndex] = [:]
+    private var cosmeticGenericScriptsBySource: [String: (script: WKUserScript, bytes: Int)] = [:]
     private var cosmeticGeneration: Int = 0
     private let hostCosmeticCache = NSCache<NSString, CachedHostCosmeticScripts>()
     private var metadataBySource: [String: AdBlockCompiledSourceMetadata] = [:]
@@ -636,6 +637,7 @@ final class AdBlockManager {
             stateLock.lock()
             let generation = cosmeticGeneration
             let indexCopy = cosmeticIndexBySource
+            let genericScriptsCopy = cosmeticGenericScriptsBySource
             stateLock.unlock()
 
             let cacheKey = "\(generation)|\(includeGeneric ? 1 : 0)|\(cleanHost)" as NSString
@@ -650,8 +652,11 @@ final class AdBlockManager {
 
                 var seenSelectors = Set<String>()
                 var matchedSelectors: [String] = []
+                var genericScripts: [(script: WKUserScript, bytes: Int)] = []
 
-                for sourceId in indexCopy.keys.sorted() {
+                let sortedSourceIds = indexCopy.keys.sorted()
+
+                for sourceId in sortedSourceIds {
                     if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
                         continue
                     }
@@ -673,7 +678,7 @@ final class AdBlockManager {
                     }
                 }
 
-                for sourceId in indexCopy.keys.sorted() {
+                for sourceId in sortedSourceIds {
                     if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
                         continue
                     }
@@ -698,26 +703,15 @@ final class AdBlockManager {
                         }
                     }
 
-                    if includeGeneric {
-                        for sel in index.globalSelectors {
-                            if !matchedExceptions.contains(sel) && seenSelectors.insert(sel).inserted {
-                                matchedSelectors.append(sel)
-                            }
-                        }
-                        for item in index.globalWithExcludes {
-                            if !isHostExcluded(cleanHost, excludedDomains: item.excludedDomains),
-                               !matchedExceptions.contains(item.selector),
-                               seenSelectors.insert(item.selector).inserted {
-                                matchedSelectors.append(item.selector)
-                            }
-                        }
+                    if includeGeneric, let genericEntry = genericScriptsCopy[sourceId] {
+                        genericScripts.append(genericEntry)
                     }
                 }
 
                 var scripts: [WKUserScript] = []
                 var totalBytes = 0
 
-                if !matchedSelectors.isEmpty {
+                if !matchedSelectors.isEmpty || !genericScripts.isEmpty {
                     if !orderedExceptions.isEmpty {
                         let payload: [[String: Any]] = orderedExceptions.map { ["s": $0, "d": [cleanHost]] }
                         let exData = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
@@ -738,37 +732,44 @@ final class AdBlockManager {
                         ))
                     }
 
-                    let selData = (try? JSONSerialization.data(withJSONObject: matchedSelectors)) ?? Data()
-                    let selJson = String(data: selData, encoding: .utf8) ?? "[]"
-                    let selSource = """
-                    (function() {
-                        var core = window.__sb_ab_core__;
-                        if (!core || window.__sb_ab_host_rules__) return;
-                        window.__sb_ab_host_rules__ = true;
-                        var list = \(selJson);
-                        var cssBatch = [];
-                        for (var i = 0; i < list.length; i++) {
-                            var sel = list[i];
-                            if (!sel || core.seen[sel]) continue;
-                            core.seen[sel] = true;
-                            if (core.isWhitelisted(sel)) continue;
-                            if (sel.indexOf(':has(') !== -1 && !core.supportsHas) {
-                                core.addFallback(sel);
-                            } else {
-                                cssBatch.push(sel);
+                    if !matchedSelectors.isEmpty {
+                        let selData = (try? JSONSerialization.data(withJSONObject: matchedSelectors)) ?? Data()
+                        let selJson = String(data: selData, encoding: .utf8) ?? "[]"
+                        let selSource = """
+                        (function() {
+                            var core = window.__sb_ab_core__;
+                            if (!core || window.__sb_ab_host_rules__) return;
+                            window.__sb_ab_host_rules__ = true;
+                            var list = \(selJson);
+                            var cssBatch = [];
+                            for (var i = 0; i < list.length; i++) {
+                                var sel = list[i];
+                                if (!sel || core.seen[sel]) continue;
+                                core.seen[sel] = true;
+                                if (core.isWhitelisted(sel)) continue;
+                                if (sel.indexOf(':has(') !== -1 && !core.supportsHas) {
+                                    core.addFallback(sel);
+                                } else {
+                                    cssBatch.push(sel);
+                                }
                             }
-                        }
-                        if (cssBatch.length > 0) {
-                            core.injectCss(cssBatch);
-                        }
-                    })();
-                    """
-                    totalBytes += selSource.utf8.count
-                    scripts.append(WKUserScript(
-                        source: selSource,
-                        injectionTime: .atDocumentStart,
-                        forMainFrameOnly: true
-                    ))
+                            if (cssBatch.length > 0) {
+                                core.injectCss(cssBatch);
+                            }
+                        })();
+                        """
+                        totalBytes += selSource.utf8.count
+                        scripts.append(WKUserScript(
+                            source: selSource,
+                            injectionTime: .atDocumentStart,
+                            forMainFrameOnly: true
+                        ))
+                    }
+
+                    for entry in genericScripts {
+                        scripts.append(entry.script)
+                        totalBytes += entry.bytes
+                    }
 
                     scripts.insert(Self.cosmeticBootstrapScript, at: 0)
                     totalBytes += Self.cosmeticBootstrapScriptUTF8Bytes
@@ -1747,6 +1748,7 @@ final class AdBlockManager {
         cosmeticScriptsBySource.removeValue(forKey: sourceId)
         cosmeticScriptCharsBySource.removeValue(forKey: sourceId)
         cosmeticIndexBySource.removeValue(forKey: sourceId)
+        cosmeticGenericScriptsBySource.removeValue(forKey: sourceId)
         cosmeticGeneration += 1
         unsupportedRulesBySource.removeValue(forKey: sourceId)
         updatingSourceIds.remove(sourceId)
@@ -1982,6 +1984,71 @@ final class AdBlockManager {
         let scriptSources: [String]
         let totalChars: Int
         fileprivate let index: CosmeticSourceIndex?
+        let genericSource: String?
+    }
+
+    private func buildGenericCosmeticScriptSource(sourceId: String, index: CosmeticSourceIndex) -> String? {
+        guard !index.globalSelectors.isEmpty || !index.globalWithExcludes.isEmpty else {
+            return nil
+        }
+        let safeSourceId = sourceId.replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
+        var seen = Set<String>()
+        var uniqueGlobal: [String] = []
+        for sel in index.globalSelectors where seen.insert(sel).inserted {
+            uniqueGlobal.append(sel)
+        }
+        var withExcludesPayload: [[String: Any]] = []
+        for item in index.globalWithExcludes {
+            withExcludesPayload.append([
+                "s": item.selector,
+                "x": item.excludedDomains
+            ])
+        }
+        let gData = (try? JSONSerialization.data(withJSONObject: uniqueGlobal)) ?? Data()
+        let gJson = String(data: gData, encoding: .utf8) ?? "[]"
+        let eData = (try? JSONSerialization.data(withJSONObject: withExcludesPayload)) ?? Data()
+        let eJson = String(data: eData, encoding: .utf8) ?? "[]"
+        return """
+        (function() {
+            var core = window.__sb_ab_core__;
+            var token = '__sb_ab_gen_\(safeSourceId)__';
+            if (!core || window[token]) return;
+            window[token] = true;
+            var g = \(gJson);
+            var e = \(eJson);
+            var cssBatch = [];
+            function isHostExcluded(excludedList) {
+                if (!excludedList || excludedList.length === 0) return false;
+                for (var j = 0; j < excludedList.length; j++) {
+                    var ex = excludedList[j];
+                    if (core.host === ex || core.host.endsWith('.' + ex)) return true;
+                }
+                return false;
+            }
+            function tryAdd(sel) {
+                if (!sel || core.seen[sel]) return;
+                core.seen[sel] = true;
+                if (core.isWhitelisted(sel)) return;
+                if (sel.indexOf(':has(') !== -1 && !core.supportsHas) {
+                    core.addFallback(sel);
+                } else {
+                    cssBatch.push(sel);
+                }
+            }
+            for (var i = 0; i < g.length; i++) {
+                tryAdd(g[i]);
+            }
+            for (var k = 0; k < e.length; k++) {
+                var item = e[k];
+                if (!isHostExcluded(item.x)) {
+                    tryAdd(item.s);
+                }
+            }
+            if (cssBatch.length > 0) {
+                core.injectCss(cssBatch);
+            }
+        })();
+        """
     }
 
     func prepareCosmeticScripts(metadata: AdBlockCompiledSourceMetadata) -> PreparedCosmeticScripts {
@@ -1993,11 +2060,13 @@ final class AdBlockManager {
                 exceptionSource: nil,
                 scriptSources: [],
                 totalChars: 0,
-                index: nil
+                index: nil,
+                genericSource: nil
             )
         }
 
         let builtIndex = buildCosmeticSourceIndex(metadata: metadata)
+        let builtGenericSource = buildGenericCosmeticScriptSource(sourceId: metadata.sourceId, index: builtIndex)
 
         let safeSourceId = metadata.sourceId.replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
         var totalChars = 0
@@ -2182,7 +2251,8 @@ final class AdBlockManager {
             exceptionSource: exceptionSource,
             scriptSources: scriptSources,
             totalChars: totalChars,
-            index: builtIndex
+            index: builtIndex,
+            genericSource: builtGenericSource
         )
     }
 
@@ -2207,6 +2277,16 @@ final class AdBlockManager {
                         forMainFrameOnly: false
                     )
                 }
+                let genericEntry: (script: WKUserScript, bytes: Int)? = prepared.genericSource.map {
+                    (
+                        WKUserScript(
+                            source: $0,
+                            injectionTime: .atDocumentStart,
+                            forMainFrameOnly: true
+                        ),
+                        $0.utf8.count
+                    )
+                }
 
                 self.stateLock.lock()
                 if let currentMetadata = self.metadataBySource[prepared.sourceId],
@@ -2218,6 +2298,7 @@ final class AdBlockManager {
                         self.cosmeticScriptsBySource.removeValue(forKey: prepared.sourceId)
                         self.cosmeticScriptCharsBySource.removeValue(forKey: prepared.sourceId)
                         self.cosmeticIndexBySource.removeValue(forKey: prepared.sourceId)
+                        self.cosmeticGenericScriptsBySource.removeValue(forKey: prepared.sourceId)
                     } else {
                         if let exceptionScript = exceptionScript {
                             self.cosmeticExceptionScriptsBySource[prepared.sourceId] = exceptionScript
@@ -2226,7 +2307,13 @@ final class AdBlockManager {
                         }
                         self.cosmeticScriptsBySource[prepared.sourceId] = scripts
                         self.cosmeticScriptCharsBySource[prepared.sourceId] = prepared.totalChars
-                        self.cosmeticIndexBySource[prepared.sourceId] = prepared.index ?? self.buildCosmeticSourceIndex(metadata: currentMetadata)
+                        let effectiveIndex = prepared.index ?? self.buildCosmeticSourceIndex(metadata: currentMetadata)
+                        self.cosmeticIndexBySource[prepared.sourceId] = effectiveIndex
+                        if let genericEntry = genericEntry {
+                            self.cosmeticGenericScriptsBySource[prepared.sourceId] = genericEntry
+                        } else {
+                            self.cosmeticGenericScriptsBySource.removeValue(forKey: prepared.sourceId)
+                        }
                     }
                 }
                 self.stateLock.unlock()
