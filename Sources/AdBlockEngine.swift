@@ -121,7 +121,7 @@ final class AdBlockManager {
 
     private let patternValidationCache = NSCache<NSString, NSNumber>()
 
-    private struct CosmeticSourceIndex {
+    fileprivate struct CosmeticSourceIndex {
         var globalSelectors: [String]
         var globalWithExcludes: [(selector: String, excludedDomains: [String])]
         var domainSelectors: [String: [String]]
