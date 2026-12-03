@@ -1233,7 +1233,8 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
 
         let cosmeticResult = AdBlockManager.shared.activeCosmeticScriptsWithByteCount(
             for: effectiveHost,
-            includeGeneric: true
+            includeGeneric: true,
+            allowEmptyHostGeneric: isAwaitingInitialPopupNavigation
         )
         for script in cosmeticResult.scripts {
             controller.addUserScript(script)
@@ -2667,8 +2668,9 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        let wasOnHome = isOnHome
         isAwaitingInitialPopupNavigation = false
-        if isOnHome || isSuspendingToBlank {
+        if wasOnHome || isSuspendingToBlank {
             isLoading = false
             return
         }
@@ -2682,6 +2684,10 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         registeredCommands.removeAll()
         if let target = navigationActionURL ?? webView.url,
            ["http", "https"].contains(target.scheme?.lowercased() ?? "") {
+            if url == nil {
+                url = target
+                title = target.host ?? target.absoluteString
+            }
             syncAdBlockStateIfNeeded(forHost: target.host)
             PerformanceDebugManager.shared.recordEvent(
                 category: "nav",
@@ -2811,12 +2817,13 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
+        let wasOnHome = isOnHome
         let wasExplicitUserLoad = isExplicitUserLoad
         isAwaitingInitialPopupNavigation = false
         isExplicitUserLoad = false
         hideReloadCover()
         isLoading = false
-        if isOnHome || isSuspendingToBlank {
+        if wasOnHome || isSuspendingToBlank {
             return
         }
         if Self.isContentBlockerNavigationError(error) {
@@ -2873,11 +2880,12 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         didFail navigation: WKNavigation!,
         withError error: Error
     ) {
+        let wasOnHome = isOnHome
         isAwaitingInitialPopupNavigation = false
         isExplicitUserLoad = false
         hideReloadCover()
         isLoading = false
-        if isOnHome || isSuspendingToBlank {
+        if wasOnHome || isSuspendingToBlank {
             return
         }
         if shouldIgnoreNavigationError(error) {
