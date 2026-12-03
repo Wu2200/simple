@@ -141,7 +141,9 @@ final class AdBlockManager {
     }
 
     private var attachedWebViews = NSHashTable<WKWebView>.weakObjects()
+    private var appliedRuleListSignatureByController = NSMapTable<WKUserContentController, NSString>.weakToStrongObjects()
     private var compiledListsBySource: [String: [WKContentRuleList]] = [:]
+    private var ruleListGeneration: Int = 0
     private var cosmeticExceptionScriptsBySource: [String: WKUserScript] = [:]
     private var cosmeticScriptsBySource: [String: [WKUserScript]] = [:]
     private var cosmeticScriptCharsBySource: [String: Int] = [:]
@@ -179,6 +181,7 @@ final class AdBlockManager {
         }
         set {
             UserDefaults.standard.set(newValue, forKey: enabledKey)
+            bumpRuleListGeneration()
             applyRulesToAttachedWebViews()
             if newValue {
                 checkAndAutoUpdateSubscriptions()
@@ -339,6 +342,7 @@ final class AdBlockManager {
         if let idx = subscriptions.firstIndex(where: { $0.id == id }) {
             subscriptions[idx].isEnabled = isEnabled
             saveSubscriptions(subscriptions)
+            bumpRuleListGeneration()
             invalidateHostCosmeticCache()
             if isEnabled {
                 compileSource(id: id, completion: nil)
@@ -535,6 +539,12 @@ final class AdBlockManager {
         return true
     }
 
+    private func bumpRuleListGeneration() {
+        stateLock.lock()
+        ruleListGeneration += 1
+        stateLock.unlock()
+    }
+
     private func invalidateHostCosmeticCache() {
         stateLock.lock()
         cosmeticGeneration += 1
@@ -622,16 +632,43 @@ final class AdBlockManager {
         return activeCosmeticScriptsWithByteCount(for: host, includeGeneric: includeGeneric).scripts
     }
 
-    func activeCosmeticScriptsWithByteCount(for host: String?, includeGeneric: Bool = true) -> (scripts: [WKUserScript], totalUTF8Bytes: Int) {
+    func activeCosmeticScriptsWithByteCount(
+        for host: String?,
+        includeGeneric: Bool = true,
+        allowEmptyHostGeneric: Bool = false
+    ) -> (scripts: [WKUserScript], totalUTF8Bytes: Int) {
         guard shouldBlock(for: host) else {
             return ([], 0)
         }
 
         let cleanHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if cleanHost.isEmpty {
-            return ([], 0)
-        }
         let enabledSubs = Set(loadSubscriptions().filter { $0.isEnabled }.map { $0.id })
+
+        if cleanHost.isEmpty {
+            guard allowEmptyHostGeneric && includeGeneric else {
+                return ([], 0)
+            }
+            stateLock.lock()
+            let genericScriptsCopy = cosmeticGenericScriptsBySource
+            stateLock.unlock()
+
+            var scripts: [WKUserScript] = []
+            var totalBytes = 0
+            for sourceId in genericScriptsCopy.keys.sorted() {
+                if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
+                    continue
+                }
+                if let entry = genericScriptsCopy[sourceId] {
+                    scripts.append(entry.script)
+                    totalBytes += entry.bytes
+                }
+            }
+            if !scripts.isEmpty {
+                scripts.insert(Self.cosmeticBootstrapScript, at: 0)
+                totalBytes += Self.cosmeticBootstrapScriptUTF8Bytes
+            }
+            return (scripts, totalBytes)
+        }
 
         if !cleanHost.isEmpty {
             stateLock.lock()
@@ -850,15 +887,20 @@ final class AdBlockManager {
 
     @discardableResult
     func configureContentRuleLists(on controller: WKUserContentController, targetHost: String?) -> Bool {
-        guard shouldBlock(for: targetHost) else {
-            return false
-        }
-
+        let shouldBlockHost = shouldBlock(for: targetHost)
         let enabledSubs = Set(loadSubscriptions().filter { $0.isEnabled }.map { $0.id })
 
         stateLock.lock()
+        let generation = ruleListGeneration
         let compiledListsCopy = compiledListsBySource
         stateLock.unlock()
+
+        let signature = "\(generation)|\(shouldBlockHost ? 1 : 0)" as NSString
+        appliedRuleListSignatureByController.setObject(signature, forKey: controller)
+
+        guard shouldBlockHost else {
+            return false
+        }
 
         for sourceId in compiledListsCopy.keys.sorted() {
             if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
@@ -880,19 +922,26 @@ final class AdBlockManager {
         attachedWebViews.remove(webView)
     }
 
-    func applyRules(to webView: WKWebView, targetHost: String? = nil) {
+    func applyRules(to webView: WKWebView, targetHost: String? = nil, force: Bool = false) {
         if !Thread.isMainThread {
             DispatchQueue.main.async { [weak self, weak webView] in
                 guard let self = self, let webView = webView else { return }
-                self.applyRules(to: webView, targetHost: targetHost)
+                self.applyRules(to: webView, targetHost: targetHost, force: force)
             }
             return
         }
 
         let controller = webView.configuration.userContentController
         let effectiveHost = targetHost ?? webView.url?.host
+        let shouldBlockHost = shouldBlock(for: effectiveHost)
 
-        controller.removeAllContentRuleLists()
+        stateLock.lock()
+        let generation = ruleListGeneration
+        let compiledListsCopy = compiledListsBySource
+        stateLock.unlock()
+
+        let targetSignature = "\(generation)|\(shouldBlockHost ? 1 : 0)" as NSString
+        let currentSignature = appliedRuleListSignatureByController.object(forKey: controller)
 
         defer {
             var userInfo: [AnyHashable: Any] = [:]
@@ -906,15 +955,18 @@ final class AdBlockManager {
             )
         }
 
-        guard shouldBlock(for: effectiveHost) else {
+        if !force && currentSignature == targetSignature {
+            return
+        }
+
+        controller.removeAllContentRuleLists()
+        appliedRuleListSignatureByController.setObject(targetSignature, forKey: controller)
+
+        guard shouldBlockHost else {
             return
         }
 
         let enabledSubs = Set(loadSubscriptions().filter { $0.isEnabled }.map { $0.id })
-
-        stateLock.lock()
-        let compiledListsCopy = compiledListsBySource
-        stateLock.unlock()
 
         for sourceId in compiledListsCopy.keys.sorted() {
             if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
@@ -1351,6 +1403,7 @@ final class AdBlockManager {
                 for (sourceId, lists) in allLoadedLists {
                     self.compiledListsBySource[sourceId] = lists
                 }
+                self.ruleListGeneration += 1
                 self.stateLock.unlock()
 
                 DispatchQueue.main.async {
@@ -1483,6 +1536,7 @@ final class AdBlockManager {
             stateLock.lock()
             metadataBySource[sourceId] = metadata
             compiledListsBySource.removeValue(forKey: sourceId)
+            ruleListGeneration += 1
             cosmeticScriptCharsBySource.removeValue(forKey: sourceId)
             unsupportedRulesBySource[sourceId] = []
             let metaCopy = metadataBySource
@@ -1563,6 +1617,7 @@ final class AdBlockManager {
             self.stateLock.lock()
             self.metadataBySource[sourceId] = metadata
             self.compiledListsBySource[sourceId] = lists
+            self.ruleListGeneration += 1
             self.updatingSourceIds.remove(sourceId)
             let metaCopy = self.metadataBySource
             let unsuppCopy = self.unsupportedRulesBySource
@@ -1776,6 +1831,7 @@ final class AdBlockManager {
         stateLock.lock()
         metadataBySource.removeValue(forKey: sourceId)
         compiledListsBySource.removeValue(forKey: sourceId)
+        ruleListGeneration += 1
         cosmeticExceptionScriptsBySource.removeValue(forKey: sourceId)
         cosmeticScriptsBySource.removeValue(forKey: sourceId)
         cosmeticScriptCharsBySource.removeValue(forKey: sourceId)
@@ -2314,7 +2370,7 @@ final class AdBlockManager {
                         WKUserScript(
                             source: $0,
                             injectionTime: .atDocumentStart,
-                            forMainFrameOnly: true
+                            forMainFrameOnly: false
                         ),
                         $0.utf8.count
                     )
