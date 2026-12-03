@@ -121,11 +121,33 @@ final class AdBlockManager {
 
     private let patternValidationCache = NSCache<NSString, NSNumber>()
 
+    private struct CosmeticSourceIndex {
+        var globalSelectors: [String]
+        var globalWithExcludes: [(selector: String, excludedDomains: [String])]
+        var domainSelectors: [String: [String]]
+        var domainWithExcludes: [String: [(selector: String, excludedDomains: [String])]]
+        var globalExceptions: [String]
+        var domainExceptions: [String: [String]]
+    }
+
+    private final class CachedHostCosmeticScripts {
+        let scripts: [WKUserScript]
+        let totalUTF8Bytes: Int
+
+        init(scripts: [WKUserScript], totalUTF8Bytes: Int) {
+            self.scripts = scripts
+            self.totalUTF8Bytes = totalUTF8Bytes
+        }
+    }
+
     private var attachedWebViews = NSHashTable<WKWebView>.weakObjects()
     private var compiledListsBySource: [String: [WKContentRuleList]] = [:]
     private var cosmeticExceptionScriptsBySource: [String: WKUserScript] = [:]
     private var cosmeticScriptsBySource: [String: [WKUserScript]] = [:]
     private var cosmeticScriptCharsBySource: [String: Int] = [:]
+    private var cosmeticIndexBySource: [String: CosmeticSourceIndex] = [:]
+    private var cosmeticGeneration: Int = 0
+    private let hostCosmeticCache = NSCache<NSString, CachedHostCosmeticScripts>()
     private var metadataBySource: [String: AdBlockCompiledSourceMetadata] = [:]
     private var unsupportedRulesBySource: [String: [AdBlockUnsupportedRule]] = [:]
     private var updatingSourceIds = Set<String>()
@@ -137,18 +159,19 @@ final class AdBlockManager {
     private(set) var isReady: Bool = false
     private var readyCallbacks: [() -> Void] = []
 
-    private static let cosmeticBootstrapScript: WKUserScript = {
-        let source = """
+    private static let cosmeticBootstrapScriptSource: String = """
         (function() {
             \(cosmeticCoreBootstrapJS())
         })();
         """
-        return WKUserScript(
-            source: source,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
-        )
-    }()
+
+    private static let cosmeticBootstrapScriptUTF8Bytes: Int = cosmeticBootstrapScriptSource.utf8.count
+
+    private static let cosmeticBootstrapScript: WKUserScript = WKUserScript(
+        source: cosmeticBootstrapScriptSource,
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: false
+    )
     var isEnabled: Bool {
         get {
             UserDefaults.standard.bool(forKey: enabledKey)
@@ -315,6 +338,7 @@ final class AdBlockManager {
         if let idx = subscriptions.firstIndex(where: { $0.id == id }) {
             subscriptions[idx].isEnabled = isEnabled
             saveSubscriptions(subscriptions)
+            invalidateHostCosmeticCache()
             if isEnabled {
                 compileSource(id: id, completion: nil)
                 checkAndAutoUpdateSubscriptions()
@@ -510,19 +534,261 @@ final class AdBlockManager {
         return true
     }
 
-    func activeCosmeticScripts(for host: String?) -> [WKUserScript] {
-        guard shouldBlock(for: host) else {
-            return []
+    private func invalidateHostCosmeticCache() {
+        stateLock.lock()
+        cosmeticGeneration += 1
+        stateLock.unlock()
+        hostCosmeticCache.removeAllObjects()
+    }
+
+    func currentCosmeticGeneration() -> Int {
+        stateLock.lock()
+        let gen = cosmeticGeneration
+        stateLock.unlock()
+        return gen
+    }
+
+    private func buildCosmeticSourceIndex(metadata: AdBlockCompiledSourceMetadata) -> CosmeticSourceIndex {
+        var globalSelectors: [String] = []
+        var globalWithExcludes: [(selector: String, excludedDomains: [String])] = []
+        var domainSelectors: [String: [String]] = [:]
+        var domainWithExcludes: [String: [(selector: String, excludedDomains: [String])]] = [:]
+        var globalExceptions: [String] = []
+        var domainExceptions: [String: [String]] = [:]
+
+        for rule in metadata.cosmeticRules {
+            if rule.domains.isEmpty {
+                if rule.excludedDomains.isEmpty {
+                    globalSelectors.append(rule.selector)
+                } else {
+                    globalWithExcludes.append((selector: rule.selector, excludedDomains: rule.excludedDomains))
+                }
+            } else if rule.excludedDomains.isEmpty {
+                for domain in rule.domains {
+                    domainSelectors[domain, default: []].append(rule.selector)
+                }
+            } else {
+                for domain in rule.domains {
+                    domainWithExcludes[domain, default: []].append((selector: rule.selector, excludedDomains: rule.excludedDomains))
+                }
+            }
         }
 
+        for ex in metadata.cosmeticExceptions {
+            if ex.domains.isEmpty {
+                globalExceptions.append(ex.selector)
+            } else {
+                for domain in ex.domains {
+                    domainExceptions[domain, default: []].append(ex.selector)
+                }
+            }
+        }
+
+        return CosmeticSourceIndex(
+            globalSelectors: globalSelectors,
+            globalWithExcludes: globalWithExcludes,
+            domainSelectors: domainSelectors,
+            domainWithExcludes: domainWithExcludes,
+            globalExceptions: globalExceptions,
+            domainExceptions: domainExceptions
+        )
+    }
+
+    private func hostSuffixChain(for host: String) -> [String] {
+        let clean = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !clean.isEmpty else { return [] }
+        let parts = clean.split(separator: ".").map(String.init)
+        if parts.count <= 1 {
+            return [clean]
+        }
+        var chain: [String] = []
+        for i in 0..<(parts.count - 1) {
+            chain.append(parts[i...].joined(separator: "."))
+        }
+        return chain
+    }
+
+    private func isHostExcluded(_ host: String, excludedDomains: [String]) -> Bool {
+        for excluded in excludedDomains {
+            if host == excluded || host.hasSuffix("." + excluded) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func activeCosmeticScripts(for host: String?, includeGeneric: Bool = true) -> [WKUserScript] {
+        return activeCosmeticScriptsWithByteCount(for: host, includeGeneric: includeGeneric).scripts
+    }
+
+    func activeCosmeticScriptsWithByteCount(for host: String?, includeGeneric: Bool = true) -> (scripts: [WKUserScript], totalUTF8Bytes: Int) {
+        guard shouldBlock(for: host) else {
+            return ([], 0)
+        }
+
+        let cleanHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let enabledSubs = Set(loadSubscriptions().filter { $0.isEnabled }.map { $0.id })
+
+        if !cleanHost.isEmpty {
+            stateLock.lock()
+            let generation = cosmeticGeneration
+            let indexCopy = cosmeticIndexBySource
+            stateLock.unlock()
+
+            let cacheKey = "\(generation)|\(includeGeneric ? 1 : 0)|\(cleanHost)" as NSString
+            if let cached = hostCosmeticCache.object(forKey: cacheKey) {
+                return (cached.scripts, cached.totalUTF8Bytes)
+            }
+
+            if !indexCopy.isEmpty {
+                let domains = hostSuffixChain(for: cleanHost)
+                var matchedExceptions = Set<String>()
+                var orderedExceptions: [String] = []
+
+                var seenSelectors = Set<String>()
+                var matchedSelectors: [String] = []
+
+                for sourceId in indexCopy.keys.sorted() {
+                    if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
+                        continue
+                    }
+                    guard let index = indexCopy[sourceId] else { continue }
+
+                    for exSel in index.globalExceptions {
+                        if matchedExceptions.insert(exSel).inserted {
+                            orderedExceptions.append(exSel)
+                        }
+                    }
+                    for dm in domains {
+                        if let list = index.domainExceptions[dm] {
+                            for exSel in list {
+                                if matchedExceptions.insert(exSel).inserted {
+                                    orderedExceptions.append(exSel)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for sourceId in indexCopy.keys.sorted() {
+                    if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
+                        continue
+                    }
+                    guard let index = indexCopy[sourceId] else { continue }
+
+                    for dm in domains {
+                        if let list = index.domainSelectors[dm] {
+                            for sel in list {
+                                if !matchedExceptions.contains(sel) && seenSelectors.insert(sel).inserted {
+                                    matchedSelectors.append(sel)
+                                }
+                            }
+                        }
+                        if let exList = index.domainWithExcludes[dm] {
+                            for item in exList {
+                                if !isHostExcluded(cleanHost, excludedDomains: item.excludedDomains),
+                                   !matchedExceptions.contains(item.selector),
+                                   seenSelectors.insert(item.selector).inserted {
+                                    matchedSelectors.append(item.selector)
+                                }
+                            }
+                        }
+                    }
+
+                    if includeGeneric {
+                        for sel in index.globalSelectors {
+                            if !matchedExceptions.contains(sel) && seenSelectors.insert(sel).inserted {
+                                matchedSelectors.append(sel)
+                            }
+                        }
+                        for item in index.globalWithExcludes {
+                            if !isHostExcluded(cleanHost, excludedDomains: item.excludedDomains),
+                               !matchedExceptions.contains(item.selector),
+                               seenSelectors.insert(item.selector).inserted {
+                                matchedSelectors.append(item.selector)
+                            }
+                        }
+                    }
+                }
+
+                var scripts: [WKUserScript] = []
+                var totalBytes = 0
+
+                if !orderedExceptions.isEmpty {
+                    let payload: [[String: Any]] = orderedExceptions.map { ["s": $0, "d": [cleanHost]] }
+                    let exData = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+                    let exJson = String(data: exData, encoding: .utf8) ?? "[]"
+                    let exSource = """
+                    (function() {
+                        var core = window.__sb_ab_core__;
+                        if (!core || window.__sb_ab_host_ex__) return;
+                        window.__sb_ab_host_ex__ = true;
+                        core.exceptions = core.exceptions.concat(\(exJson));
+                    })();
+                    """
+                    totalBytes += exSource.utf8.count
+                    scripts.append(WKUserScript(
+                        source: exSource,
+                        injectionTime: .atDocumentStart,
+                        forMainFrameOnly: true
+                    ))
+                }
+
+                if !matchedSelectors.isEmpty {
+                    let selData = (try? JSONSerialization.data(withJSONObject: matchedSelectors)) ?? Data()
+                    let selJson = String(data: selData, encoding: .utf8) ?? "[]"
+                    let selSource = """
+                    (function() {
+                        var core = window.__sb_ab_core__;
+                        if (!core || window.__sb_ab_host_rules__) return;
+                        window.__sb_ab_host_rules__ = true;
+                        var list = \(selJson);
+                        var cssBatch = [];
+                        for (var i = 0; i < list.length; i++) {
+                            var sel = list[i];
+                            if (!sel || core.seen[sel]) continue;
+                            core.seen[sel] = true;
+                            if (core.isWhitelisted(sel)) continue;
+                            if (sel.indexOf(':has(') !== -1 && !core.supportsHas) {
+                                core.addFallback(sel);
+                            } else {
+                                cssBatch.push(sel);
+                            }
+                        }
+                        if (cssBatch.length > 0) {
+                            core.injectCss(cssBatch);
+                        }
+                    })();
+                    """
+                    totalBytes += selSource.utf8.count
+                    scripts.append(WKUserScript(
+                        source: selSource,
+                        injectionTime: .atDocumentStart,
+                        forMainFrameOnly: true
+                    ))
+                }
+
+                if !scripts.isEmpty {
+                    scripts.insert(Self.cosmeticBootstrapScript, at: 0)
+                    totalBytes += Self.cosmeticBootstrapScriptUTF8Bytes
+                }
+
+                hostCosmeticCache.setObject(
+                    CachedHostCosmeticScripts(scripts: scripts, totalUTF8Bytes: totalBytes),
+                    forKey: cacheKey
+                )
+                return (scripts, totalBytes)
+            }
+        }
 
         stateLock.lock()
         let exceptionScriptsCopy = cosmeticExceptionScriptsBySource
         let cosmeticScriptsCopy = cosmeticScriptsBySource
+        let charsCopy = cosmeticScriptCharsBySource
         stateLock.unlock()
 
         var scripts: [WKUserScript] = []
+        var totalBytes = 0
 
         for sourceId in exceptionScriptsCopy.keys.sorted() {
             if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
@@ -539,14 +805,16 @@ final class AdBlockManager {
             }
             if let sourceScripts = cosmeticScriptsCopy[sourceId] {
                 scripts.append(contentsOf: sourceScripts)
+                totalBytes += charsCopy[sourceId] ?? 0
             }
         }
 
         if !scripts.isEmpty {
             scripts.insert(Self.cosmeticBootstrapScript, at: 0)
+            totalBytes += Self.cosmeticBootstrapScriptUTF8Bytes
         }
 
-        return scripts
+        return (scripts, totalBytes)
     }
 
     func reloadAfterBackupRestore() {
@@ -1477,11 +1745,14 @@ final class AdBlockManager {
         cosmeticExceptionScriptsBySource.removeValue(forKey: sourceId)
         cosmeticScriptsBySource.removeValue(forKey: sourceId)
         cosmeticScriptCharsBySource.removeValue(forKey: sourceId)
+        cosmeticIndexBySource.removeValue(forKey: sourceId)
+        cosmeticGeneration += 1
         unsupportedRulesBySource.removeValue(forKey: sourceId)
         updatingSourceIds.remove(sourceId)
         let metaCopy = metadataBySource
         let unsuppCopy = unsupportedRulesBySource
         stateLock.unlock()
+        hostCosmeticCache.removeAllObjects()
 
         setUpdateStatus(sourceId: sourceId, status: nil)
         saveMetadata(metaCopy)
@@ -1914,6 +2185,7 @@ final class AdBlockManager {
         completion: (() -> Void)? = nil
     ) {
         let apply = {
+            var didChangeAny = false
             for prepared in preparedItems {
                 let exceptionScript = prepared.exceptionSource.map {
                     WKUserScript(
@@ -1934,10 +2206,12 @@ final class AdBlockManager {
                 if let currentMetadata = self.metadataBySource[prepared.sourceId],
                    currentMetadata.contentHash == prepared.contentHash &&
                    currentMetadata.ruleListIdentifiers == prepared.ruleListIdentifiers {
+                    didChangeAny = true
                     if exceptionScript == nil && scripts.isEmpty {
                         self.cosmeticExceptionScriptsBySource.removeValue(forKey: prepared.sourceId)
                         self.cosmeticScriptsBySource.removeValue(forKey: prepared.sourceId)
                         self.cosmeticScriptCharsBySource.removeValue(forKey: prepared.sourceId)
+                        self.cosmeticIndexBySource.removeValue(forKey: prepared.sourceId)
                     } else {
                         if let exceptionScript = exceptionScript {
                             self.cosmeticExceptionScriptsBySource[prepared.sourceId] = exceptionScript
@@ -1946,9 +2220,13 @@ final class AdBlockManager {
                         }
                         self.cosmeticScriptsBySource[prepared.sourceId] = scripts
                         self.cosmeticScriptCharsBySource[prepared.sourceId] = prepared.totalChars
+                        self.cosmeticIndexBySource[prepared.sourceId] = self.buildCosmeticSourceIndex(metadata: currentMetadata)
                     }
                 }
                 self.stateLock.unlock()
+            }
+            if didChangeAny {
+                self.invalidateHostCosmeticCache()
             }
             completion?()
         }
