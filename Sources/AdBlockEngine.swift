@@ -3035,6 +3035,37 @@ final class AdBlockManager {
         return ByteCountFormatter.string(fromByteCount: Int64(memory.footprint), countStyle: .memory)
     }
 
+    func currentDebugSummary(forHost host: String?) -> AdBlockDebugSummary {
+        let subscriptions = loadSubscriptions()
+        let enabledSubscriptions = subscriptions.filter { $0.isEnabled }.count
+
+        stateLock.lock()
+        var inMemoryRuleCount = 0
+        for ruleLists in compiledListsBySource.values {
+            inMemoryRuleCount += ruleLists.count
+        }
+        var scriptCount = cosmeticExceptionScriptsBySource.count
+        for scripts in cosmeticScriptsBySource.values {
+            scriptCount += scripts.count
+        }
+        let scriptChars = cosmeticScriptCharsBySource.values.reduce(0, +)
+        let metadataRuleCount = metadataBySource.values.reduce(0) { $0 + $1.ruleCount }
+        let readyState = isReady
+        stateLock.unlock()
+
+        return AdBlockDebugSummary(
+            globalEnabled: isEnabled,
+            hostEnabled: shouldBlock(for: host),
+            isReady: readyState,
+            enabledSubscriptionCount: enabledSubscriptions,
+            totalSubscriptionCount: subscriptions.count,
+            inMemoryRuleListCount: inMemoryRuleCount,
+            inMemoryCosmeticScriptCount: scriptCount,
+            inMemoryCosmeticScriptChars: scriptChars,
+            totalCompiledRuleCount: metadataRuleCount
+        )
+    }
+
     func currentQuickReport() -> AdBlockMemoryReport {
         let memory = currentProcessMemory()
 
