@@ -77,6 +77,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     var hasTriggeredAutoFullscreen = false
     var lastActiveTimestamp: TimeInterval = Date().timeIntervalSince1970
     var isAwaitingInitialPopupNavigation = false
+    private var isClosingBlockedPopup = false
     private var isExplicitUserLoad = false
     private var pendingRestoreURL: URL?
     var needsReloadAfterTermination = false
@@ -744,10 +745,10 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     """
 
     convenience override init() {
-        self.init(configuration: nil, initialHost: nil)
+        self.init(configuration: nil, initialHost: nil, isPopup: false)
     }
 
-    init(configuration passedConfig: WKWebViewConfiguration? = nil, initialHost: String? = nil) {
+    init(configuration passedConfig: WKWebViewConfiguration? = nil, initialHost: String? = nil, isPopup: Bool = false) {
         let configuration: WKWebViewConfiguration
         if let passed = passedConfig {
             configuration = passed
@@ -777,6 +778,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         webView = safeWebView
         super.init()
 
+        isAwaitingInitialPopupNavigation = isPopup
         lastAppliedAdBlockActive = initialAdBlockActive
 
         safeWebView.onDropNotice = { [weak self] message in
@@ -1016,9 +1018,13 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         isExplicitUserLoad = isUserInitiated
         clearFailureState()
         url = targetURL
+        navigationActionURL = targetURL
         lastAutoFullscreenCheckedURL = targetURL
         title = targetURL.host ?? targetURL.absoluteString
         snapshot = nil
+        if ["http", "https"].contains(targetURL.scheme?.lowercased() ?? "") {
+            syncAdBlockStateIfNeeded(forHost: targetURL.host)
+        }
         syncBackForwardGestureState()
     }
 
@@ -1172,7 +1178,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         let dsSig = allowUserScripts
             ? activeDocStartScripts.map { "\($0.id):\($0.code.utf8.count):\($0.matchPattern.utf8.count)" }.joined(separator: ",")
             : "off"
-        return "\(normalizedHost)|ab:\(adBlockActive ? 1 : 0):\(adBlockGen)|boost:\(boostSig)|dbg:\(debugOn ? 1 : 0)|ds:\(dsSig)"
+        return "\(normalizedHost)|ab:\(adBlockActive ? 1 : 0):\(adBlockGen):\(isAwaitingInitialPopupNavigation ? 1 : 0)|boost:\(boostSig)|dbg:\(debugOn ? 1 : 0)|ds:\(dsSig)"
     }
 
     private func rebuildUserContentScripts(forHost explicitHost: String? = nil, force: Bool = false) {
@@ -2669,7 +2675,17 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         let wasOnHome = isOnHome
-        isAwaitingInitialPopupNavigation = false
+        let activeTarget = navigationActionURL ?? webView.url
+        let isRealWebNavigation: Bool
+        if let target = activeTarget,
+           ["http", "https"].contains(target.scheme?.lowercased() ?? "") {
+            isRealWebNavigation = true
+        } else {
+            isRealWebNavigation = false
+        }
+        if isRealWebNavigation {
+            isAwaitingInitialPopupNavigation = false
+        }
         if wasOnHome || isSuspendingToBlank {
             isLoading = false
             return
@@ -2682,8 +2698,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         hasInjectedScriptsForCurrentPage = false
         injectedRuntimeScriptIDs.removeAll()
         registeredCommands.removeAll()
-        if let target = navigationActionURL ?? webView.url,
-           ["http", "https"].contains(target.scheme?.lowercased() ?? "") {
+        if let target = activeTarget, isRealWebNavigation {
             if url == nil {
                 url = target
                 title = target.host ?? target.absoluteString
@@ -2704,6 +2719,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
         guard !isOnHome, !isSuspendingToBlank else { return }
         if let redirectURL = webView.url, !redirectURL.absoluteString.contains("about:blank") {
+            navigationActionURL = redirectURL
             let scheme = redirectURL.scheme?.lowercased() ?? ""
             if ["http", "https"].contains(scheme) {
                 syncAdBlockStateIfNeeded(forHost: redirectURL.host)
@@ -2721,14 +2737,20 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        isAwaitingInitialPopupNavigation = false
-        isExplicitUserLoad = false
+        let currentWebURL = webView.url
+        let isBlankDoc = (currentWebURL == nil || currentWebURL?.absoluteString == "about:blank")
+        if !isBlankDoc {
+            isAwaitingInitialPopupNavigation = false
+            isExplicitUserLoad = false
+        }
         if isOnHome || isSuspendingToBlank {
             return
         }
         hideReloadCover()
-        hasCommittedCurrentPage = true
-        if !isDisplayingFailurePage, let currentURL = webView.url, !currentURL.absoluteString.contains("about:blank") {
+        if !isBlankDoc {
+            hasCommittedCurrentPage = true
+        }
+        if !isDisplayingFailurePage, let currentURL = currentWebURL, !currentURL.absoluteString.contains("about:blank") {
             if previousURL != currentURL {
                 previousURL = url
             }
@@ -2750,8 +2772,12 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        isAwaitingInitialPopupNavigation = false
-        isExplicitUserLoad = false
+        let currentWebURL = webView.url
+        let isBlankDoc = (currentWebURL == nil || currentWebURL?.absoluteString == "about:blank")
+        if !isBlankDoc {
+            isAwaitingInitialPopupNavigation = false
+            isExplicitUserLoad = false
+        }
         if isSuspendingToBlank {
             if webView.url?.absoluteString == "about:blank" {
                 isSuspendingToBlank = false
@@ -2766,7 +2792,9 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
         }
         hideReloadCover()
         isLoading = false
-        hasCommittedCurrentPage = true
+        if !isBlankDoc {
+            hasCommittedCurrentPage = true
+        }
         if !isDisplayingFailurePage, let currentURL = webView.url, !currentURL.absoluteString.contains("about:blank") {
             url = currentURL
             title = webView.title ?? url?.host ?? "新标签页"
@@ -2830,14 +2858,19 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
             let blockedURL = navigationActionURL ?? webView.url
             let blockedText = PerformanceDebugSanitizer.sanitizeURLString(blockedURL?.absoluteString)
             if !hasCommittedCurrentPage && sourceTabID != nil && !wasExplicitUserLoad {
+                guard !isClosingBlockedPopup else { return }
+                isClosingBlockedPopup = true
                 PerformanceDebugManager.shared.recordEvent(
                     category: "adblock",
                     level: "info",
                     message: "已拦截广告弹窗: \(blockedText)"
                 )
-                let currentDelegate = delegate
-                currentDelegate?.tabRequestCloseTab(self)
-                currentDelegate?.tabRequestShowToast("已拦截广告弹窗")
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    let currentDelegate = self.delegate
+                    currentDelegate?.tabRequestCloseTab(self)
+                    currentDelegate?.tabRequestShowToast("已拦截广告弹窗")
+                }
                 return
             }
             if hasCommittedCurrentPage && !wasExplicitUserLoad {
