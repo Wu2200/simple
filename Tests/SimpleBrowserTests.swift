@@ -1281,9 +1281,22 @@ final class SimpleBrowserTests: XCTestCase {
 
         XCTAssertTrue(PerformanceBoostManager.isTelemetryURL("https://grok.com/mp/track?verbose=1&ip=1"))
         XCTAssertTrue(PerformanceBoostManager.isTelemetryURL("https://www.google.com/ccm/collect?en=page_view"))
+        XCTAssertTrue(PerformanceBoostManager.isTelemetryURL("https://www.google.com/rmkt/collect/18037926571/?en=form_submit"))
+        XCTAssertTrue(PerformanceBoostManager.isTelemetryURL("https://px.ads.linkedin.com/wa/?medium=fetch&fmt=g"))
+        XCTAssertTrue(PerformanceBoostManager.isTelemetryURL("https://alb.reddit.com/rp?id=123&event=PageVisit"))
         XCTAssertTrue(PerformanceBoostManager.isTelemetryURL("https://o123.ingest.sentry.io/api/1/envelope/"))
+        XCTAssertFalse(PerformanceBoostManager.isTelemetryURL("https://challenges.cloudflare.com/turnstile/v0/api.js"))
         XCTAssertFalse(PerformanceBoostManager.isTelemetryURL("https://grok.com/rest/app-chat/conversations_v2/abc"))
         XCTAssertFalse(PerformanceBoostManager.isTelemetryURL("https://chatgpt.com/backend-api/conversation"))
+
+        let legacyJSON = """
+        {"isGlobalEnabled":true,"alwaysApplyCompatibilityPolyfills":true,"simplifyVisualEffects":true,"throttleFramesAndTimers":false,"blockTelemetryRequests":true,"skipGenericAdBlockCSS":true,"pauseUserScriptsOnBoostedSites":true}
+        """
+        let decodedLegacy = try? JSONDecoder().decode(PerformanceBoostConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertNotNil(decodedLegacy)
+        XCTAssertEqual(decodedLegacy?.isGlobalEnabled, true)
+        XCTAssertEqual(decodedLegacy?.throttleFramesAndTimers, false)
+        XCTAssertEqual(decodedLegacy?.pauseUserScriptsOnBoostedSites, true)
     }
 
     func testDebugSanitizerRedactsSensitiveQueryParameters() {
