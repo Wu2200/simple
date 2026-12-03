@@ -627,6 +627,9 @@ final class AdBlockManager {
         }
 
         let cleanHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if cleanHost.isEmpty {
+            return ([], 0)
+        }
         let enabledSubs = Set(loadSubscriptions().filter { $0.isEnabled }.map { $0.id })
 
         if !cleanHost.isEmpty {
@@ -1800,7 +1803,7 @@ final class AdBlockManager {
                     if (!selectors || selectors.length === 0) {
                         return;
                     }
-                    var batchSize = 25;
+                    var batchSize = 60;
                     var chunks = [];
                     for (var i = 0; i < selectors.length; i += batchSize) {
                         var slice = selectors.slice(i, i + batchSize);
@@ -1978,6 +1981,7 @@ final class AdBlockManager {
         let exceptionSource: String?
         let scriptSources: [String]
         let totalChars: Int
+        fileprivate let index: CosmeticSourceIndex?
     }
 
     func prepareCosmeticScripts(metadata: AdBlockCompiledSourceMetadata) -> PreparedCosmeticScripts {
@@ -1988,9 +1992,12 @@ final class AdBlockManager {
                 ruleListIdentifiers: metadata.ruleListIdentifiers,
                 exceptionSource: nil,
                 scriptSources: [],
-                totalChars: 0
+                totalChars: 0,
+                index: nil
             )
         }
+
+        let builtIndex = buildCosmeticSourceIndex(metadata: metadata)
 
         let safeSourceId = metadata.sourceId.replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
         var totalChars = 0
@@ -2174,7 +2181,8 @@ final class AdBlockManager {
             ruleListIdentifiers: metadata.ruleListIdentifiers,
             exceptionSource: exceptionSource,
             scriptSources: scriptSources,
-            totalChars: totalChars
+            totalChars: totalChars,
+            index: builtIndex
         )
     }
 
@@ -2218,7 +2226,7 @@ final class AdBlockManager {
                         }
                         self.cosmeticScriptsBySource[prepared.sourceId] = scripts
                         self.cosmeticScriptCharsBySource[prepared.sourceId] = prepared.totalChars
-                        self.cosmeticIndexBySource[prepared.sourceId] = self.buildCosmeticSourceIndex(metadata: currentMetadata)
+                        self.cosmeticIndexBySource[prepared.sourceId] = prepared.index ?? self.buildCosmeticSourceIndex(metadata: currentMetadata)
                     }
                 }
                 self.stateLock.unlock()
