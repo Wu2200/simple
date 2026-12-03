@@ -671,6 +671,20 @@ extension BrowserViewController {
             }
         ))
 
+        let isDebugOn = PerformanceDebugManager.shared.isEnabled
+        items.append(CustomBottomSheetItem(
+            title: "悬浮调试",
+            iconName: "waveform.path.ecg",
+            isSwitchOn: isDebugOn,
+            dismissOnTap: false,
+            handler: {
+                PerformanceDebugManager.shared.isEnabled.toggle()
+            },
+            longPressHandler: {
+                PerformanceDebugManager.shared.copyFullReportToClipboard(showToast: true)
+            }
+        ))
+
         let panel = CustomBottomSheetViewController(title: "选项", items: items, layout: .grid)
         if #available(iOS 16.0, *) {
             if let presentation = panel.sheetPresentationController {
