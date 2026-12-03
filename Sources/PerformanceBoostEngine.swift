@@ -492,6 +492,41 @@ final class PerformanceBoostManager {
             }
         } catch (e) {}
 
+        try {
+            if (typeof Promise === 'function' && typeof Promise.try !== 'function') {
+                Promise.try = function(fn) {
+                    var args = Array.prototype.slice.call(arguments, 1);
+                    return new Promise(function(resolve) {
+                        resolve(fn.apply(undefined, args));
+                    });
+                };
+                applied.push('Promise.try');
+            }
+        } catch (e) {}
+
+        try {
+            if (typeof URLSearchParams === 'function' && URLSearchParams.prototype && !('size' in URLSearchParams.prototype)) {
+                Object.defineProperty(URLSearchParams.prototype, 'size', {
+                    get: function() {
+                        var count = 0;
+                        this.forEach(function() { count++; });
+                        return count;
+                    },
+                    configurable: true
+                });
+                applied.push('URLSearchParams.size');
+            }
+        } catch (e) {}
+
+        try {
+            if (typeof Error === 'function' && typeof Error.isError !== 'function') {
+                Error.isError = function(val) {
+                    return val instanceof Error || Object.prototype.toString.call(val) === '[object Error]';
+                };
+                applied.push('Error.isError');
+            }
+        } catch (e) {}
+
         window.__simple_compat_applied__ = applied;
     })();
     """
