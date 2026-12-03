@@ -217,6 +217,8 @@ struct DebugNativeSnapshot: Codable {
     let adBlockCosmeticScriptCount: Int
     let adBlockCosmeticScriptChars: Int
     let adBlockTotalRuleCount: Int
+    let performanceBoostEnabledForHost: Bool
+    let performanceBoostGlobalEnabled: Bool
     let nativeCounters: [String: Int]
 }
 
@@ -377,6 +379,9 @@ struct DebugWebSnapshot: Codable {
     var webglRenderer: String
     var jsHeapUsedMB: Double?
     var jsHeapTotalMB: Double?
+    var performanceBoostActive: Bool
+    var performanceBoostBlockedTelemetry: Int
+    var compatibilityPolyfillsApplied: [String]
 
     static func empty(
         url: String = "",
@@ -449,7 +454,10 @@ struct DebugWebSnapshot: Codable {
             recentWebErrors: [],
             webglRenderer: "",
             jsHeapUsedMB: nil,
-            jsHeapTotalMB: nil
+            jsHeapTotalMB: nil,
+            performanceBoostActive: false,
+            performanceBoostBlockedTelemetry: 0,
+            compatibilityPolyfillsApplied: []
         )
     }
 
@@ -518,7 +526,10 @@ struct DebugWebSnapshot: Codable {
         recentWebErrors: [String],
         webglRenderer: String,
         jsHeapUsedMB: Double?,
-        jsHeapTotalMB: Double?
+        jsHeapTotalMB: Double?,
+        performanceBoostActive: Bool = false,
+        performanceBoostBlockedTelemetry: Int = 0,
+        compatibilityPolyfillsApplied: [String] = []
     ) {
         self.probeActive = probeActive
         self.probeTimedOut = probeTimedOut
@@ -585,6 +596,9 @@ struct DebugWebSnapshot: Codable {
         self.webglRenderer = webglRenderer
         self.jsHeapUsedMB = jsHeapUsedMB
         self.jsHeapTotalMB = jsHeapTotalMB
+        self.performanceBoostActive = performanceBoostActive
+        self.performanceBoostBlockedTelemetry = performanceBoostBlockedTelemetry
+        self.compatibilityPolyfillsApplied = compatibilityPolyfillsApplied
     }
 
     init(from decoder: Decoder) throws {
@@ -655,6 +669,9 @@ struct DebugWebSnapshot: Codable {
         self.webglRenderer = try c.decodeIfPresent(String.self, forKey: .webglRenderer) ?? ""
         self.jsHeapUsedMB = try c.decodeIfPresent(Double.self, forKey: .jsHeapUsedMB)
         self.jsHeapTotalMB = try c.decodeIfPresent(Double.self, forKey: .jsHeapTotalMB)
+        self.performanceBoostActive = try c.decodeIfPresent(Bool.self, forKey: .performanceBoostActive) ?? false
+        self.performanceBoostBlockedTelemetry = try c.decodeIfPresent(Int.self, forKey: .performanceBoostBlockedTelemetry) ?? 0
+        self.compatibilityPolyfillsApplied = try c.decodeIfPresent([String].self, forKey: .compatibilityPolyfillsApplied) ?? []
     }
 }
 
@@ -686,7 +703,7 @@ struct PerformanceDebugReport: Codable {
             "页面: \(pageURL.isEmpty ? "主页" : pageURL)",
             "设备: \(device.machine) | \(device.systemName) \(device.systemVersion) (\(device.osBuild)) | 物理内存 \(Int(device.physicalMemoryMB))MB | 发热 \(device.thermalState) | 低电量 \(device.isLowPowerMode ? "开" : "关")",
             "原生: FPS \(String(format: "%.1f", native.currentFPS)) (低\(String(format: "%.1f", native.minFPS)), 最大帧\(Int(native.maxFrameDurationMs))ms) | 内存 \(native.physFootprintMB)MB (可用 \(native.availableMemoryMB)MB) | CPU \(native.appCPUUsagePercent)% | 标签 \(native.tabCount) | 崩溃重载 \(native.webProcessTerminationCount)次",
-            "网页: FPS \(webFPSLabel) | 最大rAF间隔 \(Int(web.maxRafGapMs))ms | 事件循环最大延迟 \(Int(web.eventLoopMaxLagMs))ms | DOM \(web.domNodeCount) | 变更 \(web.mutationRatePerSec)/s (峰值\(web.peakMutationRatePerSec)/s) | 广告过滤 \(native.adBlockEnabledForHost ? "开" : "关") | UA模式 \(native.userAgentMode)",
+            "网页: FPS \(webFPSLabel) | 最大rAF间隔 \(Int(web.maxRafGapMs))ms | 事件循环最大延迟 \(Int(web.eventLoopMaxLagMs))ms | DOM \(web.domNodeCount) | 变更 \(web.mutationRatePerSec)/s (峰值\(web.peakMutationRatePerSec)/s) | 极速优化 \(native.performanceBoostEnabledForHost ? "开" : "关") | 广告过滤 \(native.adBlockEnabledForHost ? "开" : "关") | UA模式 \(native.userAgentMode)",
             "--- JSON ---",
             formattedJSONString()
         ]
@@ -714,6 +731,12 @@ final class PerformanceDebugManager {
     private let enabledKey = "simple_perf_debug_enabled_v1"
     private let maxEventCount = 80
     private let launchDate = Date()
+    private let cachedMachineIdentifier = PerformanceSystemMetrics.machineIdentifier()
+    private let cachedOSBuildVersion = PerformanceSystemMetrics.osBuildVersion()
+    private let cachedPhysicalMemoryMB = PerformanceSystemMetrics.bytesToMB(ProcessInfo.processInfo.physicalMemory)
+    private let cachedAppVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0"
+    private let cachedAppBuild: String = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "1"
+    private var lastPanelUpdateTimestamp: CFTimeInterval = 0
 
     private let stateLock = NSLock()
     private var cachedEnabled: Bool
@@ -1108,7 +1131,7 @@ final class PerformanceDebugManager {
                     self.latestWebSummary = summary
                 }
             }
-            self.refreshUI()
+            self.refreshPillOnly()
         }
     }
 
@@ -1117,7 +1140,7 @@ final class PerformanceDebugManager {
         if let existing = overlayView, existing.superview === vc.view {
             existing.isHidden = false
             bringOverlayToFront(below: vc.currentToastView)
-            refreshUI()
+            refreshUI(forcePanel: true)
             return
         }
 
@@ -1135,12 +1158,11 @@ final class PerformanceDebugManager {
         overlay.onClearTapped = { [weak self] in
             self?.resetMetrics()
         }
-        overlay.onCloseTapped = { [weak self] in
-            self?.setEnabled(false)
-        }
         overlay.onExpandChanged = { [weak self] isExpanded in
             if isExpanded {
                 self?.refreshFullSnapshotForPanel()
+            } else {
+                self?.refreshPillOnly()
             }
         }
 
@@ -1153,7 +1175,7 @@ final class PerformanceDebugManager {
         ])
         overlayView = overlay
         bringOverlayToFront(below: vc.currentToastView)
-        refreshUI()
+        refreshUI(forcePanel: true)
     }
 
     private func hideOverlay() {
@@ -1167,7 +1189,7 @@ final class PerformanceDebugManager {
             guard let self = self else { return }
             self.lastReport = report
             self.latestWebSnapshot = report.web
-            self.refreshUI()
+            self.refreshUI(forcePanel: true)
         }
     }
 
@@ -1301,40 +1323,39 @@ final class PerformanceDebugManager {
     private func buildDeviceSnapshot() -> DebugDeviceSnapshot {
         let processInfo = ProcessInfo.processInfo
         let screen = UIScreen.main
-        let infoDict = Bundle.main.infoDictionary ?? [:]
-        let appVersion = (infoDict["CFBundleShortVersionString"] as? String) ?? "1.0"
-        let appBuild = (infoDict["CFBundleVersion"] as? String) ?? "1"
         return DebugDeviceSnapshot(
-            machine: PerformanceSystemMetrics.machineIdentifier(),
+            machine: cachedMachineIdentifier,
             systemName: UIDevice.current.systemName,
             systemVersion: UIDevice.current.systemVersion,
-            osBuild: PerformanceSystemMetrics.osBuildVersion(),
+            osBuild: cachedOSBuildVersion,
             processorCount: processInfo.processorCount,
             activeProcessorCount: processInfo.activeProcessorCount,
-            physicalMemoryMB: PerformanceSystemMetrics.bytesToMB(processInfo.physicalMemory),
+            physicalMemoryMB: cachedPhysicalMemoryMB,
             thermalState: PerformanceSystemMetrics.thermalStateName(processInfo.thermalState),
             isLowPowerMode: processInfo.isLowPowerModeEnabled,
             screenWidth: PerformanceSystemMetrics.round1(Double(screen.bounds.width)),
             screenHeight: PerformanceSystemMetrics.round1(Double(screen.bounds.height)),
             screenScale: PerformanceSystemMetrics.round1(Double(screen.scale)),
             maxRefreshRateHz: screen.maximumFramesPerSecond,
-            appVersion: appVersion,
-            appBuild: appBuild,
+            appVersion: cachedAppVersion,
+            appBuild: cachedAppBuild,
             uptimeSeconds: PerformanceSystemMetrics.round1(Date().timeIntervalSince(launchDate))
         )
     }
 
-    private func buildNativeSnapshot() -> DebugNativeSnapshot {
-        let mem = PerformanceSystemMetrics.processMemoryInfo()
-        let footprintMB = PerformanceSystemMetrics.bytesToMB(mem.footprintBytes)
-        let residentMB = PerformanceSystemMetrics.bytesToMB(mem.residentBytes)
-        let availableMB = PerformanceSystemMetrics.bytesToMB(mem.availableBytes)
-        let cpuUsage = PerformanceSystemMetrics.processCPUUsagePercent()
+    private func buildNativeSnapshot(refreshSystemMetrics: Bool = true) -> DebugNativeSnapshot {
+        if refreshSystemMetrics {
+            let mem = PerformanceSystemMetrics.processMemoryInfo()
+            lastMemoryFootprintMB = PerformanceSystemMetrics.bytesToMB(mem.footprintBytes)
+            lastResidentMB = PerformanceSystemMetrics.bytesToMB(mem.residentBytes)
+            lastAvailableMB = PerformanceSystemMetrics.bytesToMB(mem.availableBytes)
+            lastCPUUsagePercent = PerformanceSystemMetrics.processCPUUsagePercent()
+        }
 
-        lastMemoryFootprintMB = footprintMB
-        lastResidentMB = residentMB
-        lastAvailableMB = availableMB
-        lastCPUUsagePercent = cpuUsage
+        let footprintMB = lastMemoryFootprintMB
+        let residentMB = lastResidentMB
+        let availableMB = lastAvailableMB
+        let cpuUsage = lastCPUUsagePercent
 
         let vc = browserViewController
         let tabs = vc?.tabs ?? []
@@ -1365,13 +1386,14 @@ final class PerformanceDebugManager {
             preferredMode = "unknown"
         }
 
-        let userScriptsInWebView = activeTab?.webView.configuration.userContentController.userScripts ?? []
-        let activeUserScriptChars = userScriptsInWebView.reduce(0) { $0 + $1.source.count }
+        let activeScriptCount = activeTab?.cachedUserScriptCount ?? 0
+        let activeUserScriptChars = activeTab?.cachedUserScriptChars ?? 0
 
         let allUserScripts = UserScriptStore.shared.loadScripts()
         let enabledScripts = allUserScripts.filter { $0.isEnabled }
+        let allowScriptsForHost = PerformanceBoostManager.shared.shouldAllowUserScripts(forHost: currentHost)
         let matchedNames: [String]
-        if !currentURLString.isEmpty && currentURLString != "about:blank" {
+        if allowScriptsForHost && !currentURLString.isEmpty && currentURLString != "about:blank" {
             matchedNames = enabledScripts
                 .filter { UserScriptStore.shared.isScriptMatching(script: $0, urlString: currentURLString) }
                 .map { "\($0.name)[\($0.runAt ?? "document-idle")]" }
@@ -1380,6 +1402,8 @@ final class PerformanceDebugManager {
         }
 
         let adBlockSummary = AdBlockManager.shared.currentDebugSummary(forHost: currentHost)
+        let boostEnabledForHost = PerformanceBoostManager.shared.isEnabled(forHost: currentHost)
+        let boostGlobalEnabled = PerformanceBoostManager.shared.isGlobalEnabled
 
         stateLock.lock()
         let countersCopy = counters
@@ -1412,7 +1436,7 @@ final class PerformanceDebugManager {
             selectedUAName: selectedUA.name,
             customUserAgent: activeTab?.webView.customUserAgent ?? selectedUA.uaString,
             preferredContentMode: preferredMode,
-            activeTabUserScriptCount: userScriptsInWebView.count,
+            activeTabUserScriptCount: activeScriptCount,
             activeTabUserScriptChars: activeUserScriptChars,
             enabledUserScriptCount: enabledScripts.count,
             matchedUserScripts: matchedNames,
@@ -1424,11 +1448,13 @@ final class PerformanceDebugManager {
             adBlockCosmeticScriptCount: adBlockSummary.inMemoryCosmeticScriptCount,
             adBlockCosmeticScriptChars: adBlockSummary.inMemoryCosmeticScriptChars,
             adBlockTotalRuleCount: adBlockSummary.totalCompiledRuleCount,
+            performanceBoostEnabledForHost: boostEnabledForHost,
+            performanceBoostGlobalEnabled: boostGlobalEnabled,
             nativeCounters: countersCopy
         )
     }
 
-    private func refreshUI() {
+    private func refreshPillOnly() {
         guard let overlay = overlayView else { return }
         let appFPSInt = Int(currentFPS.rounded())
         let memInt = Int(lastMemoryFootprintMB.rounded())
@@ -1462,23 +1488,34 @@ final class PerformanceDebugManager {
         }
 
         overlay.updatePill(text: pillText, statusColor: statusColor)
+    }
 
-        if overlay.isExpanded {
-            let device = buildDeviceSnapshot()
-            let native = buildNativeSnapshot()
-            let web = latestWebSnapshot ?? lastReport?.web ?? DebugWebSnapshot.empty()
-            let currentEvents = recordedEventsSnapshot()
-            let pageURL = PerformanceDebugSanitizer.sanitizeURLString(browserViewController?.activeTab.url?.absoluteString)
-            overlay.updatePanelContent(
-                pageURL: pageURL,
-                device: device,
-                native: native,
-                webSummary: latestWebSummary,
-                webSnapshot: web,
-                isWebUnresponsive: isWebUnresponsive,
-                events: currentEvents
-            )
+    private func refreshUI(forcePanel: Bool = false) {
+        refreshPillOnly()
+        guard let overlay = overlayView, overlay.isExpanded else { return }
+        if !forcePanel && overlay.isUserInteracting {
+            return
         }
+        let now = CACurrentMediaTime()
+        if !forcePanel && (now - lastPanelUpdateTimestamp) < 0.95 {
+            return
+        }
+        lastPanelUpdateTimestamp = now
+
+        let device = buildDeviceSnapshot()
+        let native = buildNativeSnapshot(refreshSystemMetrics: false)
+        let web = latestWebSnapshot ?? lastReport?.web ?? DebugWebSnapshot.empty()
+        let currentEvents = recordedEventsSnapshot()
+        let pageURL = PerformanceDebugSanitizer.sanitizeURLString(browserViewController?.activeTab.url?.absoluteString)
+        overlay.updatePanelContent(
+            pageURL: pageURL,
+            device: device,
+            native: native,
+            webSummary: latestWebSummary,
+            webSnapshot: web,
+            isWebUnresponsive: isWebUnresponsive,
+            events: currentEvents
+        )
     }
 
     static func makeProbeUserScript() -> WKUserScript {
@@ -1599,13 +1636,29 @@ final class PerformanceDebugManager {
             } catch (e) {}
         }
 
+        var lastErrText = '';
+        var lastErrTs = 0;
+        var lastErrRepeatCount = 0;
+
         function pushWebErr(msg) {
-            var line = '[' + nowTimeText() + '] ' + String(msg || '').slice(0, 220);
+            var text = String(msg || '').slice(0, 220);
+            var now = performance.now();
+            if (text === lastErrText && (now - lastErrTs) < 2500) {
+                lastErrRepeatCount++;
+                if (state.recentWebErrors.length > 0) {
+                    state.recentWebErrors[state.recentWebErrors.length - 1] = '[' + nowTimeText() + '] ' + text + ' (x' + (lastErrRepeatCount + 1) + ')';
+                }
+                return;
+            }
+            lastErrText = text;
+            lastErrTs = now;
+            lastErrRepeatCount = 0;
+            var line = '[' + nowTimeText() + '] ' + text;
             state.recentWebErrors.push(line);
             if (state.recentWebErrors.length > 30) {
                 state.recentWebErrors.shift();
             }
-            postBridge('web', 'error', msg);
+            postBridge('web', 'error', text);
         }
 
         function pushNetErr(kind, method, url, status, durationMs, errMsg) {
@@ -1657,7 +1710,10 @@ final class PerformanceDebugManager {
                 state.rafWindowStart = 0;
                 state.rafWindowFrames = 0;
             }
-            state.rafId = requestAnimationFrame(rafTick);
+            var rafFn = window.__simple_native_raf__ || window.requestAnimationFrame;
+            if (typeof rafFn === 'function') {
+                state.rafId = rafFn(rafTick);
+            }
         }
 
         function attachHooksOnce() {
@@ -1666,6 +1722,12 @@ final class PerformanceDebugManager {
 
             window.addEventListener('error', function(ev) {
                 if (!state.active) return;
+                if (ev && ev.target && ev.target !== window && !ev.message) {
+                    var tag = ev.target.tagName || 'RESOURCE';
+                    var resUrl = ev.target.src || ev.target.href || '';
+                    pushWebErr('resource(' + tag + '): ' + sanitizeUrl(resUrl));
+                    return;
+                }
                 var msg = ev && ev.message ? ev.message : 'Script error';
                 var src = ev && ev.filename ? (' @ ' + sanitizeUrl(ev.filename) + ':' + (ev.lineno || 0)) : '';
                 pushWebErr('onerror: ' + msg + src);
@@ -1848,8 +1910,9 @@ final class PerformanceDebugManager {
             state.mutationSecCounter = 0;
             state.eventLoopExpected = performance.now() + 250;
 
-            if (typeof requestAnimationFrame === 'function') {
-                state.rafId = requestAnimationFrame(rafTick);
+            var rafFn = window.__simple_native_raf__ || window.requestAnimationFrame;
+            if (typeof rafFn === 'function') {
+                state.rafId = rafFn(rafTick);
             }
 
             state.intervalId = setInterval(function() {
@@ -1916,7 +1979,10 @@ final class PerformanceDebugManager {
 
         function stopObservers() {
             if (state.rafId !== null) {
-                cancelAnimationFrame(state.rafId);
+                var cafFn = window.__simple_native_caf__ || window.cancelAnimationFrame;
+                if (typeof cafFn === 'function') {
+                    cafFn(state.rafId);
+                }
                 state.rafId = null;
             }
             if (state.intervalId !== null) {
@@ -2141,7 +2207,10 @@ final class PerformanceDebugManager {
                 recentWebErrors: state.recentWebErrors.slice(),
                 webglRenderer: detectWebGLRenderer(),
                 jsHeapUsedMB: heapUsed,
-                jsHeapTotalMB: heapTotal
+                jsHeapTotalMB: heapTotal,
+                performanceBoostActive: !!(window.__simple_perf_boost__ && window.__simple_perf_boost__.active),
+                performanceBoostBlockedTelemetry: (window.__simple_perf_boost__ && window.__simple_perf_boost__.blockedTelemetryCount) || 0,
+                compatibilityPolyfillsApplied: Array.isArray(window.__simple_compat_applied__) ? window.__simple_compat_applied__.slice() : []
             };
         }
 
@@ -2214,13 +2283,12 @@ final class FloatingDebugOverlayView: UIView {
     private let pillCopyButton = TouchButton()
 
     private let panelContainer = UIView()
-    private let panelBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
+    private let panelBackgroundView = UIView()
     private let panelHeaderView = UIView()
     private let panelTitleLabel = UILabel()
     private let refreshButton = TouchButton()
     private let clearButton = TouchButton()
-    private let collapseButton = TouchButton()
-    private let closeButton = TouchButton()
+    private let closePanelButton = TouchButton()
     private let segmentControl = UISegmentedControl(items: ["概览", "网页", "网络", "日志"])
     private let contentTextView = UITextView()
     private let copyFullButton = TouchButton()
@@ -2229,6 +2297,7 @@ final class FloatingDebugOverlayView: UIView {
     private var pillOrigin: CGPoint = .zero
     private var panelOrigin: CGPoint = .zero
     private var dragStartOrigin: CGPoint = .zero
+    private var isDraggingPanel = false
 
     private var lastPageURL = ""
     private var lastDevice: DebugDeviceSnapshot?
@@ -2240,10 +2309,13 @@ final class FloatingDebugOverlayView: UIView {
 
     private(set) var isExpanded = false
 
+    var isUserInteracting: Bool {
+        contentTextView.isDragging || contentTextView.isDecelerating || isDraggingPanel
+    }
+
     var onCopyTapped: ((@escaping (Bool) -> Void) -> Void)?
     var onRefreshTapped: (() -> Void)?
     var onClearTapped: (() -> Void)?
-    var onCloseTapped: (() -> Void)?
     var onExpandChanged: ((Bool) -> Void)?
 
     override init(frame: CGRect) {
@@ -2323,6 +2395,8 @@ final class FloatingDebugOverlayView: UIView {
         panelOrigin = clampedPanelOrigin(panelOrigin, size: panelSize)
         pillContainer.frame = CGRect(origin: pillOrigin, size: pillSize)
         panelContainer.frame = CGRect(origin: panelOrigin, size: panelSize)
+        pillContainer.layer.shadowPath = UIBezierPath(roundedRect: pillContainer.bounds, cornerRadius: 17).cgPath
+        panelContainer.layer.shadowPath = UIBezierPath(roundedRect: panelContainer.bounds, cornerRadius: 18).cgPath
     }
 
     private func setupPill() {
@@ -2408,11 +2482,12 @@ final class FloatingDebugOverlayView: UIView {
         panelContainer.layer.shadowRadius = 14
         panelContainer.layer.shadowOffset = CGSize(width: 0, height: 6)
 
-        panelBlurView.translatesAutoresizingMaskIntoConstraints = false
-        panelBlurView.layer.cornerRadius = 18
-        panelBlurView.layer.cornerCurve = .continuous
-        panelBlurView.clipsToBounds = true
-        panelContainer.addSubview(panelBlurView)
+        panelBackgroundView.translatesAutoresizingMaskIntoConstraints = false
+        panelBackgroundView.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.96)
+        panelBackgroundView.layer.cornerRadius = 18
+        panelBackgroundView.layer.cornerCurve = .continuous
+        panelBackgroundView.clipsToBounds = true
+        panelContainer.addSubview(panelBackgroundView)
 
         panelHeaderView.translatesAutoresizingMaskIntoConstraints = false
         panelHeaderView.backgroundColor = .clear
@@ -2426,13 +2501,12 @@ final class FloatingDebugOverlayView: UIView {
 
         configureHeaderIconButton(refreshButton, symbol: "arrow.clockwise", action: #selector(handleRefresh))
         configureHeaderIconButton(clearButton, symbol: "trash", action: #selector(handleClear))
-        configureHeaderIconButton(collapseButton, symbol: "chevron.down", action: #selector(handleCollapse))
-        configureHeaderIconButton(closeButton, symbol: "xmark", action: #selector(handleClose))
+        configureHeaderIconButton(closePanelButton, symbol: "xmark", action: #selector(handleCollapse))
 
-        let headerButtons = UIStackView(arrangedSubviews: [refreshButton, clearButton, collapseButton, closeButton])
+        let headerButtons = UIStackView(arrangedSubviews: [refreshButton, clearButton, closePanelButton])
         headerButtons.translatesAutoresizingMaskIntoConstraints = false
         headerButtons.axis = .horizontal
-        headerButtons.spacing = 4
+        headerButtons.spacing = 6
         headerButtons.alignment = .center
 
         panelHeaderView.addSubview(panelTitleLabel)
@@ -2445,13 +2519,14 @@ final class FloatingDebugOverlayView: UIView {
         contentTextView.translatesAutoresizingMaskIntoConstraints = false
         contentTextView.isEditable = false
         contentTextView.isSelectable = true
-        contentTextView.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.7)
+        contentTextView.backgroundColor = .secondarySystemBackground
         contentTextView.layer.cornerRadius = 12
         contentTextView.layer.cornerCurve = .continuous
         contentTextView.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
         contentTextView.textColor = .label
         contentTextView.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         contentTextView.alwaysBounceVertical = true
+        contentTextView.layoutManager.allowsNonContiguousLayout = true
 
         copyFullButton.translatesAutoresizingMaskIntoConstraints = false
         var copyConfig = UIButton.Configuration.filled()
@@ -2469,20 +2544,20 @@ final class FloatingDebugOverlayView: UIView {
         copyFullButton.configuration = copyConfig
         copyFullButton.addTarget(self, action: #selector(handleFullCopy), for: .touchUpInside)
 
-        panelBlurView.contentView.addSubview(panelHeaderView)
-        panelBlurView.contentView.addSubview(segmentControl)
-        panelBlurView.contentView.addSubview(contentTextView)
-        panelBlurView.contentView.addSubview(copyFullButton)
+        panelBackgroundView.addSubview(panelHeaderView)
+        panelBackgroundView.addSubview(segmentControl)
+        panelBackgroundView.addSubview(contentTextView)
+        panelBackgroundView.addSubview(copyFullButton)
 
         NSLayoutConstraint.activate([
-            panelBlurView.topAnchor.constraint(equalTo: panelContainer.topAnchor),
-            panelBlurView.leadingAnchor.constraint(equalTo: panelContainer.leadingAnchor),
-            panelBlurView.trailingAnchor.constraint(equalTo: panelContainer.trailingAnchor),
-            panelBlurView.bottomAnchor.constraint(equalTo: panelContainer.bottomAnchor),
+            panelBackgroundView.topAnchor.constraint(equalTo: panelContainer.topAnchor),
+            panelBackgroundView.leadingAnchor.constraint(equalTo: panelContainer.leadingAnchor),
+            panelBackgroundView.trailingAnchor.constraint(equalTo: panelContainer.trailingAnchor),
+            panelBackgroundView.bottomAnchor.constraint(equalTo: panelContainer.bottomAnchor),
 
-            panelHeaderView.topAnchor.constraint(equalTo: panelBlurView.contentView.topAnchor),
-            panelHeaderView.leadingAnchor.constraint(equalTo: panelBlurView.contentView.leadingAnchor),
-            panelHeaderView.trailingAnchor.constraint(equalTo: panelBlurView.contentView.trailingAnchor),
+            panelHeaderView.topAnchor.constraint(equalTo: panelBackgroundView.topAnchor),
+            panelHeaderView.leadingAnchor.constraint(equalTo: panelBackgroundView.leadingAnchor),
+            panelHeaderView.trailingAnchor.constraint(equalTo: panelBackgroundView.trailingAnchor),
             panelHeaderView.heightAnchor.constraint(equalToConstant: 40),
 
             panelTitleLabel.leadingAnchor.constraint(equalTo: panelHeaderView.leadingAnchor, constant: 14),
@@ -2492,18 +2567,18 @@ final class FloatingDebugOverlayView: UIView {
             headerButtons.centerYAnchor.constraint(equalTo: panelHeaderView.centerYAnchor),
 
             segmentControl.topAnchor.constraint(equalTo: panelHeaderView.bottomAnchor, constant: 2),
-            segmentControl.leadingAnchor.constraint(equalTo: panelBlurView.contentView.leadingAnchor, constant: 12),
-            segmentControl.trailingAnchor.constraint(equalTo: panelBlurView.contentView.trailingAnchor, constant: -12),
+            segmentControl.leadingAnchor.constraint(equalTo: panelBackgroundView.leadingAnchor, constant: 12),
+            segmentControl.trailingAnchor.constraint(equalTo: panelBackgroundView.trailingAnchor, constant: -12),
             segmentControl.heightAnchor.constraint(equalToConstant: 28),
 
             contentTextView.topAnchor.constraint(equalTo: segmentControl.bottomAnchor, constant: 8),
-            contentTextView.leadingAnchor.constraint(equalTo: panelBlurView.contentView.leadingAnchor, constant: 12),
-            contentTextView.trailingAnchor.constraint(equalTo: panelBlurView.contentView.trailingAnchor, constant: -12),
+            contentTextView.leadingAnchor.constraint(equalTo: panelBackgroundView.leadingAnchor, constant: 12),
+            contentTextView.trailingAnchor.constraint(equalTo: panelBackgroundView.trailingAnchor, constant: -12),
             contentTextView.bottomAnchor.constraint(equalTo: copyFullButton.topAnchor, constant: -10),
 
-            copyFullButton.leadingAnchor.constraint(equalTo: panelBlurView.contentView.leadingAnchor, constant: 12),
-            copyFullButton.trailingAnchor.constraint(equalTo: panelBlurView.contentView.trailingAnchor, constant: -12),
-            copyFullButton.bottomAnchor.constraint(equalTo: panelBlurView.contentView.bottomAnchor, constant: -10),
+            copyFullButton.leadingAnchor.constraint(equalTo: panelBackgroundView.leadingAnchor, constant: 12),
+            copyFullButton.trailingAnchor.constraint(equalTo: panelBackgroundView.trailingAnchor, constant: -12),
+            copyFullButton.bottomAnchor.constraint(equalTo: panelBackgroundView.bottomAnchor, constant: -10),
             copyFullButton.heightAnchor.constraint(equalToConstant: 36)
         ])
 
@@ -2610,7 +2685,8 @@ final class FloatingDebugOverlayView: UIView {
             "最大rAF间隔: \(maxRafGap) ms | 事件循环最大延迟: \(loopLag) ms",
             "LongTask: \(longTaskCount)次 (最长 \(longTaskMax) ms) | DOM节点: \(domNodes) | DOM变更: \(mutRate)/s",
             "",
-            "[拦截与脚本]",
+            "[拦截与优化]",
+            "极速优化: 当前站\(native.performanceBoostEnabledForHost ? "开" : "关") / 全局\(native.performanceBoostGlobalEnabled ? "开" : "关") | 已拦遥测: \(web.performanceBoostBlockedTelemetry)次",
             "广告过滤: 全局\(native.adBlockGlobalEnabled ? "开" : "关") / 当前站\(native.adBlockEnabledForHost ? "开" : "关") | 规则数: \(native.adBlockTotalRuleCount) | 样式脚本: \(native.adBlockCosmeticScriptChars / 1024) KB",
             "WebView脚本数: \(native.activeTabUserScriptCount) (\(native.activeTabUserScriptChars / 1024) KB) | 命中油猴: \(native.matchedUserScripts.count)个",
             "原生桥计数: \(formatCounters(native.nativeCounters))"
@@ -2641,6 +2717,7 @@ final class FloatingDebugOverlayView: UIView {
             "高开销样式抽样(\(web.sampledElementsCount)个): backdrop-filter \(web.backdropFilterCount) | box-shadow \(web.boxShadowCount) | filter \(web.cssFilterCount) | animation \(web.animatedElementCount) | fixed/sticky \(web.fixedOrStickyCount)",
             "",
             "[运行环境]",
+            "极速优化探针: \(web.performanceBoostActive ? "已激活" : "未激活") | 兼容补丁: \(web.compatibilityPolyfillsApplied.isEmpty ? "无" : web.compatibilityPolyfillsApplied.joined(separator: ", "))",
             "ServiceWorker: \(web.hasServiceWorkerController ? "活跃" : "无") | WebGL: \(web.webglRenderer)",
             "命中用户脚本: \(native.matchedUserScripts.isEmpty ? "无" : native.matchedUserScripts.joined(separator: ", "))"
         ])
@@ -2729,10 +2806,6 @@ final class FloatingDebugOverlayView: UIView {
         setExpanded(false)
     }
 
-    @objc private func handleClose() {
-        onCloseTapped?()
-    }
-
     @objc private func handleRefresh() {
         onRefreshTapped?()
     }
@@ -2810,11 +2883,14 @@ final class FloatingDebugOverlayView: UIView {
         let translation = gesture.translation(in: self)
         switch gesture.state {
         case .began:
+            isDraggingPanel = true
             dragStartOrigin = panelContainer.frame.origin
         case .changed:
             let next = CGPoint(x: dragStartOrigin.x + translation.x, y: dragStartOrigin.y + translation.y)
             panelOrigin = clampedPanelOrigin(next, size: panelContainer.bounds.size)
             panelContainer.frame.origin = panelOrigin
+        case .ended, .cancelled, .failed:
+            isDraggingPanel = false
         default:
             break
         }
