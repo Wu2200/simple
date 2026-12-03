@@ -380,7 +380,6 @@ struct DebugWebSnapshot: Codable {
     var jsHeapUsedMB: Double?
     var jsHeapTotalMB: Double?
     var performanceBoostActive: Bool
-    var performanceBoostBlockedTelemetry: Int
     var compatibilityPolyfillsApplied: [String]
 
     static func empty(
@@ -456,7 +455,6 @@ struct DebugWebSnapshot: Codable {
             jsHeapUsedMB: nil,
             jsHeapTotalMB: nil,
             performanceBoostActive: false,
-            performanceBoostBlockedTelemetry: 0,
             compatibilityPolyfillsApplied: []
         )
     }
@@ -528,7 +526,6 @@ struct DebugWebSnapshot: Codable {
         jsHeapUsedMB: Double?,
         jsHeapTotalMB: Double?,
         performanceBoostActive: Bool = false,
-        performanceBoostBlockedTelemetry: Int = 0,
         compatibilityPolyfillsApplied: [String] = []
     ) {
         self.probeActive = probeActive
@@ -597,7 +594,6 @@ struct DebugWebSnapshot: Codable {
         self.jsHeapUsedMB = jsHeapUsedMB
         self.jsHeapTotalMB = jsHeapTotalMB
         self.performanceBoostActive = performanceBoostActive
-        self.performanceBoostBlockedTelemetry = performanceBoostBlockedTelemetry
         self.compatibilityPolyfillsApplied = compatibilityPolyfillsApplied
     }
 
@@ -670,7 +666,6 @@ struct DebugWebSnapshot: Codable {
         self.jsHeapUsedMB = try c.decodeIfPresent(Double.self, forKey: .jsHeapUsedMB)
         self.jsHeapTotalMB = try c.decodeIfPresent(Double.self, forKey: .jsHeapTotalMB)
         self.performanceBoostActive = try c.decodeIfPresent(Bool.self, forKey: .performanceBoostActive) ?? false
-        self.performanceBoostBlockedTelemetry = try c.decodeIfPresent(Int.self, forKey: .performanceBoostBlockedTelemetry) ?? 0
         self.compatibilityPolyfillsApplied = try c.decodeIfPresent([String].self, forKey: .compatibilityPolyfillsApplied) ?? []
     }
 }
@@ -2215,7 +2210,6 @@ final class PerformanceDebugManager {
                 jsHeapUsedMB: heapUsed,
                 jsHeapTotalMB: heapTotal,
                 performanceBoostActive: !!(window.__simple_perf_boost__ && window.__simple_perf_boost__.active),
-                performanceBoostBlockedTelemetry: (window.__simple_perf_boost__ && window.__simple_perf_boost__.blockedTelemetryCount) || 0,
                 compatibilityPolyfillsApplied: Array.isArray(window.__simple_compat_applied__) ? window.__simple_compat_applied__.slice() : []
             };
         }
@@ -2697,7 +2691,7 @@ final class FloatingDebugOverlayView: UIView {
             "LongTask: \(longTaskCount)次 (最长 \(longTaskMax) ms) | DOM节点: \(domNodes) | DOM变更: \(mutRate)/s",
             "",
             "[拦截与优化]",
-            "极速优化: 当前站\(native.performanceBoostEnabledForHost ? "开" : "关") / 全局\(native.performanceBoostGlobalEnabled ? "开" : "关") | 已拦遥测: \(web.performanceBoostBlockedTelemetry)次",
+            "极速优化: 当前站\(native.performanceBoostEnabledForHost ? "开" : "关") / 全局\(native.performanceBoostGlobalEnabled ? "开" : "关")",
             "广告过滤: 全局\(native.adBlockGlobalEnabled ? "开" : "关") / 当前站\(native.adBlockEnabledForHost ? "开" : "关") | 规则数: \(native.adBlockTotalRuleCount) | 样式脚本: \(native.adBlockCosmeticScriptChars / 1024) KB",
             "WebView脚本数: \(native.activeTabUserScriptCount) (\(native.activeTabUserScriptChars / 1024) KB) | 命中油猴: \(native.matchedUserScripts.count)个",
             "原生桥计数: \(formatCounters(native.nativeCounters))"
