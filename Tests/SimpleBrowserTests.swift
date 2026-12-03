@@ -1294,4 +1294,22 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertFalse(sanitized.contains("xyz"))
         XCTAssertTrue(sanitized.contains("rid=normal123"))
     }
+
+    func testPopupTabUsesIsolatedUserContentControllerAndHandlesContentBlockerError() {
+        let openerTab = TabItem(initialHost: "hanime1.me")
+        let passedConfig = openerTab.webView.configuration.copy() as! WKWebViewConfiguration
+        let popupTab = TabItem(configuration: passedConfig, initialHost: "hanime1.me", isPopup: true)
+
+        XCTAssertTrue(openerTab.webView.configuration.userContentController !== popupTab.webView.configuration.userContentController)
+        XCTAssertTrue(popupTab.isAwaitingInitialPopupNavigation)
+        XCTAssertFalse(popupTab.isOnHome)
+
+        let blockerError = NSError(domain: "WebKitErrorDomain", code: 104, userInfo: nil)
+        let cancelError = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled, userInfo: nil)
+        XCTAssertTrue(TabItem.isContentBlockerNavigationError(blockerError))
+        XCTAssertFalse(TabItem.isContentBlockerNavigationError(cancelError))
+
+        popupTab.destroy()
+        openerTab.destroy()
+    }
 }
