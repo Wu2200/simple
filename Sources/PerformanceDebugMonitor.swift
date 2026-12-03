@@ -1729,6 +1729,12 @@ final class PerformanceDebugManager {
                     return;
                 }
                 var msg = ev && ev.message ? ev.message : 'Script error';
+                if (ev && ev.error) {
+                    var errDetail = ev.error.message || String(ev.error);
+                    if (errDetail && msg.indexOf(errDetail) === -1) {
+                        msg = msg + ' (' + errDetail + ')';
+                    }
+                }
                 var src = ev && ev.filename ? (' @ ' + sanitizeUrl(ev.filename) + ':' + (ev.lineno || 0)) : '';
                 pushWebErr('onerror: ' + msg + src);
             }, true);
