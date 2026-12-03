@@ -4,7 +4,6 @@ import WebKit
 struct PerformanceBoostConfig: Codable, Equatable {
     var isGlobalEnabled: Bool
     var alwaysApplyCompatibilityPolyfills: Bool
-    var simplifyVisualEffects: Bool
     var throttleFramesAndTimers: Bool
     var blockTelemetryRequests: Bool
     var skipGenericAdBlockCSS: Bool
@@ -14,12 +13,38 @@ struct PerformanceBoostConfig: Codable, Equatable {
         PerformanceBoostConfig(
             isGlobalEnabled: false,
             alwaysApplyCompatibilityPolyfills: true,
-            simplifyVisualEffects: true,
             throttleFramesAndTimers: true,
             blockTelemetryRequests: true,
             skipGenericAdBlockCSS: true,
             pauseUserScriptsOnBoostedSites: false
         )
+    }
+
+    init(
+        isGlobalEnabled: Bool,
+        alwaysApplyCompatibilityPolyfills: Bool,
+        throttleFramesAndTimers: Bool,
+        blockTelemetryRequests: Bool,
+        skipGenericAdBlockCSS: Bool,
+        pauseUserScriptsOnBoostedSites: Bool
+    ) {
+        self.isGlobalEnabled = isGlobalEnabled
+        self.alwaysApplyCompatibilityPolyfills = alwaysApplyCompatibilityPolyfills
+        self.throttleFramesAndTimers = throttleFramesAndTimers
+        self.blockTelemetryRequests = blockTelemetryRequests
+        self.skipGenericAdBlockCSS = skipGenericAdBlockCSS
+        self.pauseUserScriptsOnBoostedSites = pauseUserScriptsOnBoostedSites
+    }
+
+    init(from decoder: Decoder) throws {
+        let defaults = Self.defaultConfig()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.isGlobalEnabled = try c.decodeIfPresent(Bool.self, forKey: .isGlobalEnabled) ?? defaults.isGlobalEnabled
+        self.alwaysApplyCompatibilityPolyfills = try c.decodeIfPresent(Bool.self, forKey: .alwaysApplyCompatibilityPolyfills) ?? defaults.alwaysApplyCompatibilityPolyfills
+        self.throttleFramesAndTimers = try c.decodeIfPresent(Bool.self, forKey: .throttleFramesAndTimers) ?? defaults.throttleFramesAndTimers
+        self.blockTelemetryRequests = try c.decodeIfPresent(Bool.self, forKey: .blockTelemetryRequests) ?? defaults.blockTelemetryRequests
+        self.skipGenericAdBlockCSS = try c.decodeIfPresent(Bool.self, forKey: .skipGenericAdBlockCSS) ?? defaults.skipGenericAdBlockCSS
+        self.pauseUserScriptsOnBoostedSites = try c.decodeIfPresent(Bool.self, forKey: .pauseUserScriptsOnBoostedSites) ?? defaults.pauseUserScriptsOnBoostedSites
     }
 }
 
@@ -141,7 +166,7 @@ final class PerformanceBoostManager {
         let cfg = config
         let boosted = isEnabled(forHost: host)
         let polyfill = cfg.alwaysApplyCompatibilityPolyfills || boosted
-        return "\(polyfill ? 1 : 0)|\(boosted ? 1 : 0)|\(cfg.simplifyVisualEffects ? 1 : 0)|\(cfg.throttleFramesAndTimers ? 1 : 0)|\(cfg.blockTelemetryRequests ? 1 : 0)|\(cfg.skipGenericAdBlockCSS ? 1 : 0)|\(cfg.pauseUserScriptsOnBoostedSites ? 1 : 0)"
+        return "\(polyfill ? 1 : 0)|\(boosted ? 1 : 0)|\(cfg.throttleFramesAndTimers ? 1 : 0)|\(cfg.blockTelemetryRequests ? 1 : 0)|\(cfg.skipGenericAdBlockCSS ? 1 : 0)|\(cfg.pauseUserScriptsOnBoostedSites ? 1 : 0)"
     }
 
     func activeUserScripts(forHost host: String?) -> [WKUserScript] {
@@ -154,7 +179,7 @@ final class PerformanceBoostManager {
         }
 
         if boosted {
-            let sig = "\(cfg.simplifyVisualEffects ? 1 : 0)|\(cfg.throttleFramesAndTimers ? 1 : 0)|\(cfg.blockTelemetryRequests ? 1 : 0)"
+            let sig = "\(cfg.throttleFramesAndTimers ? 1 : 0)|\(cfg.blockTelemetryRequests ? 1 : 0)"
             stateLock.lock()
             if cachedBoostScriptSignature == sig, let cached = cachedBoostScript {
                 stateLock.unlock()
@@ -162,7 +187,6 @@ final class PerformanceBoostManager {
             } else {
                 stateLock.unlock()
                 let source = Self.makePerformanceBoostScriptSource(
-                    simplifyVisualEffects: cfg.simplifyVisualEffects,
                     throttleFramesAndTimers: cfg.throttleFramesAndTimers,
                     blockTelemetryRequests: cfg.blockTelemetryRequests
                 )
@@ -203,7 +227,8 @@ final class PerformanceBoostManager {
             }
         }
 
-        if (host == "www.google.com" || host == "google.com") && path.hasPrefix("/ccm/collect") {
+        if (host == "www.google.com" || host == "google.com") &&
+            (path.hasPrefix("/ccm/collect") || path.hasPrefix("/rmkt/collect")) {
             return true
         }
 
@@ -224,7 +249,13 @@ final class PerformanceBoostManager {
             "hotjar.com",
             "clarity.ms",
             "fullstory.com",
-            "amplitude.com"
+            "amplitude.com",
+            "ads.linkedin.com",
+            "alb.reddit.com",
+            "static.ads-twitter.com",
+            "tags.srv.stackadapt.com",
+            "analytics.tiktok.com",
+            "cdn.cookielaw.org"
         ]
         for blocked in blockedHosts {
             if host == blocked || host.hasSuffix("." + blocked) {
@@ -532,11 +563,9 @@ final class PerformanceBoostManager {
     """
 
     static func makePerformanceBoostScriptSource(
-        simplifyVisualEffects: Bool,
         throttleFramesAndTimers: Bool,
         blockTelemetryRequests: Bool
     ) -> String {
-        let visualFlag = simplifyVisualEffects ? "true" : "false"
         let throttleFlag = throttleFramesAndTimers ? "true" : "false"
         let telemetryFlag = blockTelemetryRequests ? "true" : "false"
 
@@ -545,7 +574,6 @@ final class PerformanceBoostManager {
             if (window.__simple_perf_boost__) return;
             var boostState = {
                 active: true,
-                simplifyVisualEffects: \(visualFlag),
                 throttleFramesAndTimers: \(throttleFlag),
                 blockTelemetryRequests: \(telemetryFlag),
                 blockedTelemetryCount: 0,
@@ -559,56 +587,6 @@ final class PerformanceBoostManager {
             }
             if (!window.__simple_native_caf__ && typeof window.cancelAnimationFrame === 'function') {
                 window.__simple_native_caf__ = window.cancelAnimationFrame.bind(window);
-            }
-
-            if (boostState.simplifyVisualEffects) {
-                var cssText = [
-                    '*, *::before, *::after {',
-                    '  -webkit-backdrop-filter: none !important;',
-                    '  backdrop-filter: none !important;',
-                    '  animation-duration: 0.001ms !important;',
-                    '  animation-delay: 0ms !important;',
-                    '  animation-iteration-count: 1 !important;',
-                    '  transition-duration: 0.001ms !important;',
-                    '  transition-delay: 0ms !important;',
-                    '  scroll-behavior: auto !important;',
-                    '  will-change: auto !important;',
-                    '}',
-                    'article, [data-testid^="conversation-turn"], [data-message-author-role], .message-bubble {',
-                    '  contain: style !important;',
-                    '}',
-                    'pre {',
-                    '  contain: layout style paint !important;',
-                    '}'
-                ].join('\\n');
-
-                var injectBoostStyle = function() {
-                    try {
-                        if (document.getElementById('__simple_perf_boost_style__')) return;
-                        var style = document.createElement('style');
-                        style.id = '__simple_perf_boost_style__';
-                        style.type = 'text/css';
-                        style.appendChild(document.createTextNode(cssText));
-                        var target = document.head || document.documentElement;
-                        if (target) {
-                            target.appendChild(style);
-                        }
-                    } catch (e) {}
-                };
-
-                injectBoostStyle();
-                if (!document.head) {
-                    var styleObs = new MutationObserver(function() {
-                        if (document.head || document.documentElement) {
-                            styleObs.disconnect();
-                            injectBoostStyle();
-                        }
-                    });
-                    try {
-                        styleObs.observe(document, { childList: true, subtree: true });
-                    } catch (e) {}
-                }
-                document.addEventListener('DOMContentLoaded', injectBoostStyle, { once: true });
             }
 
             if (boostState.blockTelemetryRequests) {
@@ -637,7 +615,13 @@ final class PerformanceBoostManager {
                     'hotjar.com',
                     'clarity.ms',
                     'fullstory.com',
-                    'amplitude.com'
+                    'amplitude.com',
+                    'ads.linkedin.com',
+                    'alb.reddit.com',
+                    'static.ads-twitter.com',
+                    'tags.srv.stackadapt.com',
+                    'analytics.tiktok.com',
+                    'cdn.cookielaw.org'
                 ];
 
                 var isTelemetryUrl = function(raw) {
@@ -650,7 +634,8 @@ final class PerformanceBoostManager {
                             var p = blockedPathPrefixes[i];
                             if (path === p || path.indexOf(p + '/') === 0) return true;
                         }
-                        if ((host === 'www.google.com' || host === 'google.com') && path.indexOf('/ccm/collect') === 0) {
+                        if ((host === 'www.google.com' || host === 'google.com') &&
+                            (path.indexOf('/ccm/collect') === 0 || path.indexOf('/rmkt/collect') === 0)) {
                             return true;
                         }
                         for (var j = 0; j < blockedHosts.length; j++) {
@@ -914,7 +899,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return section == 0 ? 1 : 6
+        return section == 0 ? 1 : 5
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -944,21 +929,16 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             toggle.tag = 200
             toggle.isOn = cfg.alwaysApplyCompatibilityPolyfills
         case 1:
-            cell.textLabel?.text = "视觉与布局隔离"
-            cell.detailTextLabel?.text = "关闭毛玻璃、动画与平滑滚动，隔离长对话重排"
-            toggle.tag = 201
-            toggle.isOn = cfg.simplifyVisualEffects
-        case 2:
             cell.textLabel?.text = "帧率与回调限流"
             cell.detailTextLabel?.text = "限制高频渲染与布局监听，优先保障手指滑动流畅"
             toggle.tag = 202
             toggle.isOn = cfg.throttleFramesAndTimers
-        case 3:
+        case 2:
             cell.textLabel?.text = "阻断高耗时遥测请求"
             cell.detailTextLabel?.text = "拦截站点埋点与统计上报，减少主线程和网络阻塞"
             toggle.tag = 203
             toggle.isOn = cfg.blockTelemetryRequests
-        case 4:
+        case 3:
             cell.textLabel?.text = "跳过通用广告样式注入"
             cell.detailTextLabel?.text = "保留网络拦截与站点规则，跳过海量通用隐藏样式"
             toggle.tag = 204
@@ -981,8 +961,6 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             cfg.isGlobalEnabled = sender.isOn
         case 200:
             cfg.alwaysApplyCompatibilityPolyfills = sender.isOn
-        case 201:
-            cfg.simplifyVisualEffects = sender.isOn
         case 202:
             cfg.throttleFramesAndTimers = sender.isOn
         case 203:
