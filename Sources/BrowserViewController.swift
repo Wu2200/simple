@@ -22,6 +22,7 @@ final class BrowserSessionStore {
     private let legacyKey = "browser_tab_session_v1"
     private let maximumTabCount = 30
     private let sessionFileURL: URL
+    private var lastSavedSessionData: Data?
 
     private init() {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -32,6 +33,7 @@ final class BrowserSessionStore {
         if let data = try? Data(contentsOf: sessionFileURL),
            let session = try? JSONDecoder().decode(BrowserSession.self, from: data),
            !session.tabs.isEmpty {
+            lastSavedSessionData = data
             return session
         }
 
@@ -60,10 +62,15 @@ final class BrowserSessionStore {
             return
         }
 
+        if data == lastSavedSessionData {
+            return
+        }
+        lastSavedSessionData = data
         try? data.write(to: sessionFileURL, options: .atomic)
     }
 
     func clearSession() {
+        lastSavedSessionData = nil
         try? FileManager.default.removeItem(at: sessionFileURL)
         UserDefaults.standard.removeObject(forKey: legacyKey)
     }
@@ -193,11 +200,13 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         configureDownloadObservers()
         configureFaviconObserver()
         restorePreviousSession()
+        PerformanceDebugManager.shared.attach(to: self)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         EyeProtectionManager.shared.restoreState(in: view.window)
+        PerformanceDebugManager.shared.attach(to: self)
         ensureBottomPanelPosition()
         if !tabs.isEmpty, tabs.indices.contains(activeTabIndex), homeView.alpha < 0.5 {
             reloadTerminatedTabIfNeeded(activeTab)
@@ -231,6 +240,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
 
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
+        PerformanceDebugManager.shared.recordMemoryWarning()
         for (idx, tab) in tabs.enumerated() {
             if idx != activeTabIndex {
                 tab.snapshot = nil
@@ -1381,6 +1391,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
 
         view.addSubview(toast)
         currentToastView = toast
+        PerformanceDebugManager.shared.bringOverlayToFront(below: toast)
 
         NSLayoutConstraint.activate([
             label.topAnchor.constraint(equalTo: toast.topAnchor, constant: 8),
@@ -1600,6 +1611,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         persistCurrentSession()
         updateUIState()
         updateAddressRightButtons()
+        PerformanceDebugManager.shared.handleActiveTabChanged()
     }
 
     func closeTab(at index: Int) {
@@ -2364,6 +2376,9 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
             return isFullscreen
         }
         if gestureRecognizer == keyboardDismissTapGesture {
+            if PerformanceDebugManager.shared.isTouchInDebugUI(touch) {
+                return false
+            }
             guard addressField.isFirstResponder || homeSearchField.isFirstResponder else {
                 return false
             }
