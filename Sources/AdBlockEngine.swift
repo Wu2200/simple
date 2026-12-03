@@ -714,27 +714,27 @@ final class AdBlockManager {
                 var scripts: [WKUserScript] = []
                 var totalBytes = 0
 
-                if !orderedExceptions.isEmpty {
-                    let payload: [[String: Any]] = orderedExceptions.map { ["s": $0, "d": [cleanHost]] }
-                    let exData = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
-                    let exJson = String(data: exData, encoding: .utf8) ?? "[]"
-                    let exSource = """
-                    (function() {
-                        var core = window.__sb_ab_core__;
-                        if (!core || window.__sb_ab_host_ex__) return;
-                        window.__sb_ab_host_ex__ = true;
-                        core.exceptions = core.exceptions.concat(\(exJson));
-                    })();
-                    """
-                    totalBytes += exSource.utf8.count
-                    scripts.append(WKUserScript(
-                        source: exSource,
-                        injectionTime: .atDocumentStart,
-                        forMainFrameOnly: true
-                    ))
-                }
-
                 if !matchedSelectors.isEmpty {
+                    if !orderedExceptions.isEmpty {
+                        let payload: [[String: Any]] = orderedExceptions.map { ["s": $0, "d": [cleanHost]] }
+                        let exData = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+                        let exJson = String(data: exData, encoding: .utf8) ?? "[]"
+                        let exSource = """
+                        (function() {
+                            var core = window.__sb_ab_core__;
+                            if (!core || window.__sb_ab_host_ex__) return;
+                            window.__sb_ab_host_ex__ = true;
+                            core.exceptions = core.exceptions.concat(\(exJson));
+                        })();
+                        """
+                        totalBytes += exSource.utf8.count
+                        scripts.append(WKUserScript(
+                            source: exSource,
+                            injectionTime: .atDocumentStart,
+                            forMainFrameOnly: true
+                        ))
+                    }
+
                     let selData = (try? JSONSerialization.data(withJSONObject: matchedSelectors)) ?? Data()
                     let selJson = String(data: selData, encoding: .utf8) ?? "[]"
                     let selSource = """
@@ -766,9 +766,7 @@ final class AdBlockManager {
                         injectionTime: .atDocumentStart,
                         forMainFrameOnly: true
                     ))
-                }
 
-                if !scripts.isEmpty {
                     scripts.insert(Self.cosmeticBootstrapScript, at: 0)
                     totalBytes += Self.cosmeticBootstrapScriptUTF8Bytes
                 }
