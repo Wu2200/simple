@@ -671,6 +671,29 @@ extension BrowserViewController {
             }
         ))
 
+        let isBoostOn = PerformanceBoostManager.shared.isEnabled(forHost: activeTab.url?.host)
+        items.append(CustomBottomSheetItem(
+            title: "极速优化",
+            iconName: "bolt.fill",
+            isSwitchOn: isBoostOn,
+            dismissOnTap: false,
+            handler: { [weak self] in
+                guard let self = self else { return }
+                let nextState = !PerformanceBoostManager.shared.isEnabled(forHost: self.activeTab.url?.host)
+                if let host = self.activeTab.url?.host, !host.isEmpty {
+                    PerformanceBoostManager.shared.setEnabled(nextState, forHost: host)
+                    self.activeTab.reloadUserScripts()
+                    self.showToastNotice(nextState ? "已为当前网站开启极速优化" : "已为当前网站关闭极速优化")
+                } else {
+                    PerformanceBoostManager.shared.isGlobalEnabled = nextState
+                    self.showToastNotice(nextState ? "已开启全局极速优化" : "已关闭全局极速优化")
+                }
+            },
+            longPressHandler: { [weak self] in
+                self?.showPerformanceBoostSettings()
+            }
+        ))
+
         let isDebugOn = PerformanceDebugManager.shared.isEnabled
         items.append(CustomBottomSheetItem(
             title: "悬浮调试",
@@ -700,6 +723,22 @@ extension BrowserViewController {
             }
         }
         present(panel, animated: true)
+    }
+
+    func showPerformanceBoostSettings() {
+        let currentHost = activeTab.url?.host ?? activeTab.failedURL?.host
+        let settingsVC = PerformanceBoostSettingsViewController(currentHost: currentHost)
+        settingsVC.onSettingsChanged = { [weak self] in
+            guard let self = self else { return }
+            if !self.activeTab.isOnHome,
+               let targetURL = self.activeTab.url ?? self.activeTab.webView.url,
+               targetURL.absoluteString != "about:blank" {
+                self.activeTab.reloadUserScripts()
+            }
+        }
+        let nav = UINavigationController(rootViewController: settingsVC)
+        nav.modalPresentationStyle = .pageSheet
+        present(nav, animated: true)
     }
 
     func showAutoBackupSettings() {
