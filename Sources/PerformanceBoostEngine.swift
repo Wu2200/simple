@@ -8,6 +8,7 @@ struct PerformanceBoostConfig: Codable, Equatable {
     var blockTelemetryRequests: Bool
     var skipGenericAdBlockCSS: Bool
     var pauseUserScriptsOnBoostedSites: Bool
+    var suspendBackgroundTabs: Bool
 
     static func defaultConfig() -> PerformanceBoostConfig {
         PerformanceBoostConfig(
@@ -16,7 +17,8 @@ struct PerformanceBoostConfig: Codable, Equatable {
             throttleFramesAndTimers: true,
             blockTelemetryRequests: true,
             skipGenericAdBlockCSS: true,
-            pauseUserScriptsOnBoostedSites: false
+            pauseUserScriptsOnBoostedSites: false,
+            suspendBackgroundTabs: true
         )
     }
 
@@ -26,7 +28,8 @@ struct PerformanceBoostConfig: Codable, Equatable {
         throttleFramesAndTimers: Bool,
         blockTelemetryRequests: Bool,
         skipGenericAdBlockCSS: Bool,
-        pauseUserScriptsOnBoostedSites: Bool
+        pauseUserScriptsOnBoostedSites: Bool,
+        suspendBackgroundTabs: Bool = true
     ) {
         self.isGlobalEnabled = isGlobalEnabled
         self.alwaysApplyCompatibilityPolyfills = alwaysApplyCompatibilityPolyfills
@@ -34,6 +37,7 @@ struct PerformanceBoostConfig: Codable, Equatable {
         self.blockTelemetryRequests = blockTelemetryRequests
         self.skipGenericAdBlockCSS = skipGenericAdBlockCSS
         self.pauseUserScriptsOnBoostedSites = pauseUserScriptsOnBoostedSites
+        self.suspendBackgroundTabs = suspendBackgroundTabs
     }
 
     init(from decoder: Decoder) throws {
@@ -45,6 +49,7 @@ struct PerformanceBoostConfig: Codable, Equatable {
         self.blockTelemetryRequests = try c.decodeIfPresent(Bool.self, forKey: .blockTelemetryRequests) ?? defaults.blockTelemetryRequests
         self.skipGenericAdBlockCSS = try c.decodeIfPresent(Bool.self, forKey: .skipGenericAdBlockCSS) ?? defaults.skipGenericAdBlockCSS
         self.pauseUserScriptsOnBoostedSites = try c.decodeIfPresent(Bool.self, forKey: .pauseUserScriptsOnBoostedSites) ?? defaults.pauseUserScriptsOnBoostedSites
+        self.suspendBackgroundTabs = try c.decodeIfPresent(Bool.self, forKey: .suspendBackgroundTabs) ?? defaults.suspendBackgroundTabs
     }
 }
 
@@ -710,6 +715,7 @@ final class PerformanceBoostManager {
 
             if (boostState.throttleFramesAndTimers) {
                 var lastTouchTs = 0;
+                var lastBurstTs = 0;
                 var isTouching = false;
                 var markTouchActive = function() {
                     isTouching = true;
@@ -725,7 +731,11 @@ final class PerformanceBoostManager {
                 window.addEventListener('touchcancel', markTouchEnded, { capture: true, passive: true });
 
                 var isScrollBusy = function() {
-                    return isTouching || (performance.now() - lastTouchTs < 200);
+                    return isTouching || (performance.now() - lastTouchTs < 220);
+                };
+
+                var isLoadBusy = function() {
+                    return isScrollBusy() || (performance.now() - lastBurstTs < 400);
                 };
 
                 try {
@@ -773,8 +783,7 @@ final class PerformanceBoostManager {
 
                         var flushQueue = function(ts) {
                             scheduled = false;
-                            var minGap = isScrollBusy() ? 50 : 33;
-                            if (lastRunTs > 0 && (ts - lastRunTs) < minGap) {
+                            if (isLoadBusy() && lastRunTs > 0 && (ts - lastRunTs) < 33) {
                                 boostState.throttledRafDrops++;
                                 if (queue.size > 0 && !scheduled) {
                                     scheduled = true;
@@ -785,12 +794,16 @@ final class PerformanceBoostManager {
                             lastRunTs = ts;
                             var batch = Array.from(queue.values());
                             queue.clear();
+                            var runStart = performance.now();
                             for (var i = 0; i < batch.length; i++) {
                                 try {
                                     batch[i](ts);
                                 } catch (err) {
                                     setTimeout(function(e) { throw e; }, 0, err);
                                 }
+                            }
+                            if ((performance.now() - runStart) > 22) {
+                                lastBurstTs = performance.now();
                             }
                         };
 
@@ -815,7 +828,7 @@ final class PerformanceBoostManager {
                     if (typeof origSetInterval === 'function') {
                         window.setInterval = function(handler, delay) {
                             var d = Number(delay) || 0;
-                            if (d < 50) d = 50;
+                            if (d < 32) d = 32;
                             var rest = Array.prototype.slice.call(arguments, 2);
                             if (typeof handler === 'function') {
                                 var wrapped = function() {
@@ -830,34 +843,41 @@ final class PerformanceBoostManager {
                 } catch (e) {}
 
                 try {
-                    if (typeof window.ResizeObserver === 'function') {
+                    if (typeof Proxy === 'function' && typeof window.ResizeObserver === 'function') {
                         var OrigRO = window.ResizeObserver;
-                        window.ResizeObserver = function(callback) {
-                            var pendingEntries = new Map();
-                            var timer = null;
-                            var roRef = null;
-                            var flush = function() {
-                                timer = null;
-                                if (pendingEntries.size === 0) return;
-                                var list = Array.from(pendingEntries.values());
-                                pendingEntries.clear();
-                                try {
-                                    callback(list, roRef);
-                                } catch (_) {}
-                            };
-                            roRef = new OrigRO(function(entries) {
-                                for (var i = 0; i < entries.length; i++) {
-                                    pendingEntries.set(entries[i].target, entries[i]);
+                        window.ResizeObserver = new Proxy(OrigRO, {
+                            construct: function(target, args, newTarget) {
+                                var callback = args && args[0];
+                                if (typeof callback !== 'function') {
+                                    return Reflect.construct(target, args, newTarget);
                                 }
-                                if (timer === null) {
-                                    boostState.throttledResizeBatches++;
-                                    var waitMs = isScrollBusy() ? 160 : 60;
-                                    timer = setTimeout(flush, waitMs);
-                                }
-                            });
-                            return roRef;
-                        };
-                        window.ResizeObserver.prototype = OrigRO.prototype;
+                                var pendingEntries = new Map();
+                                var timer = null;
+                                var roRef = null;
+                                var flush = function() {
+                                    timer = null;
+                                    if (pendingEntries.size === 0) return;
+                                    var list = Array.from(pendingEntries.values());
+                                    pendingEntries.clear();
+                                    try {
+                                        callback(list, roRef);
+                                    } catch (_) {}
+                                };
+                                var wrappedCallback = function(entries) {
+                                    lastBurstTs = performance.now();
+                                    for (var i = 0; i < entries.length; i++) {
+                                        pendingEntries.set(entries[i].target, entries[i]);
+                                    }
+                                    if (timer === null) {
+                                        boostState.throttledResizeBatches++;
+                                        var waitMs = isScrollBusy() ? 120 : 50;
+                                        timer = setTimeout(flush, waitMs);
+                                    }
+                                };
+                                roRef = Reflect.construct(target, [wrappedCallback], newTarget);
+                                return roRef;
+                            }
+                        });
                     }
                 } catch (e) {}
             }
@@ -899,7 +919,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return section == 0 ? 1 : 5
+        return section == 0 ? 1 : 6
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -930,7 +950,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             toggle.isOn = cfg.alwaysApplyCompatibilityPolyfills
         case 1:
             cell.textLabel?.text = "帧率与回调限流"
-            cell.detailTextLabel?.text = "限制高频渲染与布局监听，优先保障手指滑动流畅"
+            cell.detailTextLabel?.text = "仅在滑动或高频刷新时节流回调，不破坏页面显示"
             toggle.tag = 202
             toggle.isOn = cfg.throttleFramesAndTimers
         case 2:
@@ -943,11 +963,16 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             cell.detailTextLabel?.text = "保留网络拦截与站点规则，跳过海量通用隐藏样式"
             toggle.tag = 204
             toggle.isOn = cfg.skipGenericAdBlockCSS
-        default:
+        case 4:
             cell.textLabel?.text = "极速站点暂停油猴脚本"
             cell.detailTextLabel?.text = "避免翻译类等全页扫描脚本拖慢对话输出与滚动"
             toggle.tag = 205
             toggle.isOn = cfg.pauseUserScriptsOnBoostedSites
+        default:
+            cell.textLabel?.text = "后台标签自动休眠"
+            cell.detailTextLabel?.text = "多标签时自动释放久未访问页面内存，防进程被杀"
+            toggle.tag = 206
+            toggle.isOn = cfg.suspendBackgroundTabs
         }
 
         cell.accessoryView = toggle
@@ -969,6 +994,8 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             cfg.skipGenericAdBlockCSS = sender.isOn
         case 205:
             cfg.pauseUserScriptsOnBoostedSites = sender.isOn
+        case 206:
+            cfg.suspendBackgroundTabs = sender.isOn
         default:
             return
         }
