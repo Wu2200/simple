@@ -671,7 +671,7 @@ extension BrowserViewController {
             }
         ))
 
-        let isBoostOn = PerformanceBoostManager.shared.isEnabled(forHost: activeTab.url?.host)
+        let isBoostOn = PerformanceBoostManager.shared.isGlobalEnabled
         items.append(CustomBottomSheetItem(
             title: "极速优化",
             iconName: "bolt.fill",
@@ -679,15 +679,13 @@ extension BrowserViewController {
             dismissOnTap: false,
             handler: { [weak self] in
                 guard let self = self else { return }
-                let nextState = !PerformanceBoostManager.shared.isEnabled(forHost: self.activeTab.url?.host)
+                let nextState = !PerformanceBoostManager.shared.isGlobalEnabled
+                PerformanceBoostManager.shared.isGlobalEnabled = nextState
                 if let host = self.activeTab.url?.host, !host.isEmpty {
-                    PerformanceBoostManager.shared.setEnabled(nextState, forHost: host)
+                    PerformanceBoostManager.shared.clearHostOverride(forHost: host)
                     self.activeTab.reloadUserScripts()
-                    self.showToastNotice(nextState ? "已为当前网站开启极速优化" : "已为当前网站关闭极速优化")
-                } else {
-                    PerformanceBoostManager.shared.isGlobalEnabled = nextState
-                    self.showToastNotice(nextState ? "已开启全局极速优化" : "已关闭全局极速优化")
                 }
+                self.showToastNotice(nextState ? "已开启全局极速优化" : "已关闭全局极速优化")
             },
             longPressHandler: { [weak self] in
                 self?.showPerformanceBoostSettings()
@@ -726,8 +724,7 @@ extension BrowserViewController {
     }
 
     func showPerformanceBoostSettings() {
-        let currentHost = activeTab.url?.host ?? activeTab.failedURL?.host
-        let settingsVC = PerformanceBoostSettingsViewController(currentHost: currentHost)
+        let settingsVC = PerformanceBoostSettingsViewController()
         settingsVC.onSettingsChanged = { [weak self] in
             guard let self = self else { return }
             if !self.activeTab.isOnHome,
