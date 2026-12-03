@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 final class SafeDropWebView: WKWebView, UIDropInteractionDelegate {
     var onDropNotice: ((String) -> Void)?
     private let payloadQueue = DispatchQueue(label: "com.simplebrowser.safedrop.payloads")
+    private var lastDropSuppressTimestamp: CFTimeInterval = 0
+    private let dropSuppressThrottleInterval: CFTimeInterval = 1.0
 
     override init(frame: CGRect, configuration: WKWebViewConfiguration) {
         super.init(frame: frame, configuration: configuration)
@@ -18,26 +20,31 @@ final class SafeDropWebView: WKWebView, UIDropInteractionDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        suppressWebKitDropInteractions()
+        suppressWebKitDropInteractions(force: true)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        suppressWebKitDropInteractions()
+        suppressWebKitDropInteractions(force: false)
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        suppressWebKitDropInteractions()
+        suppressWebKitDropInteractions(force: false)
         return super.hitTest(point, with: event)
     }
 
     private func setupDropInteraction() {
         let dropInteraction = UIDropInteraction(delegate: self)
         addInteraction(dropInteraction)
-        suppressWebKitDropInteractions()
+        suppressWebKitDropInteractions(force: true)
     }
 
-    private func suppressWebKitDropInteractions() {
+    private func suppressWebKitDropInteractions(force: Bool) {
+        let now = CACurrentMediaTime()
+        if !force && (now - lastDropSuppressTimestamp) < dropSuppressThrottleInterval {
+            return
+        }
+        lastDropSuppressTimestamp = now
         suppressDropInteractions(in: self)
     }
 
