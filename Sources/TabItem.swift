@@ -75,6 +75,7 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     var failureOriginURL: URL?
     var lastAutoFullscreenCheckedURL: URL?
     var hasTriggeredAutoFullscreen = false
+    var lastActiveTimestamp: TimeInterval = Date().timeIntervalSince1970
     private var pendingRestoreURL: URL?
     var needsReloadAfterTermination = false
     private var lastTerminationReloadTime: TimeInterval = 0
@@ -117,6 +118,14 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
 
     var isOnHome: Bool {
         url == nil && !isDisplayingFailurePage
+    }
+
+    var hasLoadedWebContent: Bool {
+        guard !isOnHome, !isDisplayingFailurePage, !isSuspendingToBlank, pendingRestoreURL == nil else {
+            return false
+        }
+        guard let webURL = webView.url?.absoluteString else { return false }
+        return !webURL.isEmpty && webURL != "about:blank"
     }
 
     var canWebViewGoBack: Bool {
@@ -1581,9 +1590,19 @@ final class TabItem: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessa
     }
 
     func suspendForMemoryWarning() {
+        suspendWebContent(clearSnapshot: true)
+    }
+
+    func suspendForBackgroundIdle() {
+        suspendWebContent(clearSnapshot: false)
+    }
+
+    private func suspendWebContent(clearSnapshot: Bool) {
         guard !isDisplayingFailurePage else { return }
         guard let target = sessionURL() else { return }
-        snapshot = nil
+        if clearSnapshot {
+            snapshot = nil
+        }
         url = target
         pendingRestoreURL = target
         isLoading = false
