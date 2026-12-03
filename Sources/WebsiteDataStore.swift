@@ -125,7 +125,11 @@ final class DomainRelationStore {
         let root = DomainRelationEngine.rootDomain(of: domain)
         guard !root.isEmpty else { return }
         lock.lock()
-        primaryDomains.insert(root)
+        let inserted = primaryDomains.insert(root).inserted
+        guard inserted else {
+            lock.unlock()
+            return
+        }
         let primaries = Array(primaryDomains)
         lock.unlock()
 
@@ -264,16 +268,24 @@ final class DomainSettingsStore {
         return "DOMAIN_SETTING_\(domain.lowercased())_\(setting)"
     }
 
-    func getBool(domain: String, setting: String, defaultVal: Bool = true) -> Bool {
+    func optionalBool(domain: String, setting: String) -> Bool? {
         let k = makeKey(domain, setting)
-        if UserDefaults.standard.object(forKey: k) == nil {
-            return defaultVal
+        guard UserDefaults.standard.object(forKey: k) != nil else {
+            return nil
         }
         return UserDefaults.standard.bool(forKey: k)
     }
 
+    func getBool(domain: String, setting: String, defaultVal: Bool = true) -> Bool {
+        return optionalBool(domain: domain, setting: setting) ?? defaultVal
+    }
+
     func setBool(domain: String, setting: String, value: Bool) {
         UserDefaults.standard.set(value, forKey: makeKey(domain, setting))
+    }
+
+    func removeSetting(domain: String, setting: String) {
+        UserDefaults.standard.removeObject(forKey: makeKey(domain, setting))
     }
 }
 
