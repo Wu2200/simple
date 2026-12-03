@@ -1474,8 +1474,8 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         fullscreenExitGesture = gesture
     }
 
-    func createNewTab(loadURL url: URL?, sourceID: UUID? = nil) {
-        let tab = TabItem()
+    func createNewTab(loadURL url: URL?, sourceID: UUID? = nil, isUserInitiated: Bool = true) {
+        let tab = TabItem(initialHost: url?.host)
         tab.sourceTabID = sourceID
         tab.delegate = self
 
@@ -1490,14 +1490,14 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         switchTab(to: targetIndex)
 
         if let url = url {
-            load(url: url)
+            load(url: url, isUserInitiated: isUserInitiated)
         } else {
             persistCurrentSession()
         }
     }
 
     func createNewTabInBackground(loadURL url: URL, sourceID: UUID? = nil) {
-        let tab = TabItem()
+        let tab = TabItem(initialHost: url.host)
         tab.sourceTabID = sourceID
         tab.delegate = self
         tab.url = url
@@ -1592,6 +1592,9 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
                 FaviconLoader.shared.preloadFavicon(for: host)
             }
             applyAutoFullscreenIfNeeded(for: url)
+        } else if tab.isAwaitingInitialPopupNavigation {
+            showBrowserUI()
+            addressField.text = ""
         } else {
             showHomeUI()
         }
@@ -1744,9 +1747,9 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         }
     }
 
-    func load(url: URL) {
+    func load(url: URL, isUserInitiated: Bool = true) {
         activeTab.lastActiveTimestamp = Date().timeIntervalSince1970
-        activeTab.prepareForExplicitLoad(url: url)
+        activeTab.prepareForExplicitLoad(url: url, isUserInitiated: isUserInitiated)
         showBrowserUI()
 
         addressField.text = formattedAddress(for: url)
@@ -2053,15 +2056,20 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         if inBackground {
             createNewTabInBackground(loadURL: url, sourceID: activeTab.id)
         } else {
-            createNewTab(loadURL: url, sourceID: activeTab.id)
+            createNewTab(loadURL: url, sourceID: activeTab.id, isUserInitiated: false)
         }
     }
 
     func tabRequestCreatePopupTab(_ tab: TabItem, configuration: WKWebViewConfiguration, navigationAction: WKNavigationAction) -> WKWebView? {
-        let popupTab = TabItem(configuration: configuration)
+        tab.lastActiveTimestamp = Date().timeIntervalSince1970
+        let initialURL = navigationAction.request.url
+        let initialHost = initialURL?.host ?? tab.url?.host
+        let popupTab = TabItem(configuration: configuration, initialHost: initialHost, isPopup: true)
         popupTab.sourceTabID = tab.id
         popupTab.delegate = self
-        if let initialURL = navigationAction.request.url {
+        if let initialURL = initialURL,
+           !initialURL.absoluteString.isEmpty,
+           initialURL.absoluteString != "about:blank" {
             popupTab.url = initialURL
             popupTab.title = initialURL.host ?? "新标签页"
         }
@@ -2241,7 +2249,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     }
 
     func reloadTerminatedTabIfNeeded(_ tab: TabItem) {
-        guard !tab.isDisplayingFailurePage else { return }
+        guard !tab.isDisplayingFailurePage, !tab.isAwaitingInitialPopupNavigation else { return }
 
         let isTerminated = tab.needsReloadAfterTermination ||
             (tab.url != nil && tab.webView.url == nil && !tab.isLoading)
