@@ -332,8 +332,12 @@ final class BrowserHistoryStore {
     private let legacyKey = "browser_visit_history_v1"
     private let maximumCount = 500
     private let lock = NSLock()
+    private let saveQueue = DispatchQueue(label: "com.simplebrowser.history.save", qos: .utility)
     private let storageURL: URL
     private var cachedHistory: [BrowserHistoryItem]?
+    private var lastRecordedURL: String?
+    private var lastRecordedTitle: String?
+    private var lastRecordedTimestamp: TimeInterval = 0
 
     private init() {
         let fm = FileManager.default
@@ -381,17 +385,22 @@ final class BrowserHistoryStore {
             return
         }
 
-        if let host = url.host {
-            FaviconLoader.shared.preloadFavicon(for: host)
-        }
-
-        lock.lock()
-        var items = loadHistoryLocked()
         let urlString = url.absoluteString
         let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (url.host ?? urlString)
             : title
+        let now = Date().timeIntervalSince1970
 
+        lock.lock()
+        if urlString == lastRecordedURL && resolvedTitle == lastRecordedTitle && (now - lastRecordedTimestamp) < 30.0 {
+            lock.unlock()
+            return
+        }
+        lastRecordedURL = urlString
+        lastRecordedTitle = resolvedTitle
+        lastRecordedTimestamp = now
+
+        var items = loadHistoryLocked()
         items.removeAll { $0.urlString == urlString }
         items.insert(
             BrowserHistoryItem(
@@ -409,12 +418,18 @@ final class BrowserHistoryStore {
 
         saveHistoryLocked(items)
         lock.unlock()
+
+        if let host = url.host {
+            FaviconLoader.shared.preloadFavicon(for: host)
+        }
     }
 
     func delete(id: String) {
         lock.lock()
         var items = loadHistoryLocked()
         items.removeAll { $0.id == id }
+        lastRecordedURL = nil
+        lastRecordedTitle = nil
         saveHistoryLocked(items)
         lock.unlock()
     }
@@ -422,8 +437,14 @@ final class BrowserHistoryStore {
     func clearHistory() {
         lock.lock()
         cachedHistory = []
-        try? FileManager.default.removeItem(at: storageURL)
+        lastRecordedURL = nil
+        lastRecordedTitle = nil
+        lastRecordedTimestamp = 0
+        let targetURL = storageURL
         lock.unlock()
+        saveQueue.async {
+            try? FileManager.default.removeItem(at: targetURL)
+        }
         UserDefaults.standard.removeObject(forKey: legacyKey)
     }
 
@@ -435,10 +456,14 @@ final class BrowserHistoryStore {
 
     private func saveHistoryLocked(_ items: [BrowserHistoryItem]) {
         cachedHistory = items
-        guard let data = try? JSONEncoder().encode(items) else {
-            return
+        let snapshot = items
+        let targetURL = storageURL
+        saveQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else {
+                return
+            }
+            try? data.write(to: targetURL, options: .atomic)
         }
-        try? data.write(to: storageURL, options: .atomic)
     }
 }
 
