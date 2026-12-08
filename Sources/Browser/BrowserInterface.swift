@@ -565,6 +565,12 @@ extension BrowserViewController {
     }
 
     func showToastNotice(_ text: String) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.showToastNotice(text)
+            }
+            return
+        }
         currentToastView?.layer.removeAllAnimations()
         currentToastView?.removeFromSuperview()
 
