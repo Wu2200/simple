@@ -4,14 +4,12 @@ import WebKit
 struct PerformanceBoostConfig: Codable, Equatable {
     var isGlobalEnabled: Bool
     var alwaysApplyCompatibilityPolyfills: Bool
-    var throttleFramesAndTimers: Bool
     var suspendBackgroundTabs: Bool
 
     static func defaultConfig() -> PerformanceBoostConfig {
         PerformanceBoostConfig(
             isGlobalEnabled: false,
             alwaysApplyCompatibilityPolyfills: true,
-            throttleFramesAndTimers: true,
             suspendBackgroundTabs: true
         )
     }
@@ -19,12 +17,10 @@ struct PerformanceBoostConfig: Codable, Equatable {
     init(
         isGlobalEnabled: Bool,
         alwaysApplyCompatibilityPolyfills: Bool,
-        throttleFramesAndTimers: Bool,
         suspendBackgroundTabs: Bool = true
     ) {
         self.isGlobalEnabled = isGlobalEnabled
         self.alwaysApplyCompatibilityPolyfills = alwaysApplyCompatibilityPolyfills
-        self.throttleFramesAndTimers = throttleFramesAndTimers
         self.suspendBackgroundTabs = suspendBackgroundTabs
     }
 
@@ -33,7 +29,6 @@ struct PerformanceBoostConfig: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.isGlobalEnabled = try c.decodeIfPresent(Bool.self, forKey: .isGlobalEnabled) ?? defaults.isGlobalEnabled
         self.alwaysApplyCompatibilityPolyfills = try c.decodeIfPresent(Bool.self, forKey: .alwaysApplyCompatibilityPolyfills) ?? defaults.alwaysApplyCompatibilityPolyfills
-        self.throttleFramesAndTimers = try c.decodeIfPresent(Bool.self, forKey: .throttleFramesAndTimers) ?? defaults.throttleFramesAndTimers
         self.suspendBackgroundTabs = try c.decodeIfPresent(Bool.self, forKey: .suspendBackgroundTabs) ?? defaults.suspendBackgroundTabs
     }
 }
@@ -46,8 +41,6 @@ final class PerformanceBoostManager {
     private let configKey = "simple_perf_boost_config_v1"
     private let stateLock = NSLock()
     private var cachedConfig: PerformanceBoostConfig
-    private var cachedBoostScriptSignature: String?
-    private var cachedBoostScript: WKUserScript?
 
     private static let cachedCompatibilityScript: WKUserScript = {
         WKUserScript(
@@ -76,8 +69,6 @@ final class PerformanceBoostManager {
         set {
             stateLock.lock()
             cachedConfig = newValue
-            cachedBoostScriptSignature = nil
-            cachedBoostScript = nil
             stateLock.unlock()
             if let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: configKey)
@@ -144,7 +135,7 @@ final class PerformanceBoostManager {
         let cfg = config
         let boosted = isEnabled(forHost: host)
         let polyfill = cfg.alwaysApplyCompatibilityPolyfills || boosted
-        return "\(polyfill ? 1 : 0)|\(boosted ? 1 : 0)|\(cfg.throttleFramesAndTimers ? 1 : 0)"
+        return "\(polyfill ? 1 : 0)|\(boosted ? 1 : 0)"
     }
 
     func activeUserScripts(forHost host: String?) -> [WKUserScript] {
@@ -154,28 +145,6 @@ final class PerformanceBoostManager {
 
         if cfg.alwaysApplyCompatibilityPolyfills || boosted {
             result.append(Self.cachedCompatibilityScript)
-        }
-
-        if boosted && cfg.throttleFramesAndTimers {
-            let sig = "throttle:1"
-            stateLock.lock()
-            if cachedBoostScriptSignature == sig, let cached = cachedBoostScript {
-                stateLock.unlock()
-                result.append(cached)
-            } else {
-                stateLock.unlock()
-                let source = Self.makePerformanceBoostScriptSource()
-                let script = WKUserScript(
-                    source: source,
-                    injectionTime: .atDocumentStart,
-                    forMainFrameOnly: false
-                )
-                stateLock.lock()
-                cachedBoostScriptSignature = sig
-                cachedBoostScript = script
-                stateLock.unlock()
-                result.append(script)
-            }
         }
 
         return result
@@ -477,197 +446,6 @@ final class PerformanceBoostManager {
         window.__simple_compat_applied__ = applied;
     })();
     """
-
-    static func makePerformanceBoostScriptSource() -> String {
-        return """
-        (function() {
-            if (window.__simple_perf_boost__) return;
-            var boostState = {
-                active: true,
-                throttleFramesAndTimers: true,
-                throttledRafDrops: 0,
-                throttledResizeBatches: 0
-            };
-            window.__simple_perf_boost__ = boostState;
-
-            if (!window.__simple_native_raf__ && typeof window.requestAnimationFrame === 'function') {
-                window.__simple_native_raf__ = window.requestAnimationFrame.bind(window);
-            }
-            if (!window.__simple_native_caf__ && typeof window.cancelAnimationFrame === 'function') {
-                window.__simple_native_caf__ = window.cancelAnimationFrame.bind(window);
-            }
-
-            if (boostState.throttleFramesAndTimers) {
-                var lastTouchTs = 0;
-                var lastBurstTs = 0;
-                var isTouching = false;
-                var markTouchActive = function() {
-                    isTouching = true;
-                    lastTouchTs = performance.now();
-                };
-                var markTouchEnded = function() {
-                    isTouching = false;
-                    lastTouchTs = performance.now();
-                };
-                window.addEventListener('touchstart', markTouchActive, { capture: true, passive: true });
-                window.addEventListener('touchmove', markTouchActive, { capture: true, passive: true });
-                window.addEventListener('touchend', markTouchEnded, { capture: true, passive: true });
-                window.addEventListener('touchcancel', markTouchEnded, { capture: true, passive: true });
-
-                var isScrollBusy = function() {
-                    return isTouching || (performance.now() - lastTouchTs < 220);
-                };
-
-                var isLoadBusy = function() {
-                    return isScrollBusy() || (performance.now() - lastBurstTs < 400);
-                };
-
-                try {
-                    var origScrollIntoView = Element.prototype.scrollIntoView;
-                    if (typeof origScrollIntoView === 'function') {
-                        Element.prototype.scrollIntoView = function(arg) {
-                            if (isScrollBusy()) return;
-                            if (arg && typeof arg === 'object' && arg.behavior === 'smooth') {
-                                var copy = Object.assign({}, arg, { behavior: 'auto' });
-                                return origScrollIntoView.call(this, copy);
-                            }
-                            return origScrollIntoView.apply(this, arguments);
-                        };
-                    }
-                } catch (e) {}
-
-                try {
-                    var origWinScrollTo = window.scrollTo;
-                    if (typeof origWinScrollTo === 'function') {
-                        window.scrollTo = function(arg) {
-                            if (arg && typeof arg === 'object' && arg.behavior === 'smooth') {
-                                return origWinScrollTo.call(this, Object.assign({}, arg, { behavior: 'auto' }));
-                            }
-                            return origWinScrollTo.apply(this, arguments);
-                        };
-                    }
-                    var origElScrollTo = Element.prototype.scrollTo;
-                    if (typeof origElScrollTo === 'function') {
-                        Element.prototype.scrollTo = function(arg) {
-                            if (arg && typeof arg === 'object' && arg.behavior === 'smooth') {
-                                return origElScrollTo.call(this, Object.assign({}, arg, { behavior: 'auto' }));
-                            }
-                            return origElScrollTo.apply(this, arguments);
-                        };
-                    }
-                } catch (e) {}
-
-                try {
-                    var nativeRAF = window.__simple_native_raf__;
-                    if (typeof nativeRAF === 'function') {
-                        var nextId = 1;
-                        var queue = new Map();
-                        var scheduled = false;
-                        var lastRunTs = 0;
-
-                        var flushQueue = function(ts) {
-                            scheduled = false;
-                            if (isLoadBusy() && lastRunTs > 0 && (ts - lastRunTs) < 33) {
-                                boostState.throttledRafDrops++;
-                                if (queue.size > 0 && !scheduled) {
-                                    scheduled = true;
-                                    nativeRAF(flushQueue);
-                                }
-                                return;
-                            }
-                            lastRunTs = ts;
-                            var batch = Array.from(queue.values());
-                            queue.clear();
-                            var runStart = performance.now();
-                            for (var i = 0; i < batch.length; i++) {
-                                try {
-                                    batch[i](ts);
-                                } catch (err) {
-                                    setTimeout(function(e) { throw e; }, 0, err);
-                                }
-                            }
-                            if ((performance.now() - runStart) > 22) {
-                                lastBurstTs = performance.now();
-                            }
-                        };
-
-                        window.requestAnimationFrame = function(cb) {
-                            if (typeof cb !== 'function') return 0;
-                            var id = nextId++;
-                            queue.set(id, cb);
-                            if (!scheduled) {
-                                scheduled = true;
-                                nativeRAF(flushQueue);
-                            }
-                            return id;
-                        };
-                        window.cancelAnimationFrame = function(id) {
-                            queue.delete(id);
-                        };
-                    }
-                } catch (e) {}
-
-                try {
-                    var origSetInterval = window.setInterval;
-                    if (typeof origSetInterval === 'function') {
-                        window.setInterval = function(handler, delay) {
-                            var d = Number(delay) || 0;
-                            if (d < 32) d = 32;
-                            var rest = Array.prototype.slice.call(arguments, 2);
-                            if (typeof handler === 'function') {
-                                var wrapped = function() {
-                                    if (document.hidden) return;
-                                    return handler.apply(this, rest);
-                                };
-                                return origSetInterval.call(window, wrapped, d);
-                            }
-                            return origSetInterval.apply(window, arguments);
-                        };
-                    }
-                } catch (e) {}
-
-                try {
-                    if (typeof Proxy === 'function' && typeof window.ResizeObserver === 'function') {
-                        var OrigRO = window.ResizeObserver;
-                        window.ResizeObserver = new Proxy(OrigRO, {
-                            construct: function(target, args, newTarget) {
-                                var callback = args && args[0];
-                                if (typeof callback !== 'function') {
-                                    return Reflect.construct(target, args, newTarget);
-                                }
-                                var pendingEntries = new Map();
-                                var timer = null;
-                                var roRef = null;
-                                var flush = function() {
-                                    timer = null;
-                                    if (pendingEntries.size === 0) return;
-                                    var list = Array.from(pendingEntries.values());
-                                    pendingEntries.clear();
-                                    try {
-                                        callback(list, roRef);
-                                    } catch (_) {}
-                                };
-                                var wrappedCallback = function(entries) {
-                                    lastBurstTs = performance.now();
-                                    for (var i = 0; i < entries.length; i++) {
-                                        pendingEntries.set(entries[i].target, entries[i]);
-                                    }
-                                    if (timer === null) {
-                                        boostState.throttledResizeBatches++;
-                                        var waitMs = isScrollBusy() ? 120 : 50;
-                                        timer = setTimeout(flush, waitMs);
-                                    }
-                                };
-                                roRef = Reflect.construct(target, [wrappedCallback], newTarget);
-                                return roRef;
-                            }
-                        });
-                    }
-                } catch (e) {}
-            }
-        })();
-        """
-    }
 }
 
 final class PerformanceBoostSettingsViewController: UITableViewController {
@@ -703,7 +481,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return section == 0 ? 1 : 3
+        return section == 0 ? 1 : 2
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -732,11 +510,6 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             cell.detailTextLabel?.text = "补齐现代网页所需接口，减少旧版内核报错卡顿"
             toggle.tag = 200
             toggle.isOn = cfg.alwaysApplyCompatibilityPolyfills
-        case 1:
-            cell.textLabel?.text = "帧率与回调限流"
-            cell.detailTextLabel?.text = "仅在滑动或高频刷新时节流回调，不破坏页面显示"
-            toggle.tag = 202
-            toggle.isOn = cfg.throttleFramesAndTimers
         default:
             cell.textLabel?.text = "后台标签自动休眠"
             cell.detailTextLabel?.text = "多标签时自动释放久未访问页面内存，防进程被杀"
@@ -755,8 +528,6 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             cfg.isGlobalEnabled = sender.isOn
         case 200:
             cfg.alwaysApplyCompatibilityPolyfills = sender.isOn
-        case 202:
-            cfg.throttleFramesAndTimers = sender.isOn
         case 206:
             cfg.suspendBackgroundTabs = sender.isOn
         default:
