@@ -59,14 +59,14 @@ class TouchButton: UIButton {
 
     @objc private func handleTouchDown() {
         hapticGenerator.impactOccurred()
-        UIView.animate(withDuration: 0.08) {
-            self.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        UIView.animate(withDuration: 0.08) { [weak self] in
+            self?.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
         }
     }
 
     @objc private func handleTouchUp() {
-        UIView.animate(withDuration: 0.12) {
-            self.transform = .identity
+        UIView.animate(withDuration: 0.12) { [weak self] in
+            self?.transform = .identity
         }
     }
 }
