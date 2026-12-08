@@ -190,8 +190,8 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         guard !isCompletingProgress else { return }
         isCompletingProgress = true
         progressView.setProgress(1.0, animated: true)
-        UIView.animate(withDuration: 0.25, delay: 0.05, options: [.curveEaseOut, .allowUserInteraction], animations: {
-            self.progressView.alpha = 0
+        UIView.animate(withDuration: 0.25, delay: 0.05, options: [.curveEaseOut, .allowUserInteraction], animations: { [weak self] in
+            self?.progressView.alpha = 0
         }, completion: { [weak self] _ in
             self?.progressView.setProgress(0, animated: false)
             self?.isCompletingProgress = false
