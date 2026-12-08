@@ -1,0 +1,317 @@
+import UIKit
+import WebKit
+
+extension BrowserViewController {
+    func tabDidRedirect(_ tab: TabItem, to url: URL) {
+        guard !tabs.isEmpty, tabs.indices.contains(activeTabIndex), tab.id == activeTab.id else { return }
+        if !addressField.isFirstResponder {
+            addressField.text = formattedAddress(for: url)
+        }
+        isCompletingProgress = false
+        progressView.layer.removeAllAnimations()
+        progressView.alpha = 1
+        progressView.setProgress(0.12, animated: false)
+        updateUIState()
+        updateAddressRightButtons()
+    }
+
+    func tabRequestNewTab(url: URL, inBackground: Bool) {
+        if inBackground {
+            createNewTabInBackground(loadURL: url, sourceID: activeTab.id)
+        } else {
+            createNewTab(loadURL: url, sourceID: activeTab.id, isUserInitiated: false)
+        }
+    }
+
+    func tabRequestCreatePopupTab(_ tab: TabItem, configuration: WKWebViewConfiguration, navigationAction: WKNavigationAction) -> WKWebView? {
+        tab.lastActiveTimestamp = Date().timeIntervalSince1970
+        let initialURL = navigationAction.request.url
+        let initialHost = initialURL?.host ?? tab.url?.host
+        let popupTab = TabItem(configuration: configuration, initialHost: initialHost, isPopup: true)
+        popupTab.sourceTabID = tab.id
+        popupTab.delegate = self
+        if let initialURL = initialURL,
+           !initialURL.absoluteString.isEmpty,
+           initialURL.absoluteString != "about:blank" {
+            popupTab.url = initialURL
+            popupTab.title = initialURL.host ?? "新标签页"
+        }
+
+        let insertIndex = min(activeTabIndex + 1, tabs.count)
+        tabs.insert(popupTab, at: insertIndex)
+        switchTab(to: insertIndex)
+
+        return popupTab.webView
+    }
+
+    func tabRequestCloseTab(_ tab: TabItem) {
+        if let index = tabs.firstIndex(where: { $0.id == tab.id }) {
+            closeTab(at: index)
+        }
+    }
+
+    func tabRequestCustomContextMenu(title: String, url: URL?, imageURLString: String?) {
+        guard url != nil || (imageURLString != nil && !(imageURLString?.isEmpty ?? true)) else { return }
+
+        dismissKeyboard()
+        ensureBottomPanelPosition()
+
+        let alertTitle: String
+        if !title.isEmpty {
+            alertTitle = title
+        } else if let host = url?.host {
+            alertTitle = host
+        } else if let url = url {
+            alertTitle = url.absoluteString
+        } else {
+            alertTitle = "图片选项"
+        }
+
+        let alert = UIAlertController(title: alertTitle, message: nil, preferredStyle: .actionSheet)
+
+        if let url = url {
+            alert.addAction(UIAlertAction(title: "新标签打开", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                self.createNewTab(loadURL: url, sourceID: self.activeTab.id)
+            })
+            alert.addAction(UIAlertAction(title: "后台打开", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                self.createNewTabInBackground(loadURL: url, sourceID: self.activeTab.id)
+            })
+            alert.addAction(UIAlertAction(title: "拷贝链接", style: .default) { [weak self] _ in
+                UIPasteboard.general.string = url.absoluteString
+                self?.showToastNotice("已拷贝链接")
+            })
+        }
+
+        if let imgStr = imageURLString, !imgStr.isEmpty {
+            alert.addAction(UIAlertAction(title: "保存图片到相册", style: .default) { [weak self] _ in
+                self?.activeTab.saveImageToPhotos(from: imgStr)
+            })
+            alert.addAction(UIAlertAction(title: "拷贝图片链接", style: .default) { [weak self] _ in
+                UIPasteboard.general.string = imgStr
+                self?.showToastNotice("已拷贝图片链接")
+            })
+        }
+
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+
+        if let popover = alert.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+
+        safePresentAlert(alert)
+    }
+
+    func tabRequestShowToast(_ message: String) {
+        showToastNotice(message)
+    }
+
+    func tabRequestGoBack(_ tab: TabItem) {
+        goBack()
+    }
+
+    func tabRequestAlert(_ tab: TabItem, message: String, completionHandler: @escaping () -> Void) {
+        var handled = false
+        let callOnce: () -> Void = {
+            guard !handled else { return }
+            handled = true
+            completionHandler()
+        }
+
+        let host = tab.url?.host ?? tab.webView.url?.host ?? "提示"
+        let alert = UIAlertController(title: host, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default) { _ in
+            callOnce()
+        })
+
+        safePresentJSAlert(alert) {
+            callOnce()
+        }
+    }
+
+    func tabRequestConfirm(_ tab: TabItem, message: String, completionHandler: @escaping (Bool) -> Void) {
+        var handled = false
+        let callOnce: (Bool) -> Void = { result in
+            guard !handled else { return }
+            handled = true
+            completionHandler(result)
+        }
+
+        let host = tab.url?.host ?? tab.webView.url?.host ?? "提示"
+        let alert = UIAlertController(title: host, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in
+            callOnce(true)
+        })
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+            callOnce(false)
+        })
+
+        safePresentJSAlert(alert) {
+            callOnce(false)
+        }
+    }
+
+    func tabRequestPrompt(_ tab: TabItem, prompt: String, defaultText: String?, completionHandler: @escaping (String?) -> Void) {
+        var handled = false
+        let callOnce: (String?) -> Void = { result in
+            guard !handled else { return }
+            handled = true
+            completionHandler(result)
+        }
+
+        let host = tab.url?.host ?? tab.webView.url?.host ?? "提示"
+        let alert = UIAlertController(title: host, message: prompt, preferredStyle: .alert)
+        alert.addTextField { tf in
+            tf.text = defaultText
+        }
+        alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in
+            callOnce(alert.textFields?.first?.text)
+        })
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+            callOnce(nil)
+        })
+
+        safePresentJSAlert(alert) {
+            callOnce(nil)
+        }
+    }
+
+    func safePresentJSAlert(_ alert: UIViewController, retries: Int = 10, fallback: @escaping () -> Void) {
+        guard view.window != nil, retries > 0 else {
+            fallback()
+            return
+        }
+        var topController: UIViewController = self
+        while let presented = topController.presentedViewController, !presented.isBeingDismissed {
+            topController = presented
+        }
+        if topController.isBeingPresented || topController is UIAlertController {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.safePresentJSAlert(alert, retries: retries - 1, fallback: fallback)
+            }
+            return
+        }
+        topController.present(alert, animated: true, completion: nil)
+    }
+
+    func tabProcessTerminated(_ tab: TabItem) {
+        guard !tabs.isEmpty else { return }
+
+        let isAppActive = UIApplication.shared.applicationState == .active
+        let isCurrentTab = (tab.id == activeTab.id)
+        let isShowingWeb = homeView.alpha < 0.5 && !tab.isDisplayingFailurePage
+
+        if isAppActive && isCurrentTab && isShowingWeb {
+            if tab.shouldAttemptTerminationReload() {
+                reloadTerminatedTab(tab)
+            }
+        }
+    }
+
+    func reloadTerminatedTabIfNeeded(_ tab: TabItem) {
+        guard !tab.isDisplayingFailurePage, !tab.isAwaitingInitialPopupNavigation else { return }
+
+        let isTerminated = tab.needsReloadAfterTermination ||
+            (tab.url != nil && tab.webView.url == nil && !tab.isLoading)
+
+        guard isTerminated else { return }
+        guard tab.shouldAttemptTerminationReload() else { return }
+
+        reloadTerminatedTab(tab)
+    }
+
+    func reloadTerminatedTab(_ tab: TabItem) {
+        tab.needsReloadAfterTermination = false
+        guard let targetURL = tab.url ?? tab.webView.url ?? tab.previousURL,
+              targetURL.absoluteString != "about:blank" else {
+            return
+        }
+
+        tab.url = targetURL
+        if tab.id == activeTab.id {
+            showBrowserUI()
+            addressField.text = formattedAddress(for: targetURL)
+            resetProgress()
+            progressView.alpha = 1
+            progressView.setProgress(0.08, animated: false)
+        }
+
+        if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
+            AdBlockManager.shared.performWhenReady { [weak tab] in
+                guard let tab = tab else { return }
+                tab.reloadFromTop()
+            }
+        } else {
+            tab.reloadFromTop()
+        }
+    }
+
+    func tabDidUpdate(_ tab: TabItem) {
+        guard !tabs.isEmpty, tabs.indices.contains(activeTabIndex), tab.id == activeTab.id else {
+            persistCurrentSession()
+            return
+        }
+
+        if tab.isDisplayingFailurePage {
+            showFailureUI(for: tab)
+            return
+        }
+
+        if tab.isOnHome {
+            if homeView.alpha < 0.5 {
+                showHomeUI()
+                return
+            }
+            updateUIState()
+            updateAddressRightButtons()
+            persistCurrentSession()
+            return
+        }
+
+        if homeView.alpha > 0.5 {
+            showBrowserUI()
+        }
+
+        failureOverlayView.isHidden = true
+        if let url = tab.url {
+            if !addressField.isFirstResponder {
+                addressField.text = formattedAddress(for: url)
+                if let host = url.host {
+                    FaviconLoader.shared.preloadFavicon(for: host)
+                }
+            }
+            if tab.lastAutoFullscreenCheckedURL != url {
+                tab.lastAutoFullscreenCheckedURL = url
+                applyAutoFullscreenIfNeeded(for: url)
+            }
+        }
+
+        if !tab.isLoading {
+            completeProgress()
+
+            if !tab.isDisplayingFailurePage,
+               let url = tab.url,
+               url.absoluteString != "about:blank" {
+                BrowserHistoryStore.shared.record(
+                    url: url,
+                    title: tab.title
+                )
+            }
+        }
+
+        updateUIState()
+        updateAddressRightButtons()
+        persistCurrentSession()
+    }
+
+    func tabDidFail(_ tab: TabItem, error: Error) {
+        guard !tabs.isEmpty, tab.id == activeTab.id else {
+            return
+        }
+
+        showFailureUI(for: tab)
+    }
+}
