@@ -1299,6 +1299,14 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(sanitized.contains("rid=normal123"))
     }
 
+    func testTabItemDeinitDoesNotResurrectOrCrashWhenCoverVisible() {
+        autoreleasepool {
+            let tab = TabItem()
+            tab.showReloadCover()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    }
+
     func testPopupTabUsesIsolatedUserContentControllerAndHandlesContentBlockerError() {
         let openerTab = TabItem(initialHost: "hanime1.me")
         let passedConfig = openerTab.webView.configuration.copy() as! WKWebViewConfiguration
