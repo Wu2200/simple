@@ -57,6 +57,7 @@ final class TabItem: NSObject {
     private var wasFailurePageWhenReturnedHome = false
     var hasCommittedCurrentPage = false
     private var abandonedBackHistoryCount = 0
+    private var isDestroyed = false
 
     enum HomeForwardNavigationResult: Equatable {
         case none
@@ -234,7 +235,45 @@ final class TabItem: NSObject {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-        destroy()
+        urlObservation?.invalidate()
+        urlObservation = nil
+        titleObservation?.invalidate()
+        titleObservation = nil
+        canGoBackObservation?.invalidate()
+        canGoBackObservation = nil
+        canGoForwardObservation?.invalidate()
+        canGoForwardObservation = nil
+        delegate = nil
+
+        guard !isDestroyed else { return }
+        isDestroyed = true
+
+        let wv = webView
+        let cover = reloadCoverView
+        let cleanupOnMain = {
+            cover.layer.removeAllAnimations()
+            cover.alpha = 0
+            cover.isHidden = true
+            cover.removeFromSuperview()
+            AdBlockManager.shared.detach(from: wv)
+            wv.navigationDelegate = nil
+            wv.uiDelegate = nil
+            wv.stopLoading()
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "GM")
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "DownloadBridge")
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "ContextMenuBridge")
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "HistoryBridge")
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "ResourceBridge")
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "DebugBridge")
+            wv.load(URLRequest(url: URL(string: "about:blank")!))
+            wv.removeFromSuperview()
+        }
+
+        if Thread.isMainThread {
+            cleanupOnMain()
+        } else {
+            DispatchQueue.main.async(execute: cleanupOnMain)
+        }
     }
 
     @objc private func handleScrollViewPan(_ gesture: UIPanGestureRecognizer) {
@@ -244,6 +283,8 @@ final class TabItem: NSObject {
     }
 
     func showReloadCover() {
+        guard !isDestroyed else { return }
+        reloadCoverView.layer.removeAllAnimations()
         reloadCoverView.alpha = 1
         reloadCoverView.isHidden = false
         webView.bringSubviewToFront(reloadCoverView)
@@ -251,10 +292,16 @@ final class TabItem: NSObject {
 
     func hideReloadCover() {
         guard !reloadCoverView.isHidden else { return }
-        UIView.animate(withDuration: 0.15, animations: {
-            self.reloadCoverView.alpha = 0
-        }) { _ in
-            self.reloadCoverView.isHidden = true
+        if isDestroyed || reloadCoverView.superview == nil || reloadCoverView.window == nil {
+            reloadCoverView.layer.removeAllAnimations()
+            reloadCoverView.alpha = 0
+            reloadCoverView.isHidden = true
+            return
+        }
+        UIView.animate(withDuration: 0.15, animations: { [weak self] in
+            self?.reloadCoverView.alpha = 0
+        }) { [weak self] _ in
+            self?.reloadCoverView.isHidden = true
         }
     }
 
@@ -418,7 +465,11 @@ final class TabItem: NSObject {
     }
 
     func destroy() {
-        hideReloadCover()
+        guard !isDestroyed else { return }
+        isDestroyed = true
+        reloadCoverView.layer.removeAllAnimations()
+        reloadCoverView.alpha = 0
+        reloadCoverView.isHidden = true
         reloadCoverView.removeFromSuperview()
         NotificationCenter.default.removeObserver(self)
         AdBlockManager.shared.detach(from: webView)
