@@ -661,7 +661,8 @@ final class GridItemButton: TouchButton {
 
     func updateSwitchVisual(isOn: Bool, animated: Bool = true) {
         item.isSwitchOn = isOn
-        let block = {
+        let applyVisual = { [weak self] in
+            guard let self = self else { return }
             self.switchPill?.backgroundColor = isOn ? .systemBlue : UIColor { trait in
                 trait.userInterfaceStyle == .dark ? UIColor(white: 0.35, alpha: 1.0) : UIColor(red: 0.84, green: 0.84, blue: 0.86, alpha: 1.0)
             }
@@ -676,9 +677,9 @@ final class GridItemButton: TouchButton {
         }
 
         if animated {
-            UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseInOut, animations: block)
+            UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseInOut, animations: applyVisual)
         } else {
-            block()
+            applyVisual()
         }
     }
 }
