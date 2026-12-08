@@ -1281,8 +1281,12 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertNotNil(decodedLegacy)
         XCTAssertEqual(decodedLegacy?.isGlobalEnabled, true)
         XCTAssertEqual(decodedLegacy?.alwaysApplyCompatibilityPolyfills, true)
-        XCTAssertEqual(decodedLegacy?.throttleFramesAndTimers, false)
         XCTAssertEqual(decodedLegacy?.suspendBackgroundTabs, true)
+
+        let settingsVC = PerformanceBoostSettingsViewController()
+        settingsVC.loadViewIfNeeded()
+        XCTAssertEqual(settingsVC.tableView(settingsVC.tableView, numberOfRowsInSection: 1), 2)
+        XCTAssertTrue(boost.activeUserScripts(forHost: "grok.com").count == 1)
     }
 
     func testDebugSanitizerRedactsSensitiveQueryParameters() {
