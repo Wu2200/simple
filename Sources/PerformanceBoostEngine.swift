@@ -345,28 +345,19 @@ final class PerformanceBoostManager {
     }
 
     func boostSignature(forHost host: String?) -> String {
-        let cfg = config
-        let boosted = isEnabled(forHost: host)
-        let polyfill = cfg.alwaysApplyCompatibilityPolyfills || boosted
+        let polyfill = config.alwaysApplyCompatibilityPolyfills
         stateLock.lock()
         let rev = compatSourceRevision
         stateLock.unlock()
-        return "\(polyfill ? 1 : 0)|\(boosted ? 1 : 0)|\(rev)"
+        return "\(polyfill ? 1 : 0)|\(rev)"
     }
 
     func activeUserScripts(forHost host: String?) -> [WKUserScript] {
-        let cfg = config
-        let boosted = isEnabled(forHost: host)
-        var result: [WKUserScript] = []
-
-        if cfg.alwaysApplyCompatibilityPolyfills || boosted {
-            stateLock.lock()
-            let script = cachedCompatibilityScript
-            stateLock.unlock()
-            result.append(script)
-        }
-
-        return result
+        guard config.alwaysApplyCompatibilityPolyfills else { return [] }
+        stateLock.lock()
+        let script = cachedCompatibilityScript
+        stateLock.unlock()
+        return [script]
     }
 
     static var compatibilityPolyfillScriptSource: String {
