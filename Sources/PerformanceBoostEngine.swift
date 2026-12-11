@@ -965,7 +965,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "极速优化"
+        title = "兼容与休眠"
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             title: "完成",
             style: .done,
@@ -984,26 +984,24 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int {
-        return 3
+        return 2
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "全局模式"
-        case 1: return "优化策略"
+        case 0: return "基础策略"
         default: return "内置兼容补丁热修改"
         }
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 2 else { return nil }
+        guard section == 1 else { return nil }
         return "可免重新打包直接编辑或从远程链接更新兼容补丁；也可在 iOS「文件」App 中直接修改 \(PerformanceBoostManager.shared.customCompatibilityPolyfillFileURL().lastPathComponent)。"
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 1
-        case 1: return 2
+        case 0: return 2
         default: return 3
         }
     }
@@ -1016,18 +1014,6 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
         let cfg = PerformanceBoostManager.shared.config
 
         if indexPath.section == 0 {
-            cell.selectionStyle = .none
-            let toggle = UISwitch()
-            toggle.addTarget(self, action: #selector(handleSwitchChanged(_:)), for: .valueChanged)
-            cell.textLabel?.text = "全局极速优化"
-            cell.detailTextLabel?.text = "默认对所有网页启用强力性能优化"
-            toggle.tag = 101
-            toggle.isOn = cfg.isGlobalEnabled
-            cell.accessoryView = toggle
-            return cell
-        }
-
-        if indexPath.section == 1 {
             cell.selectionStyle = .none
             let toggle = UISwitch()
             toggle.addTarget(self, action: #selector(handleSwitchChanged(_:)), for: .valueChanged)
