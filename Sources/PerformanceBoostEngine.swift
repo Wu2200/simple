@@ -1135,8 +1135,6 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
     @objc private func handleSwitchChanged(_ sender: UISwitch) {
         var cfg = PerformanceBoostManager.shared.config
         switch sender.tag {
-        case 101:
-            cfg.isGlobalEnabled = sender.isOn
         case 200:
             cfg.alwaysApplyCompatibilityPolyfills = sender.isOn
         case 206:
