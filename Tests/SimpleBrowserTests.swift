@@ -1311,6 +1311,8 @@ final class SimpleBrowserTests: XCTestCase {
         let defaultSource = boost.effectiveCompatibilityPolyfillSource()
         XCTAssertTrue(defaultSource.contains("Promise.withResolvers"))
         XCTAssertTrue(defaultSource.contains("light-dark("))
+        XCTAssertTrue(defaultSource.contains("hasExactClassToken"))
+        XCTAssertTrue(defaultSource.contains("syncPatchAttributes"))
 
         let sigBefore = boost.boostSignature(forHost: "example.com")
         XCTAssertFalse(boost.saveCustomCompatibilityPolyfill("   \n  "))
