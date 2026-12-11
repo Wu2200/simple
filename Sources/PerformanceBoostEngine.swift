@@ -1061,7 +1061,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section == 2 else { return }
+        guard indexPath.section == 1 else { return }
 
         switch indexPath.row {
         case 0:
