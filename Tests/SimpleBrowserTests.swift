@@ -1285,8 +1285,42 @@ final class SimpleBrowserTests: XCTestCase {
 
         let settingsVC = PerformanceBoostSettingsViewController()
         settingsVC.loadViewIfNeeded()
+        XCTAssertEqual(settingsVC.numberOfSections(in: settingsVC.tableView), 3)
         XCTAssertEqual(settingsVC.tableView(settingsVC.tableView, numberOfRowsInSection: 1), 2)
+        XCTAssertEqual(settingsVC.tableView(settingsVC.tableView, numberOfRowsInSection: 2), 3)
         XCTAssertTrue(boost.activeUserScripts(forHost: "grok.com").count == 1)
+    }
+
+    func testCompatibilityPolyfillIncludesLightDarkAndSupportsHotOverrideAndReset() {
+        let boost = PerformanceBoostManager.shared
+        let originalOverride = boost.hasCustomCompatibilityPolyfill ? boost.effectiveCompatibilityPolyfillSource() : nil
+        defer {
+            if let originalOverride = originalOverride {
+                _ = boost.saveCustomCompatibilityPolyfill(originalOverride)
+            } else {
+                boost.resetCustomCompatibilityPolyfill()
+            }
+        }
+
+        boost.resetCustomCompatibilityPolyfill()
+        XCTAssertFalse(boost.hasCustomCompatibilityPolyfill)
+        let defaultSource = boost.effectiveCompatibilityPolyfillSource()
+        XCTAssertTrue(defaultSource.contains("Promise.withResolvers"))
+        XCTAssertTrue(defaultSource.contains("light-dark("))
+
+        let sigBefore = boost.boostSignature(forHost: "example.com")
+        XCTAssertFalse(boost.saveCustomCompatibilityPolyfill("   \n  "))
+        XCTAssertTrue(boost.saveCustomCompatibilityPolyfill("window.__custom_compat_test__ = 1;"))
+        XCTAssertTrue(boost.hasCustomCompatibilityPolyfill)
+
+        let sigAfter = boost.boostSignature(forHost: "example.com")
+        XCTAssertNotEqual(sigBefore, sigAfter)
+        XCTAssertEqual(boost.activeUserScripts(forHost: "example.com").first?.source, "window.__custom_compat_test__ = 1;")
+
+        boost.resetCustomCompatibilityPolyfill()
+        XCTAssertFalse(boost.hasCustomCompatibilityPolyfill)
+        XCTAssertNotEqual(sigAfter, boost.boostSignature(forHost: "example.com"))
+        XCTAssertEqual(boost.effectiveCompatibilityPolyfillSource(), PerformanceBoostManager.defaultCompatibilityPolyfillSource)
     }
 
     func testDebugSanitizerRedactsSensitiveQueryParameters() {

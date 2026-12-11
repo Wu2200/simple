@@ -39,16 +39,13 @@ final class PerformanceBoostManager {
     static let domainSettingKey = "performanceBoost"
 
     private let configKey = "simple_perf_boost_config_v1"
+    private let customPolyfillRemoteURLKey = "simple_compat_polyfill_remote_url_v1"
+    private let customPolyfillFileName = "compat_polyfill_override.js"
     private let stateLock = NSLock()
     private var cachedConfig: PerformanceBoostConfig
-
-    private static let cachedCompatibilityScript: WKUserScript = {
-        WKUserScript(
-            source: compatibilityPolyfillScriptSource,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
-        )
-    }()
+    private var compatSourceRevision: UInt64 = 1
+    private var cachedCompatSource: String
+    private var cachedCompatibilityScript: WKUserScript
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: configKey),
@@ -56,6 +53,65 @@ final class PerformanceBoostManager {
             cachedConfig = decoded
         } else {
             cachedConfig = PerformanceBoostConfig.defaultConfig()
+        }
+
+        let initialSource = Self.loadEffectiveCompatibilitySource(
+            overrideURL: Self.resolveOverrideFileURL(fileName: customPolyfillFileName)
+        )
+        cachedCompatSource = initialSource
+        cachedCompatibilityScript = Self.buildUserScript(from: initialSource)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleWillEnterForeground() {
+        reloadCompatibilityPolyfillIfChangedOnDisk()
+    }
+
+    private static func resolveOverrideFileURL(fileName: String) -> URL {
+        let fm = FileManager.default
+        let docsDir = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        if !fm.fileExists(atPath: docsDir.path) {
+            try? fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        }
+        return docsDir.appendingPathComponent(fileName)
+    }
+
+    private static func loadEffectiveCompatibilitySource(overrideURL: URL) -> String {
+        if let raw = try? String(contentsOf: overrideURL, encoding: .utf8) {
+            let normalized = raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw
+            if !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return normalized
+            }
+        }
+        return defaultCompatibilityPolyfillSource
+    }
+
+    private static func buildUserScript(from source: String) -> WKUserScript {
+        WKUserScript(
+            source: source,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+    }
+
+    private func postUpdatedNotification(userInfo: [AnyHashable: Any]? = nil) {
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: Self.didUpdateNotification, object: nil, userInfo: userInfo)
+        } else {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.didUpdateNotification, object: nil, userInfo: userInfo)
+            }
         }
     }
 
@@ -73,7 +129,7 @@ final class PerformanceBoostManager {
             if let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: configKey)
             }
-            NotificationCenter.default.post(name: Self.didUpdateNotification, object: nil)
+            postUpdatedNotification()
         }
     }
 
@@ -84,6 +140,163 @@ final class PerformanceBoostManager {
             updated.isGlobalEnabled = newValue
             config = updated
         }
+    }
+
+    var customCompatibilityPolyfillRemoteURL: String? {
+        get {
+            let raw = UserDefaults.standard.string(forKey: customPolyfillRemoteURLKey)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return (raw?.isEmpty == false) ? raw : nil
+        }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let trimmed = trimmed, !trimmed.isEmpty {
+                UserDefaults.standard.set(trimmed, forKey: customPolyfillRemoteURLKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: customPolyfillRemoteURLKey)
+            }
+        }
+    }
+
+    func customCompatibilityPolyfillFileURL() -> URL {
+        return Self.resolveOverrideFileURL(fileName: customPolyfillFileName)
+    }
+
+    var hasCustomCompatibilityPolyfill: Bool {
+        let fileURL = customCompatibilityPolyfillFileURL()
+        guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else {
+            return false
+        }
+        let normalized = raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw
+        return !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func effectiveCompatibilityPolyfillSource() -> String {
+        stateLock.lock()
+        let src = cachedCompatSource
+        stateLock.unlock()
+        return src
+    }
+
+    @discardableResult
+    func saveCustomCompatibilityPolyfill(_ source: String) -> Bool {
+        let normalized = source.hasPrefix("\u{FEFF}") ? String(source.dropFirst()) : source
+        guard !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        let fileURL = customCompatibilityPolyfillFileURL()
+        do {
+            try normalized.write(to: fileURL, atomically: true, encoding: .utf8)
+        } catch {
+            return false
+        }
+
+        stateLock.lock()
+        cachedCompatSource = normalized
+        cachedCompatibilityScript = Self.buildUserScript(from: normalized)
+        compatSourceRevision &+= 1
+        stateLock.unlock()
+
+        postUpdatedNotification()
+        return true
+    }
+
+    func resetCustomCompatibilityPolyfill() {
+        let fileURL = customCompatibilityPolyfillFileURL()
+        try? FileManager.default.removeItem(at: fileURL)
+
+        stateLock.lock()
+        cachedCompatSource = Self.defaultCompatibilityPolyfillSource
+        cachedCompatibilityScript = Self.buildUserScript(from: Self.defaultCompatibilityPolyfillSource)
+        compatSourceRevision &+= 1
+        stateLock.unlock()
+
+        postUpdatedNotification()
+    }
+
+    func reloadCompatibilityPolyfillIfChangedOnDisk() {
+        let diskSource = Self.loadEffectiveCompatibilitySource(overrideURL: customCompatibilityPolyfillFileURL())
+        var changed = false
+        stateLock.lock()
+        if diskSource != cachedCompatSource {
+            cachedCompatSource = diskSource
+            cachedCompatibilityScript = Self.buildUserScript(from: diskSource)
+            compatSourceRevision &+= 1
+            changed = true
+        }
+        stateLock.unlock()
+        if changed {
+            postUpdatedNotification()
+        }
+    }
+
+    func updateCompatibilityPolyfillFromRemote(urlString: String, completion: @escaping (Bool, String?) -> Void) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              url.host != nil else {
+            DispatchQueue.main.async {
+                completion(false, "请输入有效的 http/https 补丁链接")
+            }
+            return
+        }
+
+        customCompatibilityPolyfillRemoteURL = trimmed
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 30
+        let session = URLSession(configuration: config)
+
+        session.dataTask(with: url) { [weak self] data, response, error in
+            defer { session.finishTasksAndInvalidate() }
+            guard let self = self else { return }
+
+            if let error = error {
+                DispatchQueue.main.async {
+                    completion(false, "下载失败：\(error.localizedDescription)")
+                }
+                return
+            }
+
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                DispatchQueue.main.async {
+                    completion(false, "服务器返回异常状态码：HTTP \(http.statusCode)")
+                }
+                return
+            }
+
+            guard let data = data,
+                  let text = String(data: data, encoding: .utf8) else {
+                DispatchQueue.main.async {
+                    completion(false, "无法以 UTF-8 文本解析补丁内容")
+                }
+                return
+            }
+
+            let normalized = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+            let body = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+            let prefixLower = String(body.prefix(512)).lowercased()
+            if body.isEmpty ||
+                prefixLower.hasPrefix("<!doctype html") ||
+                prefixLower.hasPrefix("<html") ||
+                prefixLower.hasPrefix("<?xml") {
+                DispatchQueue.main.async {
+                    completion(false, "下载内容不是有效的 JS 补丁脚本")
+                }
+                return
+            }
+
+            let saved = self.saveCustomCompatibilityPolyfill(normalized)
+            DispatchQueue.main.async {
+                if saved {
+                    completion(true, nil)
+                } else {
+                    completion(false, "写入本地补丁文件失败")
+                }
+            }
+        }.resume()
     }
 
     func normalizedHost(_ host: String?) -> String? {
@@ -112,14 +325,14 @@ final class PerformanceBoostManager {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanHost.isEmpty else { return }
         DomainSettingsStore.shared.setBool(domain: cleanHost, setting: Self.domainSettingKey, value: enabled)
-        NotificationCenter.default.post(name: Self.didUpdateNotification, object: nil, userInfo: ["host": cleanHost])
+        postUpdatedNotification(userInfo: ["host": cleanHost])
     }
 
     func clearHostOverride(forHost host: String) {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanHost.isEmpty else { return }
         DomainSettingsStore.shared.removeSetting(domain: cleanHost, setting: Self.domainSettingKey)
-        NotificationCenter.default.post(name: Self.didUpdateNotification, object: nil, userInfo: ["host": cleanHost])
+        postUpdatedNotification(userInfo: ["host": cleanHost])
     }
 
     func shouldAllowUserScripts(forHost host: String?) -> Bool {
@@ -135,7 +348,10 @@ final class PerformanceBoostManager {
         let cfg = config
         let boosted = isEnabled(forHost: host)
         let polyfill = cfg.alwaysApplyCompatibilityPolyfills || boosted
-        return "\(polyfill ? 1 : 0)|\(boosted ? 1 : 0)"
+        stateLock.lock()
+        let rev = compatSourceRevision
+        stateLock.unlock()
+        return "\(polyfill ? 1 : 0)|\(boosted ? 1 : 0)|\(rev)"
     }
 
     func activeUserScripts(forHost host: String?) -> [WKUserScript] {
@@ -144,308 +360,607 @@ final class PerformanceBoostManager {
         var result: [WKUserScript] = []
 
         if cfg.alwaysApplyCompatibilityPolyfills || boosted {
-            result.append(Self.cachedCompatibilityScript)
+            stateLock.lock()
+            let script = cachedCompatibilityScript
+            stateLock.unlock()
+            result.append(script)
         }
 
         return result
     }
 
-    static let compatibilityPolyfillScriptSource: String = """
+    static var compatibilityPolyfillScriptSource: String {
+        return defaultCompatibilityPolyfillSource
+    }
+
+    static let defaultCompatibilityPolyfillSource: String = #"""
     (function() {
-        if (window.__simple_compat_polyfilled__) return;
-        window.__simple_compat_polyfilled__ = true;
         var applied = [];
 
-        try {
-            if (typeof Promise === 'function' && typeof Promise.withResolvers !== 'function') {
-                Promise.withResolvers = function() {
-                    var resolve, reject;
-                    var promise = new Promise(function(res, rej) {
-                        resolve = res;
-                        reject = rej;
-                    });
-                    return { promise: promise, resolve: resolve, reject: reject };
-                };
-                applied.push('Promise.withResolvers');
-            }
-        } catch (e) {}
+        if (!window.__simple_compat_polyfilled__) {
+            window.__simple_compat_polyfilled__ = true;
 
-        try {
-            if (typeof Object.groupBy !== 'function') {
-                Object.groupBy = function(items, callbackFn) {
-                    var result = Object.create(null);
-                    var i = 0;
-                    for (var item of items) {
-                        var key = callbackFn(item, i++);
-                        if (!Object.prototype.hasOwnProperty.call(result, key)) {
-                            result[key] = [];
-                        }
-                        result[key].push(item);
-                    }
-                    return result;
-                };
-                applied.push('Object.groupBy');
-            }
-        } catch (e) {}
-
-        try {
-            if (typeof Map === 'function' && typeof Map.groupBy !== 'function') {
-                Map.groupBy = function(items, callbackFn) {
-                    var result = new Map();
-                    var i = 0;
-                    for (var item of items) {
-                        var key = callbackFn(item, i++);
-                        var list = result.get(key);
-                        if (!list) {
-                            list = [];
-                            result.set(key, list);
-                        }
-                        list.push(item);
-                    }
-                    return result;
-                };
-                applied.push('Map.groupBy');
-            }
-        } catch (e) {}
-
-        try {
-            if (typeof AbortSignal === 'function' && typeof AbortSignal.any !== 'function') {
-                AbortSignal.any = function(signals) {
-                    var controller = new AbortController();
-                    var list = Array.from(signals || []);
-                    for (var i = 0; i < list.length; i++) {
-                        if (list[i] && list[i].aborted) {
-                            controller.abort(list[i].reason);
-                            return controller.signal;
-                        }
-                    }
-                    var onAbort = function(ev) {
-                        var src = ev && ev.target ? ev.target : null;
-                        for (var j = 0; j < list.length; j++) {
-                            if (list[j]) {
-                                list[j].removeEventListener('abort', onAbort);
-                            }
-                        }
-                        controller.abort(src ? src.reason : undefined);
-                    };
-                    for (var k = 0; k < list.length; k++) {
-                        if (list[k]) {
-                            list[k].addEventListener('abort', onAbort, { once: true });
-                        }
-                    }
-                    return controller.signal;
-                };
-                applied.push('AbortSignal.any');
-            }
-        } catch (e) {}
-
-        try {
-            if (typeof URL === 'function' && typeof URL.canParse !== 'function') {
-                URL.canParse = function(url, base) {
-                    try {
-                        new URL(url, base);
-                        return true;
-                    } catch (_) {
-                        return false;
-                    }
-                };
-                applied.push('URL.canParse');
-            }
-            if (typeof URL === 'function' && typeof URL.parse !== 'function') {
-                URL.parse = function(url, base) {
-                    try {
-                        return new URL(url, base);
-                    } catch (_) {
-                        return null;
-                    }
-                };
-                applied.push('URL.parse');
-            }
-        } catch (e) {}
-
-        try {
-            if (typeof Element === 'function' && Element.prototype && typeof Element.prototype.checkVisibility !== 'function') {
-                Element.prototype.checkVisibility = function(options) {
-                    if (!this.isConnected) return false;
-                    var checkOpacity = !!(options && (options.checkOpacity || options.opacityProperty));
-                    var checkVisibilityCSS = !!(options && (options.checkVisibilityCSS || options.visibilityProperty));
-                    var cur = this;
-                    while (cur && cur.nodeType === 1) {
-                        var cs = window.getComputedStyle(cur);
-                        if (!cs || cs.display === 'none') return false;
-                        if (checkOpacity && parseFloat(cs.opacity) === 0) return false;
-                        if (checkVisibilityCSS && (cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
-                        cur = cur.parentElement;
-                    }
-                    return true;
-                };
-                applied.push('Element.checkVisibility');
-            }
-        } catch (e) {}
-
-        try {
-            if (typeof Set === 'function' && Set.prototype) {
-                if (typeof Set.prototype.union !== 'function') {
-                    Set.prototype.union = function(other) {
-                        var out = new Set(this);
-                        for (var v of other) out.add(v);
-                        return out;
-                    };
-                    applied.push('Set.methods');
-                }
-                if (typeof Set.prototype.intersection !== 'function') {
-                    Set.prototype.intersection = function(other) {
-                        var out = new Set();
-                        var otherSet = other instanceof Set ? other : new Set(other);
-                        for (var v of this) {
-                            if (otherSet.has(v)) out.add(v);
-                        }
-                        return out;
-                    };
-                }
-                if (typeof Set.prototype.difference !== 'function') {
-                    Set.prototype.difference = function(other) {
-                        var out = new Set(this);
-                        for (var v of other) out.delete(v);
-                        return out;
-                    };
-                }
-                if (typeof Set.prototype.symmetricDifference !== 'function') {
-                    Set.prototype.symmetricDifference = function(other) {
-                        var out = new Set(this);
-                        for (var v of other) {
-                            if (out.has(v)) out.delete(v);
-                            else out.add(v);
-                        }
-                        return out;
-                    };
-                }
-                if (typeof Set.prototype.isSubsetOf !== 'function') {
-                    Set.prototype.isSubsetOf = function(other) {
-                        var otherSet = other instanceof Set ? other : new Set(other);
-                        for (var v of this) {
-                            if (!otherSet.has(v)) return false;
-                        }
-                        return true;
-                    };
-                }
-                if (typeof Set.prototype.isSupersetOf !== 'function') {
-                    Set.prototype.isSupersetOf = function(other) {
-                        for (var v of other) {
-                            if (!this.has(v)) return false;
-                        }
-                        return true;
-                    };
-                }
-                if (typeof Set.prototype.isDisjointFrom !== 'function') {
-                    Set.prototype.isDisjointFrom = function(other) {
-                        for (var v of other) {
-                            if (this.has(v)) return false;
-                        }
-                        return true;
-                    };
-                }
-            }
-        } catch (e) {}
-
-        try {
-            if (typeof window.requestIdleCallback !== 'function') {
-                window.requestIdleCallback = function(cb, opts) {
-                    var start = Date.now();
-                    var delay = (opts && typeof opts.timeout === 'number') ? Math.min(opts.timeout, 50) : 24;
-                    return setTimeout(function() {
-                        cb({
-                            didTimeout: false,
-                            timeRemaining: function() {
-                                return Math.max(0, 12 - (Date.now() - start));
-                            }
+            try {
+                if (typeof Promise === 'function' && typeof Promise.withResolvers !== 'function') {
+                    Promise.withResolvers = function() {
+                        var resolve, reject;
+                        var promise = new Promise(function(res, rej) {
+                            resolve = res;
+                            reject = rej;
                         });
-                    }, delay);
-                };
-                window.cancelIdleCallback = function(id) {
-                    clearTimeout(id);
-                };
-                applied.push('requestIdleCallback');
-            }
-        } catch (e) {}
-
-        try {
-            if (typeof ReadableStream === 'function' && ReadableStream.prototype && typeof ReadableStream.prototype[Symbol.asyncIterator] !== 'function') {
-                ReadableStream.prototype[Symbol.asyncIterator] = function() {
-                    var reader = this.getReader();
-                    return {
-                        next: function() { return reader.read(); },
-                        return: function() {
-                            try { reader.releaseLock(); } catch (_) {}
-                            return Promise.resolve({ done: true, value: undefined });
-                        },
-                        [Symbol.asyncIterator]: function() { return this; }
+                        return { promise: promise, resolve: resolve, reject: reject };
                     };
-                };
-                applied.push('ReadableStream.asyncIterator');
-            }
-        } catch (e) {}
+                    applied.push('Promise.withResolvers');
+                }
+            } catch (e) {}
 
-        try {
-            if (typeof ArrayBuffer === 'function' && ArrayBuffer.prototype && typeof ArrayBuffer.prototype.transfer !== 'function') {
-                ArrayBuffer.prototype.transfer = function(newByteLength) {
-                    var len = newByteLength === undefined ? this.byteLength : Math.max(0, Number(newByteLength) || 0);
-                    var next = new ArrayBuffer(len);
-                    var copyLen = Math.min(this.byteLength, len);
-                    new Uint8Array(next, 0, copyLen).set(new Uint8Array(this, 0, copyLen));
-                    return next;
-                };
-                applied.push('ArrayBuffer.transfer');
-            }
-        } catch (e) {}
+            try {
+                if (typeof Object.groupBy !== 'function') {
+                    Object.groupBy = function(items, callbackFn) {
+                        var result = Object.create(null);
+                        var i = 0;
+                        for (var item of items) {
+                            var key = callbackFn(item, i++);
+                            if (!Object.prototype.hasOwnProperty.call(result, key)) {
+                                result[key] = [];
+                            }
+                            result[key].push(item);
+                        }
+                        return result;
+                    };
+                    applied.push('Object.groupBy');
+                }
+            } catch (e) {}
 
-        try {
-            if (typeof RegExp === 'function' && typeof RegExp.escape !== 'function') {
-                RegExp.escape = function(str) {
-                    return String(str).replace(/[\\\\^$.*+?()[\\]{}|]/g, '\\\\$&');
-                };
-                applied.push('RegExp.escape');
-            }
-        } catch (e) {}
+            try {
+                if (typeof Map === 'function' && typeof Map.groupBy !== 'function') {
+                    Map.groupBy = function(items, callbackFn) {
+                        var result = new Map();
+                        var i = 0;
+                        for (var item of items) {
+                            var key = callbackFn(item, i++);
+                            var list = result.get(key);
+                            if (!list) {
+                                list = [];
+                                result.set(key, list);
+                            }
+                            list.push(item);
+                        }
+                        return result;
+                    };
+                    applied.push('Map.groupBy');
+                }
+            } catch (e) {}
 
+            try {
+                if (typeof AbortSignal === 'function' && typeof AbortSignal.any !== 'function') {
+                    AbortSignal.any = function(signals) {
+                        var controller = new AbortController();
+                        var list = Array.from(signals || []);
+                        for (var i = 0; i < list.length; i++) {
+                            if (list[i] && list[i].aborted) {
+                                controller.abort(list[i].reason);
+                                return controller.signal;
+                            }
+                        }
+                        var onAbort = function(ev) {
+                            var src = ev && ev.target ? ev.target : null;
+                            for (var j = 0; j < list.length; j++) {
+                                if (list[j]) {
+                                    list[j].removeEventListener('abort', onAbort);
+                                }
+                            }
+                            controller.abort(src ? src.reason : undefined);
+                        };
+                        for (var k = 0; k < list.length; k++) {
+                            if (list[k]) {
+                                list[k].addEventListener('abort', onAbort, { once: true });
+                            }
+                        }
+                        return controller.signal;
+                    };
+                    applied.push('AbortSignal.any');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof URL === 'function' && typeof URL.canParse !== 'function') {
+                    URL.canParse = function(url, base) {
+                        try {
+                            new URL(url, base);
+                            return true;
+                        } catch (_) {
+                            return false;
+                        }
+                    };
+                    applied.push('URL.canParse');
+                }
+                if (typeof URL === 'function' && typeof URL.parse !== 'function') {
+                    URL.parse = function(url, base) {
+                        try {
+                            return new URL(url, base);
+                        } catch (_) {
+                            return null;
+                        }
+                    };
+                    applied.push('URL.parse');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof Element === 'function' && Element.prototype && typeof Element.prototype.checkVisibility !== 'function') {
+                    Element.prototype.checkVisibility = function(options) {
+                        if (!this.isConnected) return false;
+                        var checkOpacity = !!(options && (options.checkOpacity || options.opacityProperty));
+                        var checkVisibilityCSS = !!(options && (options.checkVisibilityCSS || options.visibilityProperty));
+                        var cur = this;
+                        while (cur && cur.nodeType === 1) {
+                            var cs = window.getComputedStyle(cur);
+                            if (!cs || cs.display === 'none') return false;
+                            if (checkOpacity && parseFloat(cs.opacity) === 0) return false;
+                            if (checkVisibilityCSS && (cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
+                            cur = cur.parentElement;
+                        }
+                        return true;
+                    };
+                    applied.push('Element.checkVisibility');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof Set === 'function' && Set.prototype) {
+                    if (typeof Set.prototype.union !== 'function') {
+                        Set.prototype.union = function(other) {
+                            var out = new Set(this);
+                            for (var v of other) out.add(v);
+                            return out;
+                        };
+                        applied.push('Set.methods');
+                    }
+                    if (typeof Set.prototype.intersection !== 'function') {
+                        Set.prototype.intersection = function(other) {
+                            var out = new Set();
+                            var otherSet = other instanceof Set ? other : new Set(other);
+                            for (var v of this) {
+                                if (otherSet.has(v)) out.add(v);
+                            }
+                            return out;
+                        };
+                    }
+                    if (typeof Set.prototype.difference !== 'function') {
+                        Set.prototype.difference = function(other) {
+                            var out = new Set(this);
+                            for (var v of other) out.delete(v);
+                            return out;
+                        };
+                    }
+                    if (typeof Set.prototype.symmetricDifference !== 'function') {
+                        Set.prototype.symmetricDifference = function(other) {
+                            var out = new Set(this);
+                            for (var v of other) {
+                                if (out.has(v)) out.delete(v);
+                                else out.add(v);
+                            }
+                            return out;
+                        };
+                    }
+                    if (typeof Set.prototype.isSubsetOf !== 'function') {
+                        Set.prototype.isSubsetOf = function(other) {
+                            var otherSet = other instanceof Set ? other : new Set(other);
+                            for (var v of this) {
+                                if (!otherSet.has(v)) return false;
+                            }
+                            return true;
+                        };
+                    }
+                    if (typeof Set.prototype.isSupersetOf !== 'function') {
+                        Set.prototype.isSupersetOf = function(other) {
+                            for (var v of other) {
+                                if (!this.has(v)) return false;
+                            }
+                            return true;
+                        };
+                    }
+                    if (typeof Set.prototype.isDisjointFrom !== 'function') {
+                        Set.prototype.isDisjointFrom = function(other) {
+                            for (var v of other) {
+                                if (this.has(v)) return false;
+                            }
+                            return true;
+                        };
+                    }
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof window.requestIdleCallback !== 'function') {
+                    window.requestIdleCallback = function(cb, opts) {
+                        var start = Date.now();
+                        var delay = (opts && typeof opts.timeout === 'number') ? Math.min(opts.timeout, 50) : 24;
+                        return setTimeout(function() {
+                            cb({
+                                didTimeout: false,
+                                timeRemaining: function() {
+                                    return Math.max(0, 12 - (Date.now() - start));
+                                }
+                            });
+                        }, delay);
+                    };
+                    window.cancelIdleCallback = function(id) {
+                        clearTimeout(id);
+                    };
+                    applied.push('requestIdleCallback');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof ReadableStream === 'function' && ReadableStream.prototype && typeof ReadableStream.prototype[Symbol.asyncIterator] !== 'function') {
+                    ReadableStream.prototype[Symbol.asyncIterator] = function() {
+                        var reader = this.getReader();
+                        return {
+                            next: function() { return reader.read(); },
+                            return: function() {
+                                try { reader.releaseLock(); } catch (_) {}
+                                return Promise.resolve({ done: true, value: undefined });
+                            },
+                            [Symbol.asyncIterator]: function() { return this; }
+                        };
+                    };
+                    applied.push('ReadableStream.asyncIterator');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof ArrayBuffer === 'function' && ArrayBuffer.prototype && typeof ArrayBuffer.prototype.transfer !== 'function') {
+                    ArrayBuffer.prototype.transfer = function(newByteLength) {
+                        var len = newByteLength === undefined ? this.byteLength : Math.max(0, Number(newByteLength) || 0);
+                        var next = new ArrayBuffer(len);
+                        var copyLen = Math.min(this.byteLength, len);
+                        new Uint8Array(next, 0, copyLen).set(new Uint8Array(this, 0, copyLen));
+                        return next;
+                    };
+                    applied.push('ArrayBuffer.transfer');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof RegExp === 'function' && typeof RegExp.escape !== 'function') {
+                    RegExp.escape = function(str) {
+                        return String(str).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+                    };
+                    applied.push('RegExp.escape');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof Promise === 'function' && typeof Promise.try !== 'function') {
+                    Promise.try = function(fn) {
+                        var args = Array.prototype.slice.call(arguments, 1);
+                        return new Promise(function(resolve) {
+                            resolve(fn.apply(undefined, args));
+                        });
+                    };
+                    applied.push('Promise.try');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof URLSearchParams === 'function' && URLSearchParams.prototype && !('size' in URLSearchParams.prototype)) {
+                    Object.defineProperty(URLSearchParams.prototype, 'size', {
+                        get: function() {
+                            var count = 0;
+                            this.forEach(function() { count++; });
+                            return count;
+                        },
+                        configurable: true
+                    });
+                    applied.push('URLSearchParams.size');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof Error === 'function' && typeof Error.isError !== 'function') {
+                    Error.isError = function(val) {
+                        return val instanceof Error || Object.prototype.toString.call(val) === '[object Error]';
+                    };
+                    applied.push('Error.isError');
+                }
+            } catch (e) {}
+        }
+
+        // CSS light-dark() 透明背景修复补丁 (iOS < 17.5)
         try {
-            if (typeof Promise === 'function' && typeof Promise.try !== 'function') {
-                Promise.try = function(fn) {
-                    var args = Array.prototype.slice.call(arguments, 1);
-                    return new Promise(function(resolve) {
-                        resolve(fn.apply(undefined, args));
+            var supportsLightDark = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('color', 'light-dark(#000, #fff)');
+            if (!supportsLightDark && !window.__simple_light_dark_patched__) {
+                window.__simple_light_dark_patched__ = true;
+                applied.push('CSS.light-dark');
+
+                var replaceLightDark = function(cssText, isDark) {
+                    if (!cssText || cssText.indexOf('light-dark(') === -1) return cssText;
+                    var out = '';
+                    var idx = 0;
+                    var needle = 'light-dark(';
+                    var len = cssText.length;
+
+                    while (idx < len) {
+                        var pos = cssText.indexOf(needle, idx);
+                        if (pos === -1) {
+                            out += cssText.slice(idx);
+                            break;
+                        }
+                        if (pos > 0 && /[a-zA-Z0-9_-]/.test(cssText.charAt(pos - 1))) {
+                            out += cssText.slice(idx, pos + needle.length);
+                            idx = pos + needle.length;
+                            continue;
+                        }
+                        out += cssText.slice(idx, pos);
+
+                        var scan = pos + needle.length;
+                        var depth = 1;
+                        var commaPos = -1;
+                        var inQuote = '';
+                        var escaped = false;
+
+                        while (scan < len && depth > 0) {
+                            var ch = cssText.charAt(scan);
+                            if (escaped) {
+                                escaped = false;
+                            } else if (ch === '\\') {
+                                escaped = true;
+                            } else if (inQuote) {
+                                if (ch === inQuote) inQuote = '';
+                            } else if (ch === '"' || ch === "'") {
+                                inQuote = ch;
+                            } else if (ch === '(') {
+                                depth++;
+                            } else if (ch === ')') {
+                                depth--;
+                                if (depth === 0) break;
+                            } else if (ch === ',' && depth === 1 && commaPos === -1) {
+                                commaPos = scan;
+                            }
+                            scan++;
+                        }
+
+                        if (depth !== 0 || commaPos === -1) {
+                            out += needle;
+                            idx = pos + needle.length;
+                            continue;
+                        }
+
+                        var lightPart = cssText.slice(pos + needle.length, commaPos).trim();
+                        var darkPart = cssText.slice(commaPos + 1, scan).trim();
+                        var chosen = isDark ? darkPart : lightPart;
+                        out += replaceLightDark(chosen, isDark);
+                        idx = scan + 1;
+                    }
+                    return out;
+                };
+
+                var absolutizeCssUrls = function(cssText, baseUrl) {
+                    if (!baseUrl || cssText.indexOf('url(') === -1) return cssText;
+                    return cssText.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, function(match, quote, rawUrl) {
+                        var trimmed = rawUrl.trim();
+                        if (!trimmed || /^(data:|blob:|https?:|#|\/{2})/i.test(trimmed)) return match;
+                        try {
+                            return 'url("' + new URL(trimmed, baseUrl).href + '")';
+                        } catch (_) {
+                            return match;
+                        }
                     });
                 };
-                applied.push('Promise.try');
-            }
-        } catch (e) {}
 
-        try {
-            if (typeof URLSearchParams === 'function' && URLSearchParams.prototype && !('size' in URLSearchParams.prototype)) {
-                Object.defineProperty(URLSearchParams.prototype, 'size', {
-                    get: function() {
-                        var count = 0;
-                        this.forEach(function() { count++; });
-                        return count;
-                    },
-                    configurable: true
-                });
-                applied.push('URLSearchParams.size');
-            }
-        } catch (e) {}
+                var detectIsDark = function() {
+                    try {
+                        var html = document.documentElement;
+                        var body = document.body;
+                        var cls = ((html && html.className) || '') + ' ' + ((body && body.className) || '');
+                        if (/\bdark-theme\b|\bdark\b|\btheme-dark\b/i.test(cls) && !/\blight-theme\b|\btheme-light\b/i.test(cls)) {
+                            return true;
+                        }
+                        if (/\blight-theme\b|\btheme-light\b/i.test(cls)) {
+                            return false;
+                        }
+                        var dt =
+                            (html && (html.getAttribute('data-theme') || html.getAttribute('data-color-mode'))) ||
+                            (body && (body.getAttribute('data-theme') || body.getAttribute('data-color-mode'))) ||
+                            '';
+                        if (/^dark$/i.test(dt)) return true;
+                        if (/^light$/i.test(dt)) return false;
 
-        try {
-            if (typeof Error === 'function' && typeof Error.isError !== 'function') {
-                Error.isError = function(val) {
-                    return val instanceof Error || Object.prototype.toString.call(val) === '[object Error]';
+                        if (html && window.getComputedStyle) {
+                            var cs = window.getComputedStyle(html).colorScheme;
+                            if (cs === 'dark') return true;
+                            if (cs === 'light') return false;
+                        }
+                        if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+                            return true;
+                        }
+                    } catch (_) {}
+                    return false;
                 };
-                applied.push('Error.isError');
+
+                var nodeRecords = new Map();
+                var pendingLinks = new WeakSet();
+                var fetchedCache = new Map();
+                var lastIsDark = detectIsDark();
+
+                var applyPatchForRecord = function(sourceEl, rec, isDark) {
+                    if (!rec.rawCss || rec.rawCss.indexOf('light-dark(') === -1) return;
+                    var transformed = replaceLightDark(rec.rawCss, isDark);
+                    if (rec.baseUrl) transformed = absolutizeCssUrls(transformed, rec.baseUrl);
+
+                    if (!rec.patchEl) {
+                        var patchEl = document.createElement('style');
+                        patchEl.setAttribute('data-simple-light-dark-patch', '1');
+                        patchEl.textContent = transformed;
+                        if (sourceEl.parentNode) {
+                            sourceEl.parentNode.insertBefore(patchEl, sourceEl.nextSibling);
+                        } else {
+                            (document.head || document.documentElement).appendChild(patchEl);
+                        }
+                        rec.patchEl = patchEl;
+                    } else if (rec.patchEl.textContent !== transformed) {
+                        rec.patchEl.textContent = transformed;
+                    }
+                };
+
+                var processStyleElement = function(styleEl) {
+                    if (!styleEl || styleEl.getAttribute('data-simple-light-dark-patch') === '1') return;
+                    var cssText = styleEl.textContent || '';
+                    if (cssText.indexOf('light-dark(') === -1) return;
+                    var rec = nodeRecords.get(styleEl);
+                    if (!rec) {
+                        rec = { patchEl: null, rawCss: cssText, baseUrl: null };
+                        nodeRecords.set(styleEl, rec);
+                    } else {
+                        rec.rawCss = cssText;
+                    }
+                    applyPatchForRecord(styleEl, rec, lastIsDark);
+                };
+
+                var processLinkElement = function(linkEl) {
+                    if (!linkEl || !linkEl.href) return;
+                    var rel = (linkEl.getAttribute('rel') || '').toLowerCase();
+                    if (rel.indexOf('stylesheet') === -1) return;
+                    if (pendingLinks.has(linkEl) || nodeRecords.has(linkEl)) return;
+                    pendingLinks.add(linkEl);
+
+                    var href = linkEl.href;
+                    try {
+                        if (linkEl.sheet && linkEl.sheet.cssRules) {
+                            var rules = [];
+                            for (var i = 0; i < linkEl.sheet.cssRules.length; i++) {
+                                rules.push(linkEl.sheet.cssRules[i].cssText);
+                            }
+                            var joined = rules.join('\n');
+                            if (joined.indexOf('light-dark(') !== -1) {
+                                var rec0 = { patchEl: null, rawCss: joined, baseUrl: href };
+                                nodeRecords.set(linkEl, rec0);
+                                applyPatchForRecord(linkEl, rec0, lastIsDark);
+                            }
+                            return;
+                        }
+                    } catch (_) {}
+
+                    if (fetchedCache.has(href)) {
+                        var cached = fetchedCache.get(href);
+                        if (cached && cached.indexOf('light-dark(') !== -1) {
+                            var rec1 = { patchEl: null, rawCss: cached, baseUrl: href };
+                            nodeRecords.set(linkEl, rec1);
+                            applyPatchForRecord(linkEl, rec1, lastIsDark);
+                        }
+                        return;
+                    }
+
+                    if (typeof window.fetch === 'function') {
+                        window.fetch(href, { credentials: 'omit', cache: 'force-cache' })
+                            .then(function(res) {
+                                if (!res || !res.ok) return '';
+                                return res.text();
+                            })
+                            .then(function(cssText) {
+                                if (!cssText) return;
+                                fetchedCache.set(href, cssText);
+                                if (cssText.indexOf('light-dark(') !== -1) {
+                                    var rec2 = { patchEl: null, rawCss: cssText, baseUrl: href };
+                                    nodeRecords.set(linkEl, rec2);
+                                    applyPatchForRecord(linkEl, rec2, lastIsDark);
+                                }
+                            })
+                            .catch(function() {});
+                    }
+                };
+
+                var scanAllStyles = function() {
+                    try {
+                        var styles = document.getElementsByTagName('style');
+                        for (var i = 0; i < styles.length; i++) processStyleElement(styles[i]);
+                        var links = document.getElementsByTagName('link');
+                        for (var j = 0; j < links.length; j++) processLinkElement(links[j]);
+                    } catch (_) {}
+                };
+
+                var refreshThemeIfNeeded = function() {
+                    var nowDark = detectIsDark();
+                    if (nowDark !== lastIsDark) {
+                        lastIsDark = nowDark;
+                        nodeRecords.forEach(function(rec, sourceEl) {
+                            applyPatchForRecord(sourceEl, rec, lastIsDark);
+                        });
+                    }
+                };
+
+                var observerAttached = false;
+                var ensureObserver = function() {
+                    if (observerAttached || !document.documentElement) return;
+                    try {
+                        var mo = new MutationObserver(function(mutations) {
+                            var checkTheme = false;
+                            for (var i = 0; i < mutations.length; i++) {
+                                var m = mutations[i];
+                                if (m.type === 'attributes') {
+                                    if (m.target === document.documentElement || m.target === document.body) {
+                                        checkTheme = true;
+                                    }
+                                    continue;
+                                }
+                                if (m.target && m.target.tagName === 'STYLE') {
+                                    processStyleElement(m.target);
+                                }
+                                for (var j = 0; j < m.addedNodes.length; j++) {
+                                    var node = m.addedNodes[j];
+                                    if (node.nodeType !== 1) continue;
+                                    if (node.tagName === 'STYLE') {
+                                        processStyleElement(node);
+                                    } else if (node.tagName === 'LINK') {
+                                        processLinkElement(node);
+                                    } else if (node.tagName === 'HEAD' || node.tagName === 'BODY') {
+                                        var subStyles = node.getElementsByTagName('style');
+                                        for (var a = 0; a < subStyles.length; a++) processStyleElement(subStyles[a]);
+                                        var subLinks = node.getElementsByTagName('link');
+                                        for (var b = 0; b < subLinks.length; b++) processLinkElement(subLinks[b]);
+                                    }
+                                }
+                            }
+                            if (checkTheme) refreshThemeIfNeeded();
+                        });
+                        mo.observe(document.documentElement, {
+                            childList: true,
+                            subtree: true,
+                            attributes: true,
+                            attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode']
+                        });
+                        observerAttached = true;
+                    } catch (_) {}
+                };
+
+                ensureObserver();
+
+                try {
+                    if (window.matchMedia) {
+                        var mq = window.matchMedia('(prefers-color-scheme: dark)');
+                        if (mq.addEventListener) mq.addEventListener('change', refreshThemeIfNeeded);
+                    }
+                } catch (_) {}
+
+                document.addEventListener('DOMContentLoaded', function() {
+                    ensureObserver();
+                    lastIsDark = detectIsDark();
+                    scanAllStyles();
+                });
+                window.addEventListener('load', function() {
+                    refreshThemeIfNeeded();
+                    scanAllStyles();
+                });
+
+                scanAllStyles();
             }
         } catch (e) {}
 
         window.__simple_compat_applied__ = applied;
     })();
-    """
+    """#
 }
 
 final class PerformanceBoostSettingsViewController: UITableViewController {
@@ -468,34 +983,51 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
         )
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        tableView.reloadData()
+    }
+
     @objc private func handleDone() {
         dismiss(animated: true)
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int {
-        return 2
+        return 3
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        return section == 0 ? "全局模式" : "优化策略"
+        switch section {
+        case 0: return "全局模式"
+        case 1: return "优化策略"
+        default: return "内置兼容补丁热修改"
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        guard section == 2 else { return nil }
+        return "可免重新打包直接编辑或从远程链接更新兼容补丁；也可在 iOS「文件」App 中直接修改 \(PerformanceBoostManager.shared.customCompatibilityPolyfillFileURL().lastPathComponent)。"
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return section == 0 ? 1 : 2
+        switch section {
+        case 0: return 1
+        case 1: return 2
+        default: return 3
+        }
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        cell.selectionStyle = .none
         cell.detailTextLabel?.textColor = .secondaryLabel
         cell.detailTextLabel?.numberOfLines = 0
-
-        let toggle = UISwitch()
-        toggle.addTarget(self, action: #selector(handleSwitchChanged(_:)), for: .valueChanged)
 
         let cfg = PerformanceBoostManager.shared.config
 
         if indexPath.section == 0 {
+            cell.selectionStyle = .none
+            let toggle = UISwitch()
+            toggle.addTarget(self, action: #selector(handleSwitchChanged(_:)), for: .valueChanged)
             cell.textLabel?.text = "全局极速优化"
             cell.detailTextLabel?.text = "默认对所有网页启用强力性能优化"
             toggle.tag = 101
@@ -504,21 +1036,123 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             return cell
         }
 
-        switch indexPath.row {
-        case 0:
-            cell.textLabel?.text = "老系统接口兼容补丁"
-            cell.detailTextLabel?.text = "补齐现代网页所需接口，减少旧版内核报错卡顿"
-            toggle.tag = 200
-            toggle.isOn = cfg.alwaysApplyCompatibilityPolyfills
-        default:
-            cell.textLabel?.text = "后台标签自动休眠"
-            cell.detailTextLabel?.text = "多标签时自动释放久未访问页面内存，防进程被杀"
-            toggle.tag = 206
-            toggle.isOn = cfg.suspendBackgroundTabs
+        if indexPath.section == 1 {
+            cell.selectionStyle = .none
+            let toggle = UISwitch()
+            toggle.addTarget(self, action: #selector(handleSwitchChanged(_:)), for: .valueChanged)
+            switch indexPath.row {
+            case 0:
+                cell.textLabel?.text = "老系统接口兼容补丁"
+                cell.detailTextLabel?.text = "补齐现代 JS 接口与 CSS light-dark()，减少旧版内核报错及透明化"
+                toggle.tag = 200
+                toggle.isOn = cfg.alwaysApplyCompatibilityPolyfills
+            default:
+                cell.textLabel?.text = "后台标签自动休眠"
+                cell.detailTextLabel?.text = "多标签时自动释放久未访问页面内存，防进程被杀"
+                toggle.tag = 206
+                toggle.isOn = cfg.suspendBackgroundTabs
+            }
+            cell.accessoryView = toggle
+            return cell
         }
 
-        cell.accessoryView = toggle
+        let manager = PerformanceBoostManager.shared
+        cell.selectionStyle = .default
+        switch indexPath.row {
+        case 0:
+            cell.textLabel?.text = "编辑内置兼容补丁"
+            if manager.hasCustomCompatibilityPolyfill {
+                let len = manager.effectiveCompatibilityPolyfillSource().count
+                cell.detailTextLabel?.text = "当前：自定义热覆盖（\(len) 字符）"
+            } else {
+                cell.detailTextLabel?.text = "当前：出厂内置（含 JS API + CSS light-dark 修复）"
+            }
+            cell.accessoryType = .disclosureIndicator
+        case 1:
+            cell.textLabel?.text = "从远程链接更新补丁"
+            cell.detailTextLabel?.text = manager.customCompatibilityPolyfillRemoteURL ?? "填写远程 JS 链接（如 GitHub Raw），免打包热更新"
+            cell.accessoryType = .disclosureIndicator
+        default:
+            cell.textLabel?.text = "恢复出厂内置补丁"
+            cell.textLabel?.textColor = manager.hasCustomCompatibilityPolyfill ? .systemRed : .secondaryLabel
+            cell.detailTextLabel?.text = manager.hasCustomCompatibilityPolyfill ? "删除本地覆盖文件并恢复默认内置脚本" : "当前已是出厂内置版本"
+            cell.accessoryType = .none
+        }
+
         return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.section == 2 else { return }
+
+        switch indexPath.row {
+        case 0:
+            let editorVC = CompatibilityPolyfillEditorViewController()
+            editorVC.onSaved = { [weak self] in
+                self?.tableView.reloadData()
+                self?.onSettingsChanged?()
+            }
+            if let nav = navigationController {
+                nav.pushViewController(editorVC, animated: true)
+            } else {
+                present(UINavigationController(rootViewController: editorVC), animated: true)
+            }
+        case 1:
+            presentRemoteURLPrompt()
+        default:
+            confirmResetToDefault()
+        }
+    }
+
+    private func presentRemoteURLPrompt() {
+        let alert = UIAlertController(
+            title: "从远程链接更新补丁",
+            message: "请输入返回纯 JS 文本的 http/https 链接",
+            preferredStyle: .alert
+        )
+        alert.addTextField { tf in
+            tf.placeholder = "https://..."
+            tf.text = PerformanceBoostManager.shared.customCompatibilityPolyfillRemoteURL
+            tf.keyboardType = .URL
+            tf.autocapitalizationType = .none
+            tf.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "下载并生效", style: .default) { [weak self] _ in
+            let urlStr = alert.textFields?.first?.text ?? ""
+            PerformanceBoostManager.shared.updateCompatibilityPolyfillFromRemote(urlString: urlStr) { [weak self] ok, errMsg in
+                guard let self = self else { return }
+                self.tableView.reloadData()
+                if ok {
+                    self.onSettingsChanged?()
+                }
+                let resultAlert = UIAlertController(
+                    title: ok ? "补丁已更新" : "更新失败",
+                    message: ok ? "已保存为自定义热覆盖，刷新页面即生效。" : (errMsg ?? "未知错误"),
+                    preferredStyle: .alert
+                )
+                resultAlert.addAction(UIAlertAction(title: "确定", style: .default))
+                self.present(resultAlert, animated: true)
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func confirmResetToDefault() {
+        guard PerformanceBoostManager.shared.hasCustomCompatibilityPolyfill else { return }
+        let alert = UIAlertController(
+            title: "恢复出厂内置补丁",
+            message: "将移除本地自定义修改，恢复为内置默认兼容补丁。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "恢复默认", style: .destructive) { [weak self] _ in
+            PerformanceBoostManager.shared.resetCustomCompatibilityPolyfill()
+            self?.tableView.reloadData()
+            self?.onSettingsChanged?()
+        })
+        present(alert, animated: true)
     }
 
     @objc private func handleSwitchChanged(_ sender: UISwitch) {
@@ -535,5 +1169,73 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
         }
         PerformanceBoostManager.shared.config = cfg
         onSettingsChanged?()
+    }
+}
+
+final class CompatibilityPolyfillEditorViewController: UIViewController {
+    var onSaved: (() -> Void)?
+
+    private let textView = UITextView()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "编辑内置兼容补丁"
+        view.backgroundColor = .systemGroupedBackground
+
+        let saveItem = UIBarButtonItem(title: "保存", style: .done, target: self, action: #selector(handleSave))
+        let resetItem = UIBarButtonItem(title: "还原默认", style: .plain, target: self, action: #selector(handleRestoreDefault))
+        navigationItem.rightBarButtonItems = [saveItem, resetItem]
+
+        if navigationController?.viewControllers.first === self {
+            navigationItem.leftBarButtonItem = UIBarButtonItem(title: "关闭", style: .plain, target: self, action: #selector(handleClose))
+        }
+
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        textView.backgroundColor = .secondarySystemGroupedBackground
+        textView.layer.cornerRadius = 12
+        textView.clipsToBounds = true
+        textView.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        textView.textColor = .label
+        textView.autocapitalizationType = .none
+        textView.autocorrectionType = .no
+        textView.spellCheckingType = .no
+        textView.smartQuotesType = .no
+        textView.smartDashesType = .no
+        textView.smartInsertDeleteType = .no
+        textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+        textView.text = PerformanceBoostManager.shared.effectiveCompatibilityPolyfillSource()
+
+        view.addSubview(textView)
+
+        NSLayoutConstraint.activate([
+            textView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            textView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            textView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12)
+        ])
+    }
+
+    @objc private func handleClose() {
+        dismiss(animated: true)
+    }
+
+    @objc private func handleRestoreDefault() {
+        textView.text = PerformanceBoostManager.defaultCompatibilityPolyfillSource
+    }
+
+    @objc private func handleSave() {
+        let content = textView.text ?? ""
+        guard PerformanceBoostManager.shared.saveCustomCompatibilityPolyfill(content) else {
+            let alert = UIAlertController(title: "无法保存", message: "补丁代码不能为空", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "确定", style: .default))
+            present(alert, animated: true)
+            return
+        }
+        onSaved?()
+        if let nav = navigationController, nav.viewControllers.first !== self {
+            nav.popViewController(animated: true)
+        } else {
+            dismiss(animated: true)
+        }
     }
 }
