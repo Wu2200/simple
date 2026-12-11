@@ -741,30 +741,75 @@ final class PerformanceBoostManager {
                     });
                 };
 
+                var hasExactClassToken = function(el, tokenList) {
+                    if (!el) return false;
+                    var raw = typeof el.className === 'string'
+                        ? el.className
+                        : (el.getAttribute && el.getAttribute('class')) || '';
+                    if (!raw) return false;
+                    var tokens = raw.toLowerCase().trim().split(/\s+/);
+                    for (var i = 0; i < tokens.length; i++) {
+                        if (tokenList.indexOf(tokens[i]) !== -1) return true;
+                    }
+                    return false;
+                };
+
+                var checkExplicitThemeAttr = function(el) {
+                    if (!el || !el.getAttribute) return null;
+                    var attrs = ['data-theme', 'data-color-mode', 'data-color-scheme', 'data-bs-theme'];
+                    for (var i = 0; i < attrs.length; i++) {
+                        var val = (el.getAttribute(attrs[i]) || '').trim().toLowerCase();
+                        if (!val) continue;
+                        if (val === 'light' || val === 'day') return false;
+                        if (val === 'dark' || val === 'night') return true;
+                    }
+                    return null;
+                };
+
                 var detectIsDark = function() {
                     try {
                         var html = document.documentElement;
                         var body = document.body;
-                        var cls = ((html && html.className) || '') + ' ' + ((body && body.className) || '');
-                        if (/\bdark-theme\b|\bdark\b|\btheme-dark\b/i.test(cls) && !/\blight-theme\b|\btheme-light\b/i.test(cls)) {
-                            return true;
+
+                        var cs = '';
+                        if (html && window.getComputedStyle) {
+                            cs = (window.getComputedStyle(html).colorScheme || '').toLowerCase().replace(/\s+/g, ' ').trim();
                         }
-                        if (/\blight-theme\b|\btheme-light\b/i.test(cls)) {
+                        if (cs === 'light' || cs === 'only light') {
                             return false;
                         }
-                        var dt =
-                            (html && (html.getAttribute('data-theme') || html.getAttribute('data-color-mode'))) ||
-                            (body && (body.getAttribute('data-theme') || body.getAttribute('data-color-mode'))) ||
-                            '';
-                        if (/^dark$/i.test(dt)) return true;
-                        if (/^light$/i.test(dt)) return false;
-
-                        if (html && window.getComputedStyle) {
-                            var cs = window.getComputedStyle(html).colorScheme;
-                            if (cs === 'dark') return true;
-                            if (cs === 'light') return false;
+                        if (cs === 'dark' || cs === 'only dark') {
+                            return true;
                         }
-                        if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+
+                        var htmlAttr = checkExplicitThemeAttr(html);
+                        if (htmlAttr !== null) return htmlAttr;
+
+                        var lightTokens = ['light', 'light-theme', 'theme-light', 'light-mode'];
+                        var darkTokens = ['dark', 'dark-theme', 'theme-dark', 'dark-mode'];
+
+                        if (hasExactClassToken(html, lightTokens)) return false;
+                        if (hasExactClassToken(html, darkTokens)) return true;
+
+                        var bodyAttr = checkExplicitThemeAttr(body);
+                        if (bodyAttr !== null) return bodyAttr;
+
+                        if (hasExactClassToken(body, lightTokens)) return false;
+                        if (hasExactClassToken(body, darkTokens)) return true;
+
+                        var schemeTokens = cs ? cs.split(' ') : [];
+                        var allowsDarkScheme = schemeTokens.indexOf('dark') !== -1;
+                        if (!allowsDarkScheme && document.querySelector) {
+                            var metaScheme = document.querySelector('meta[name="color-scheme"]');
+                            var metaContent = metaScheme ? (metaScheme.getAttribute('content') || '').toLowerCase() : '';
+                            var metaTokens = metaContent.trim().split(/\s+/);
+                            if (metaTokens.indexOf('dark') !== -1) {
+                                if (metaTokens.indexOf('light') === -1) return true;
+                                allowsDarkScheme = true;
+                            }
+                        }
+
+                        if (allowsDarkScheme && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
                             return true;
                         }
                     } catch (_) {}
@@ -776,6 +821,21 @@ final class PerformanceBoostManager {
                 var fetchedCache = new Map();
                 var lastIsDark = detectIsDark();
 
+                var syncPatchAttributes = function(sourceEl, patchEl) {
+                    if (!sourceEl || !patchEl) return;
+                    try {
+                        var mediaAttr = sourceEl.getAttribute ? sourceEl.getAttribute('media') : '';
+                        if (mediaAttr) {
+                            if (patchEl.getAttribute('media') !== mediaAttr) {
+                                patchEl.setAttribute('media', mediaAttr);
+                            }
+                        } else if (patchEl.hasAttribute('media')) {
+                            patchEl.removeAttribute('media');
+                        }
+                        patchEl.disabled = !!sourceEl.disabled;
+                    } catch (_) {}
+                };
+
                 var applyPatchForRecord = function(sourceEl, rec, isDark) {
                     if (!rec.rawCss || rec.rawCss.indexOf('light-dark(') === -1) return;
                     var transformed = replaceLightDark(rec.rawCss, isDark);
@@ -784,6 +844,7 @@ final class PerformanceBoostManager {
                     if (!rec.patchEl) {
                         var patchEl = document.createElement('style');
                         patchEl.setAttribute('data-simple-light-dark-patch', '1');
+                        syncPatchAttributes(sourceEl, patchEl);
                         patchEl.textContent = transformed;
                         if (sourceEl.parentNode) {
                             sourceEl.parentNode.insertBefore(patchEl, sourceEl.nextSibling);
@@ -791,8 +852,11 @@ final class PerformanceBoostManager {
                             (document.head || document.documentElement).appendChild(patchEl);
                         }
                         rec.patchEl = patchEl;
-                    } else if (rec.patchEl.textContent !== transformed) {
-                        rec.patchEl.textContent = transformed;
+                    } else {
+                        syncPatchAttributes(sourceEl, rec.patchEl);
+                        if (rec.patchEl.textContent !== transformed) {
+                            rec.patchEl.textContent = transformed;
+                        }
                     }
                 };
 
@@ -812,8 +876,8 @@ final class PerformanceBoostManager {
 
                 var processLinkElement = function(linkEl) {
                     if (!linkEl || !linkEl.href) return;
-                    var rel = (linkEl.getAttribute('rel') || '').toLowerCase();
-                    if (rel.indexOf('stylesheet') === -1) return;
+                    var relTokens = (linkEl.getAttribute('rel') || '').toLowerCase().trim().split(/\s+/);
+                    if (relTokens.indexOf('stylesheet') === -1 || relTokens.indexOf('alternate') !== -1) return;
                     if (pendingLinks.has(linkEl) || nodeRecords.has(linkEl)) return;
                     pendingLinks.add(linkEl);
 
