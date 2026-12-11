@@ -29,7 +29,7 @@ final class DomainSettingsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return section == 0 ? 5 : 1
+        return section == 0 ? 4 : 1
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -59,11 +59,6 @@ final class DomainSettingsViewController: UITableViewController {
                 switchView.isOn = CertificateTrustStore.shared.isHostTrusted(domain)
                 switchView.isEnabled = true
                 switchView.addTarget(self, action: #selector(handleSwitchChanged(_:)), for: .valueChanged)
-            } else if indexPath.row == 4 {
-                cell.textLabel?.text = "极速优化"
-                switchView.isOn = PerformanceBoostManager.shared.isEnabled(forHost: domain)
-                switchView.isEnabled = true
-                switchView.addTarget(self, action: #selector(handleSwitchChanged(_:)), for: .valueChanged)
             }
             cell.accessoryView = switchView
         } else {
@@ -91,9 +86,6 @@ final class DomainSettingsViewController: UITableViewController {
             } else {
                 CertificateTrustStore.shared.untrustHost(domain)
             }
-            onSettingsChanged?()
-        } else if sender.tag == 4 {
-            PerformanceBoostManager.shared.setEnabled(sender.isOn, forHost: domain)
             onSettingsChanged?()
         }
     }
