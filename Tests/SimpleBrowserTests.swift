@@ -1285,10 +1285,14 @@ final class SimpleBrowserTests: XCTestCase {
 
         let settingsVC = PerformanceBoostSettingsViewController()
         settingsVC.loadViewIfNeeded()
-        XCTAssertEqual(settingsVC.numberOfSections(in: settingsVC.tableView), 3)
-        XCTAssertEqual(settingsVC.tableView(settingsVC.tableView, numberOfRowsInSection: 1), 2)
-        XCTAssertEqual(settingsVC.tableView(settingsVC.tableView, numberOfRowsInSection: 2), 3)
+        XCTAssertEqual(settingsVC.numberOfSections(in: settingsVC.tableView), 2)
+        XCTAssertEqual(settingsVC.tableView(settingsVC.tableView, numberOfRowsInSection: 0), 2)
+        XCTAssertEqual(settingsVC.tableView(settingsVC.tableView, numberOfRowsInSection: 1), 3)
         XCTAssertTrue(boost.activeUserScripts(forHost: "grok.com").count == 1)
+
+        cfg.alwaysApplyCompatibilityPolyfills = false
+        boost.config = cfg
+        XCTAssertTrue(boost.activeUserScripts(forHost: "grok.com").isEmpty)
     }
 
     func testCompatibilityPolyfillIncludesLightDarkAndSupportsHotOverrideAndReset() {
