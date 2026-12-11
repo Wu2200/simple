@@ -957,6 +957,9 @@ final class PerformanceBoostManager {
                                 if (m.type === 'attributes') {
                                     if (m.target === document.documentElement || m.target === document.body) {
                                         checkTheme = true;
+                                    } else if (m.target && nodeRecords.has(m.target)) {
+                                        var recAttr = nodeRecords.get(m.target);
+                                        if (recAttr && recAttr.patchEl) syncPatchAttributes(m.target, recAttr.patchEl);
                                     }
                                     continue;
                                 }
@@ -970,7 +973,8 @@ final class PerformanceBoostManager {
                                         processStyleElement(node);
                                     } else if (node.tagName === 'LINK') {
                                         processLinkElement(node);
-                                    } else if (node.tagName === 'HEAD' || node.tagName === 'BODY') {
+                                    } else if (node.getElementsByTagName) {
+                                        if (node.tagName === 'BODY') checkTheme = true;
                                         var subStyles = node.getElementsByTagName('style');
                                         for (var a = 0; a < subStyles.length; a++) processStyleElement(subStyles[a]);
                                         var subLinks = node.getElementsByTagName('link');
@@ -984,7 +988,7 @@ final class PerformanceBoostManager {
                             childList: true,
                             subtree: true,
                             attributes: true,
-                            attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode']
+                            attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode', 'data-color-scheme', 'data-bs-theme', 'media', 'disabled']
                         });
                         observerAttached = true;
                     } catch (_) {}
@@ -1001,7 +1005,7 @@ final class PerformanceBoostManager {
 
                 document.addEventListener('DOMContentLoaded', function() {
                     ensureObserver();
-                    lastIsDark = detectIsDark();
+                    refreshThemeIfNeeded();
                     scanAllStyles();
                 });
                 window.addEventListener('load', function() {
