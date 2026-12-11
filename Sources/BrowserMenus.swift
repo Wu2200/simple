@@ -671,23 +671,11 @@ extension BrowserViewController {
             }
         ))
 
-        let isBoostOn = PerformanceBoostManager.shared.isGlobalEnabled
         items.append(CustomBottomSheetItem(
-            title: "极速优化",
+            title: "兼容与休眠",
             iconName: "bolt.fill",
-            isSwitchOn: isBoostOn,
-            dismissOnTap: false,
+            dismissOnTap: true,
             handler: { [weak self] in
-                guard let self = self else { return }
-                let nextState = !PerformanceBoostManager.shared.isGlobalEnabled
-                PerformanceBoostManager.shared.isGlobalEnabled = nextState
-                if let host = self.activeTab.url?.host, !host.isEmpty {
-                    PerformanceBoostManager.shared.clearHostOverride(forHost: host)
-                    self.activeTab.reloadUserScripts()
-                }
-                self.showToastNotice(nextState ? "已开启全局极速优化" : "已关闭全局极速优化")
-            },
-            longPressHandler: { [weak self] in
                 self?.showPerformanceBoostSettings()
             }
         ))
