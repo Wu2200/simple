@@ -74,7 +74,7 @@ final class AddressTextField: UITextField {
     var onLongPressAction: (() -> Void)?
 
     override var canBecomeFirstResponder: Bool {
-        true
+        super.canBecomeFirstResponder
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
