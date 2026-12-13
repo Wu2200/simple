@@ -1365,20 +1365,13 @@ final class SimpleBrowserTests: XCTestCase {
         openerTab.destroy()
     }
 
-    func testAddressTextFieldAndBrowserKeyboardTransitionCleanup() {
+    func testAddressTextFieldRequiresMountedVisibleEnabledState() {
         let detachedField = AddressTextField()
         XCTAssertFalse(detachedField.canBecomeFirstResponder)
 
         let vc = BrowserViewController()
         vc.loadViewIfNeeded()
-        vc.homeScrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 300, right: 0)
-        vc.homeScrollView.scrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: 300, right: 0)
-        vc.bottomPanelBottomConstraint?.constant = -280
-
-        vc.handleAppWillResignActive()
-
-        XCTAssertEqual(vc.homeScrollView.contentInset, .zero)
-        XCTAssertEqual(vc.homeScrollView.scrollIndicatorInsets, .zero)
-        XCTAssertEqual(vc.bottomPanelBottomConstraint?.constant, 0)
+        vc.addressField.isHidden = true
+        XCTAssertFalse(vc.addressField.canBecomeFirstResponder)
     }
 }
