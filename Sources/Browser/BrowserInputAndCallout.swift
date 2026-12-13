@@ -242,34 +242,8 @@ extension BrowserViewController {
         view.endEditing(true)
     }
 
-    func dismissKeyboardForAppTransition() {
-        dismissCalloutMenu()
-        view.window?.endEditing(true)
-        view.endEditing(true)
-        if !tabs.isEmpty, tabs.indices.contains(activeTabIndex) {
-            let tab = activeTab
-            if !tab.isOnHome {
-                tab.webView.endEditing(true)
-                tab.webView.evaluateJavaScript(
-                    "if (document.activeElement && typeof document.activeElement.blur === 'function') { document.activeElement.blur(); }",
-                    completionHandler: nil
-                )
-            }
-        }
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        homeScrollView.contentInset = .zero
-        homeScrollView.scrollIndicatorInsets = .zero
-        ensureBottomPanelPosition()
-    }
-
     @objc func keyboardWillChangeFrame(_ notification: Notification) {
         if isShowingLongPressMenu {
-            return
-        }
-        guard UIApplication.shared.applicationState == .active else {
-            homeScrollView.contentInset = .zero
-            homeScrollView.scrollIndicatorInsets = .zero
-            ensureBottomPanelPosition()
             return
         }
 
