@@ -154,10 +154,12 @@ extension BrowserViewController {
             }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak textField] in
+                guard textField?.isFirstResponder == true else { return }
                 textField?.selectAll(nil)
             }
         } else if textField == homeSearchField {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak textField] in
+                guard textField?.isFirstResponder == true else { return }
                 textField?.selectAll(nil)
             }
         }
