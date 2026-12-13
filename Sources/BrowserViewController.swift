@@ -201,7 +201,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     func configureSessionObservers() {
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleSessionPersistenceNotification),
+            selector: #selector(handleAppWillResignActive),
             name: UIApplication.willResignActiveNotification,
             object: nil
         )
@@ -226,6 +226,11 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+    }
+
+    @objc func handleAppWillResignActive() {
+        dismissKeyboardForAppTransition()
+        persistCurrentSession()
     }
 
     @objc func handleAppDidBecomeActive() {
