@@ -465,7 +465,13 @@ final class ExpandedURLEditorViewController: UIViewController, UITextViewDelegat
             textView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self = self,
+                  self.view.window != nil,
+                  !self.isBeingDismissed,
+                  UIApplication.shared.applicationState == .active else {
+                return
+            }
             self.textView.becomeFirstResponder()
             if !self.textView.text.isEmpty {
                 self.textView.selectAll(nil)
