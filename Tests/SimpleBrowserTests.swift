@@ -1335,6 +1335,10 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertNotEqual(sigAfter, boost.boostSignature(forHost: "example.com"))
         XCTAssertEqual(boost.effectiveCompatibilityPolyfillSource(), PerformanceBoostManager.defaultCompatibilityPolyfillSource)
 
+        let bundledURL = Bundle.main.url(forResource: "compat_polyfill", withExtension: "js")
+            ?? Bundle(for: PerformanceBoostManager.self).url(forResource: "compat_polyfill", withExtension: "js")
+        XCTAssertNotNil(bundledURL)
+
         let prevRemoteURL = UserDefaults.standard.string(forKey: "simple_compat_polyfill_remote_url_v1")
         defer {
             boost.customCompatibilityPolyfillRemoteURL = prevRemoteURL
@@ -1347,6 +1351,52 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(
             PerformanceBoostManager.defaultRemoteCompatibilityPolyfillURL.hasPrefix("https://raw.githubusercontent.com/Wu2200/simple/main/")
         )
+    }
+
+    func testStaleCompatibilityPolyfillOverrideIsRetiredWhenNewBuildShips() throws {
+        let boost = PerformanceBoostManager.shared
+        let overrideURL = boost.customCompatibilityPolyfillFileURL()
+        let baseHashKey = "simple_compat_polyfill_override_base_hash_v1"
+        let originalOverride = boost.hasCustomCompatibilityPolyfill ? boost.effectiveCompatibilityPolyfillSource() : nil
+        let originalBaseHash = UserDefaults.standard.string(forKey: baseHashKey)
+        defer {
+            if let originalOverride = originalOverride {
+                _ = boost.saveCustomCompatibilityPolyfill(originalOverride)
+                if let originalBaseHash = originalBaseHash {
+                    UserDefaults.standard.set(originalBaseHash, forKey: baseHashKey)
+                }
+            } else {
+                boost.resetCustomCompatibilityPolyfill()
+            }
+        }
+
+        // Simulate an override left over from an older IPA build (older mtime + mismatched base hash)
+        try "window.__stale_override__ = 1;".write(to: overrideURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1000)],
+            ofItemAtPath: overrideURL.path
+        )
+        UserDefaults.standard.set("older_ipa_bundled_hash", forKey: baseHashKey)
+
+        boost.reloadCompatibilityPolyfillIfChangedOnDisk()
+        XCTAssertFalse(boost.hasCustomCompatibilityPolyfill)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: overrideURL.path))
+        XCTAssertEqual(
+            boost.effectiveCompatibilityPolyfillSource(),
+            PerformanceBoostManager.defaultCompatibilityPolyfillSource
+        )
+
+        // Simulate an override edited externally via Files app after the current IPA was installed
+        try "window.__files_app_override__ = 1;".write(to: overrideURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(60)],
+            ofItemAtPath: overrideURL.path
+        )
+        UserDefaults.standard.removeObject(forKey: baseHashKey)
+
+        boost.reloadCompatibilityPolyfillIfChangedOnDisk()
+        XCTAssertTrue(boost.hasCustomCompatibilityPolyfill)
+        XCTAssertEqual(boost.effectiveCompatibilityPolyfillSource(), "window.__files_app_override__ = 1;")
     }
 
     func testDebugSanitizerRedactsSensitiveQueryParameters() {
