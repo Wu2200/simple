@@ -366,7 +366,7 @@ final class PerformanceBoostManager {
         return defaultCompatibilityPolyfillSource
     }
 
-    static let defaultCompatibilityPolyfillSource: String = #"""
+    static let defaultCompatibilityPolyfillSource: String = loadBundledCompatibilityPolyfillSource()
     (function() {
         var applied = [];
 
