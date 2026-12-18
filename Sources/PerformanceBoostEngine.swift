@@ -37,6 +37,7 @@ final class PerformanceBoostManager {
     static let shared = PerformanceBoostManager()
     static let didUpdateNotification = NSNotification.Name("PerformanceBoostManagerDidUpdateNotification")
     static let domainSettingKey = "performanceBoost"
+    static let defaultRemoteCompatibilityPolyfillURL = "https://raw.githubusercontent.com/Wu2200/simple/main/Scripts/compat_polyfill.js"
 
     private let configKey = "simple_perf_boost_config_v1"
     private let customPolyfillRemoteURLKey = "simple_compat_polyfill_remote_url_v1"
@@ -146,7 +147,7 @@ final class PerformanceBoostManager {
         get {
             let raw = UserDefaults.standard.string(forKey: customPolyfillRemoteURLKey)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            return (raw?.isEmpty == false) ? raw : nil
+            return (raw?.isEmpty == false) ? raw : Self.defaultRemoteCompatibilityPolyfillURL
         }
         set {
             let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -245,6 +246,7 @@ final class PerformanceBoostManager {
         customCompatibilityPolyfillRemoteURL = trimmed
 
         let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 30
         let session = URLSession(configuration: config)
@@ -1268,7 +1270,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             switch indexPath.row {
             case 0:
                 cell.textLabel?.text = "老系统接口兼容补丁"
-                cell.detailTextLabel?.text = "补齐现代 JS 接口与 CSS light-dark()，减少旧版内核报错及透明化"
+                cell.detailTextLabel?.text = "补齐现代 JS 接口、Popover API 与 CSS light-dark()，减少旧版内核报错及透明化"
                 toggle.tag = 200
                 toggle.isOn = cfg.alwaysApplyCompatibilityPolyfills
             default:
@@ -1290,7 +1292,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
                 let len = manager.effectiveCompatibilityPolyfillSource().count
                 cell.detailTextLabel?.text = "当前：自定义热覆盖（\(len) 字符）"
             } else {
-                cell.detailTextLabel?.text = "当前：出厂内置（含 JS API + CSS light-dark 修复）"
+                cell.detailTextLabel?.text = "当前：出厂内置（含 JS API + Popover + CSS light-dark 修复）"
             }
             cell.accessoryType = .disclosureIndicator
         case 1:
@@ -1337,7 +1339,7 @@ final class PerformanceBoostSettingsViewController: UITableViewController {
             preferredStyle: .alert
         )
         alert.addTextField { tf in
-            tf.placeholder = "https://..."
+            tf.placeholder = PerformanceBoostManager.defaultRemoteCompatibilityPolyfillURL
             tf.text = PerformanceBoostManager.shared.customCompatibilityPolyfillRemoteURL
             tf.keyboardType = .URL
             tf.autocapitalizationType = .none
