@@ -659,6 +659,432 @@ final class PerformanceBoostManager {
                     applied.push('Error.isError');
                 }
             } catch (e) {}
+
+            try {
+                if (typeof Array.fromAsync !== 'function') {
+                    Array.fromAsync = function(items, mapFn, thisArg) {
+                        return new Promise(function(resolve, reject) {
+                            try {
+                                if (items == null) throw new TypeError('Array.fromAsync requires an array-like or iterable');
+                                if (mapFn !== undefined && typeof mapFn !== 'function') throw new TypeError('mapFn is not a function');
+                                var out = [];
+                                var idx = 0;
+                                var asyncMethod = items[Symbol.asyncIterator];
+                                var syncMethod = typeof asyncMethod === 'function' ? null : items[Symbol.iterator];
+                                if (typeof asyncMethod === 'function' || typeof syncMethod === 'function') {
+                                    var iter = typeof asyncMethod === 'function' ? asyncMethod.call(items) : syncMethod.call(items);
+                                    var step = function() {
+                                        Promise.resolve(iter.next()).then(function(res) {
+                                            if (res && res.done) { resolve(out); return; }
+                                            Promise.resolve(res ? res.value : undefined).then(function(val) {
+                                                return mapFn ? Promise.resolve(mapFn.call(thisArg, val, idx++)) : (idx++, val);
+                                            }).then(function(mapped) {
+                                                out.push(mapped);
+                                                step();
+                                            }, reject);
+                                        }, reject);
+                                    };
+                                    step();
+                                } else {
+                                    var len = Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Number(items.length) || 0));
+                                    var stepArr = function(k) {
+                                        if (k >= len) { resolve(out); return; }
+                                        Promise.resolve(items[k]).then(function(val) {
+                                            return mapFn ? Promise.resolve(mapFn.call(thisArg, val, k)) : val;
+                                        }).then(function(mapped) {
+                                            out.push(mapped);
+                                            stepArr(k + 1);
+                                        }, reject);
+                                    };
+                                    stepArr(0);
+                                }
+                            } catch (err) {
+                                reject(err);
+                            }
+                        });
+                    };
+                    applied.push('Array.fromAsync');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof String === 'function' && String.prototype) {
+                    if (typeof String.prototype.isWellFormed !== 'function') {
+                        String.prototype.isWellFormed = function() {
+                            var str = String(this);
+                            for (var i = 0; i < str.length; i++) {
+                                var c = str.charCodeAt(i);
+                                if (c >= 0xD800 && c <= 0xDBFF) {
+                                    var next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+                                    if (next < 0xDC00 || next > 0xDFFF) return false;
+                                    i++;
+                                } else if (c >= 0xDC00 && c <= 0xDFFF) {
+                                    return false;
+                                }
+                            }
+                            return true;
+                        };
+                        applied.push('String.wellFormed');
+                    }
+                    if (typeof String.prototype.toWellFormed !== 'function') {
+                        String.prototype.toWellFormed = function() {
+                            var str = String(this);
+                            var out = '';
+                            for (var i = 0; i < str.length; i++) {
+                                var c = str.charCodeAt(i);
+                                if (c >= 0xD800 && c <= 0xDBFF) {
+                                    var next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+                                    if (next >= 0xDC00 && next <= 0xDFFF) {
+                                        out += str.charAt(i) + str.charAt(i + 1);
+                                        i++;
+                                    } else {
+                                        out += '\uFFFD';
+                                    }
+                                } else if (c >= 0xDC00 && c <= 0xDFFF) {
+                                    out += '\uFFFD';
+                                } else {
+                                    out += str.charAt(i);
+                                }
+                            }
+                            return out;
+                        };
+                    }
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof ArrayBuffer === 'function' && ArrayBuffer.prototype && typeof ArrayBuffer.prototype.transferToFixedLength !== 'function') {
+                    ArrayBuffer.prototype.transferToFixedLength = function(newByteLength) {
+                        var len = newByteLength === undefined ? this.byteLength : Math.max(0, Number(newByteLength) || 0);
+                        var next = new ArrayBuffer(len);
+                        var copyLen = Math.min(this.byteLength, len);
+                        new Uint8Array(next, 0, copyLen).set(new Uint8Array(this, 0, copyLen));
+                        return next;
+                    };
+                    applied.push('ArrayBuffer.transferToFixedLength');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof Uint8Array === 'function' && Uint8Array.prototype && typeof Uint8Array.prototype.toBase64 !== 'function') {
+                    var B64_STD = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+                    var B64_URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+                    var HEX_CHARS = '0123456789abcdef';
+                    var decodeB64 = function(str, opts) {
+                        if (typeof str !== 'string') throw new TypeError('Expected string');
+                        var useUrl = opts && opts.alphabet === 'base64url';
+                        var table = useUrl ? B64_URL : B64_STD;
+                        var clean = str.replace(/[\t\n\f\r ]+/g, '');
+                        var padIdx = clean.indexOf('=');
+                        if (padIdx !== -1) clean = clean.slice(0, padIdx);
+                        if (clean.length % 4 === 1) throw new SyntaxError('Invalid base64 string');
+                        var bytes = [];
+                        for (var i = 0; i < clean.length; i += 4) {
+                            var c0 = table.indexOf(clean.charAt(i));
+                            var c1 = table.indexOf(clean.charAt(i + 1));
+                            if (c0 < 0 || c1 < 0) throw new SyntaxError('Invalid base64 character');
+                            var has2 = i + 2 < clean.length;
+                            var has3 = i + 3 < clean.length;
+                            var c2 = has2 ? table.indexOf(clean.charAt(i + 2)) : 0;
+                            var c3 = has3 ? table.indexOf(clean.charAt(i + 3)) : 0;
+                            if ((has2 && c2 < 0) || (has3 && c3 < 0)) throw new SyntaxError('Invalid base64 character');
+                            var triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+                            bytes.push((triple >> 16) & 0xFF);
+                            if (has2) bytes.push((triple >> 8) & 0xFF);
+                            if (has3) bytes.push(triple & 0xFF);
+                        }
+                        return new Uint8Array(bytes);
+                    };
+                    var decodeHex = function(str) {
+                        if (typeof str !== 'string' || str.length % 2 !== 0) throw new SyntaxError('Invalid hex string');
+                        var out = new Uint8Array(str.length / 2);
+                        for (var i = 0; i < str.length; i += 2) {
+                            var b = parseInt(str.slice(i, i + 2), 16);
+                            if (isNaN(b) || !/^[0-9a-fA-F]{2}$/.test(str.slice(i, i + 2))) throw new SyntaxError('Invalid hex byte');
+                            out[i / 2] = b;
+                        }
+                        return out;
+                    };
+                    Uint8Array.prototype.toBase64 = function(opts) {
+                        var useUrl = opts && opts.alphabet === 'base64url';
+                        var omitPad = !!(opts && opts.omitPadding);
+                        var table = useUrl ? B64_URL : B64_STD;
+                        var out = '';
+                        for (var i = 0; i < this.length; i += 3) {
+                            var b0 = this[i];
+                            var has1 = i + 1 < this.length;
+                            var has2 = i + 2 < this.length;
+                            var b1 = has1 ? this[i + 1] : 0;
+                            var b2 = has2 ? this[i + 2] : 0;
+                            var triple = (b0 << 16) | (b1 << 8) | b2;
+                            out += table.charAt((triple >> 18) & 0x3F);
+                            out += table.charAt((triple >> 12) & 0x3F);
+                            out += has1 ? table.charAt((triple >> 6) & 0x3F) : (omitPad ? '' : '=');
+                            out += has2 ? table.charAt(triple & 0x3F) : (omitPad ? '' : '=');
+                        }
+                        return out;
+                    };
+                    Uint8Array.prototype.toHex = function() {
+                        var out = '';
+                        for (var i = 0; i < this.length; i++) {
+                            var v = this[i];
+                            out += HEX_CHARS.charAt(v >> 4) + HEX_CHARS.charAt(v & 0x0F);
+                        }
+                        return out;
+                    };
+                    Uint8Array.fromBase64 = function(str, opts) { return decodeB64(str, opts); };
+                    Uint8Array.fromHex = function(str) { return decodeHex(str); };
+                    Uint8Array.prototype.setFromBase64 = function(str, opts) {
+                        var arr = decodeB64(str, opts);
+                        var written = Math.min(this.length, arr.length);
+                        this.set(arr.subarray(0, written));
+                        return { read: str.length, written: written };
+                    };
+                    Uint8Array.prototype.setFromHex = function(str) {
+                        var arr = decodeHex(str);
+                        var written = Math.min(this.length, arr.length);
+                        this.set(arr.subarray(0, written));
+                        return { read: written * 2, written: written };
+                    };
+                    applied.push('Uint8Array.base64Hex');
+                }
+            } catch (e) {}
+
+            try {
+                var iterProto = typeof Symbol === 'function' && Symbol.iterator && [][Symbol.iterator]
+                    ? Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()))
+                    : null;
+                if (iterProto && typeof iterProto.map !== 'function') {
+                    var defIterMethod = function(name, fn) {
+                        if (typeof iterProto[name] !== 'function') {
+                            Object.defineProperty(iterProto, name, {
+                                value: fn,
+                                writable: true,
+                                configurable: true,
+                                enumerable: false
+                            });
+                        }
+                    };
+                    var makeLazyIter = function(nextFn, underlying) {
+                        return Object.create(iterProto, {
+                            next: { value: nextFn, writable: true, configurable: true },
+                            'return': {
+                                value: function() {
+                                    if (underlying && typeof underlying.return === 'function') {
+                                        try { underlying.return(); } catch (_) {}
+                                    }
+                                    return { value: undefined, done: true };
+                                },
+                                writable: true,
+                                configurable: true
+                            }
+                        });
+                    };
+                    defIterMethod('map', function(fn) {
+                        var self = this, i = 0;
+                        return makeLazyIter(function() {
+                            var r = self.next();
+                            return r.done ? r : { value: fn(r.value, i++), done: false };
+                        }, self);
+                    });
+                    defIterMethod('filter', function(fn) {
+                        var self = this, i = 0;
+                        return makeLazyIter(function() {
+                            while (true) {
+                                var r = self.next();
+                                if (r.done) return r;
+                                if (fn(r.value, i++)) return { value: r.value, done: false };
+                            }
+                        }, self);
+                    });
+                    defIterMethod('take', function(limit) {
+                        var self = this, rem = Math.max(0, Number(limit) || 0);
+                        return makeLazyIter(function() {
+                            if (rem <= 0) {
+                                if (typeof self.return === 'function') { try { self.return(); } catch (_) {} }
+                                return { value: undefined, done: true };
+                            }
+                            rem--;
+                            return self.next();
+                        }, self);
+                    });
+                    defIterMethod('drop', function(limit) {
+                        var self = this, rem = Math.max(0, Number(limit) || 0);
+                        return makeLazyIter(function() {
+                            while (rem > 0) {
+                                rem--;
+                                var d = self.next();
+                                if (d.done) return d;
+                            }
+                            return self.next();
+                        }, self);
+                    });
+                    defIterMethod('flatMap', function(fn) {
+                        var self = this, i = 0, inner = null;
+                        return makeLazyIter(function() {
+                            while (true) {
+                                if (inner) {
+                                    var ir = inner.next();
+                                    if (!ir.done) return { value: ir.value, done: false };
+                                    inner = null;
+                                }
+                                var r = self.next();
+                                if (r.done) return r;
+                                var mapped = fn(r.value, i++);
+                                var sym = mapped && mapped[Symbol.iterator];
+                                inner = typeof sym === 'function' ? sym.call(mapped) : mapped;
+                            }
+                        }, self);
+                    });
+                    defIterMethod('toArray', function() {
+                        var out = [];
+                        while (true) {
+                            var r = this.next();
+                            if (r.done) break;
+                            out.push(r.value);
+                        }
+                        return out;
+                    });
+                    defIterMethod('forEach', function(fn) {
+                        var i = 0;
+                        while (true) {
+                            var r = this.next();
+                            if (r.done) break;
+                            fn(r.value, i++);
+                        }
+                    });
+                    defIterMethod('some', function(fn) {
+                        var i = 0;
+                        while (true) {
+                            var r = this.next();
+                            if (r.done) return false;
+                            if (fn(r.value, i++)) return true;
+                        }
+                    });
+                    defIterMethod('every', function(fn) {
+                        var i = 0;
+                        while (true) {
+                            var r = this.next();
+                            if (r.done) return true;
+                            if (!fn(r.value, i++)) return false;
+                        }
+                    });
+                    defIterMethod('find', function(fn) {
+                        var i = 0;
+                        while (true) {
+                            var r = this.next();
+                            if (r.done) return undefined;
+                            if (fn(r.value, i++)) return r.value;
+                        }
+                    });
+                    defIterMethod('reduce', function(fn) {
+                        var hasInit = arguments.length > 1;
+                        var acc = hasInit ? arguments[1] : undefined;
+                        var i = 0;
+                        if (!hasInit) {
+                            var first = this.next();
+                            if (first.done) throw new TypeError('Reduce of empty iterator with no initial value');
+                            acc = first.value;
+                            i = 1;
+                        }
+                        while (true) {
+                            var r = this.next();
+                            if (r.done) return acc;
+                            acc = fn(acc, r.value, i++);
+                        }
+                    });
+                    if (typeof window.Iterator !== 'function') {
+                        window.Iterator = function Iterator() {};
+                        window.Iterator.prototype = iterProto;
+                    }
+                    if (typeof window.Iterator.from !== 'function') {
+                        window.Iterator.from = function(obj) {
+                            if (obj && typeof obj[Symbol.iterator] === 'function') {
+                                var it = obj[Symbol.iterator]();
+                                if (iterProto.isPrototypeOf(it)) return it;
+                                return makeLazyIter(function() { return it.next(); }, it);
+                            }
+                            if (obj && typeof obj.next === 'function') {
+                                if (iterProto.isPrototypeOf(obj)) return obj;
+                                return makeLazyIter(function() { return obj.next(); }, obj);
+                            }
+                            throw new TypeError('Iterator.from requires an iterable or iterator');
+                        };
+                    }
+                    applied.push('Iterator.helpers');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof Math.f16round !== 'function') {
+                    var f32View = new Float32Array(1);
+                    var u32View = new Uint32Array(f32View.buffer);
+                    Math.f16round = function(x) {
+                        var num = Number(x);
+                        if (!num || !isFinite(num)) return num;
+                        f32View[0] = num;
+                        var bits = u32View[0];
+                        var sign = (bits >>> 16) & 0x8000;
+                        var exp = ((bits >>> 23) & 0xFF) - 127 + 15;
+                        var mant = bits & 0x7FFFFF;
+                        if (exp >= 31) return sign ? -Infinity : Infinity;
+                        if (exp <= 0) {
+                            if (exp < -10) return sign ? -0 : 0;
+                            mant = (mant | 0x800000) >>> (1 - exp);
+                            var halfBitsSub = sign | ((mant + 0x1000) >>> 13);
+                            var signVal = (halfBitsSub & 0x8000) ? -1 : 1;
+                            return signVal * ((halfBitsSub & 0x3FF) / 1024) * Math.pow(2, -14);
+                        }
+                        var halfBits = sign | (exp << 10) | ((mant + 0x1000) >>> 13);
+                        var s = (halfBits & 0x8000) ? -1 : 1;
+                        var e = (halfBits >>> 10) & 0x1F;
+                        var m = halfBits & 0x3FF;
+                        if (e === 31) return m ? NaN : s * Infinity;
+                        return s * (1 + m / 1024) * Math.pow(2, e - 15);
+                    };
+                    applied.push('Math.f16round');
+                }
+                if (typeof Math.sumPrecise !== 'function') {
+                    Math.sumPrecise = function(items) {
+                        var sum = 0;
+                        var comp = 0;
+                        for (var v of items) {
+                            if (typeof v !== 'number') throw new TypeError('Math.sumPrecise requires numbers');
+                            var t = sum + v;
+                            if (Math.abs(sum) >= Math.abs(v)) comp += (sum - t) + v;
+                            else comp += (v - t) + sum;
+                            sum = t;
+                        }
+                        return sum + comp;
+                    };
+                    applied.push('Math.sumPrecise');
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof Document === 'function' && Document.prototype && typeof Document.prototype.startViewTransition !== 'function') {
+                    Document.prototype.startViewTransition = function(updateCallback) {
+                        var cb = typeof updateCallback === 'function'
+                            ? updateCallback
+                            : (updateCallback && typeof updateCallback.update === 'function' ? updateCallback.update : null);
+                        var updateDone = new Promise(function(resolve, reject) {
+                            try {
+                                Promise.resolve(cb ? cb() : undefined).then(function() { resolve(); }, reject);
+                            } catch (err) {
+                                reject(err);
+                            }
+                        });
+                        return {
+                            updateCallbackDone: updateDone,
+                            ready: updateDone.then(function() {}, function() {}),
+                            finished: updateDone.then(function() {}, function() {}),
+                            skipTransition: function() {},
+                            types: new Set()
+                        };
+                    };
+                    applied.push('startViewTransition');
+                }
+            } catch (e) {}
         }
 
         // CSS light-dark() 透明背景修复补丁 (iOS < 17.5)
