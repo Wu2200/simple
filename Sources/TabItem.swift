@@ -23,6 +23,7 @@ final class TabItem: NSObject {
     var lastActiveTimestamp: TimeInterval = Date().timeIntervalSince1970
     var isAwaitingInitialPopupNavigation = false
     var isClosingBlockedPopup = false
+    var isClosingDownloadTab = false
     var isExplicitUserLoad = false
     private var pendingRestoreURL: URL?
     var needsReloadAfterTermination = false
@@ -67,6 +68,24 @@ final class TabItem: NSObject {
 
     var isOnHome: Bool {
         url == nil && !isDisplayingFailurePage && !isAwaitingInitialPopupNavigation
+    }
+
+    var shouldAutoCloseUncommittedDownloadTab: Bool {
+        !hasCommittedCurrentPage && sourceTabID != nil && !isExplicitUserLoad && !isOnHome
+    }
+
+    static let knownDownloadExtensions: Set<String> = [
+        "ipa", "apk", "xapk", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz",
+        "dmg", "pkg", "deb", "torrent", "iso", "bin", "exe", "msi"
+    ]
+
+    static func isUserScriptURL(_ url: URL) -> Bool {
+        url.path.hasSuffix(".user.js") || url.absoluteString.hasSuffix(".user.js")
+    }
+
+    static func isDirectDownloadURL(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        return knownDownloadExtensions.contains(ext)
     }
 
     var hasLoadedWebContent: Bool {
@@ -409,6 +428,7 @@ final class TabItem: NSObject {
         needsReloadAfterTermination = false
         isSuspendingToBlank = false
         isAwaitingInitialPopupNavigation = false
+        isClosingDownloadTab = false
         isExplicitUserLoad = isUserInitiated
         clearFailureState()
         url = targetURL
