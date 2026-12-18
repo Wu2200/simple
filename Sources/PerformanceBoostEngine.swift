@@ -1,3 +1,4 @@
+import CryptoKit
 import UIKit
 import WebKit
 
@@ -42,6 +43,7 @@ final class PerformanceBoostManager {
     private let configKey = "simple_perf_boost_config_v1"
     private let customPolyfillRemoteURLKey = "simple_compat_polyfill_remote_url_v1"
     private let customPolyfillFileName = "compat_polyfill_override.js"
+    private static let customPolyfillBaseHashKey = "simple_compat_polyfill_override_base_hash_v1"
     private let stateLock = NSLock()
     private var cachedConfig: PerformanceBoostConfig
     private var compatSourceRevision: UInt64 = 1
@@ -88,11 +90,61 @@ final class PerformanceBoostManager {
         return docsDir.appendingPathComponent(fileName)
     }
 
+    private static func bundledCompatibilityPolyfillURL() -> URL? {
+        let candidateBundles = [Bundle.main, Bundle(for: PerformanceBoostManager.self)]
+        for bundle in candidateBundles {
+            if let url = bundle.url(forResource: "compat_polyfill", withExtension: "js") {
+                return url
+            }
+        }
+        return nil
+    }
+
+    private static func loadBundledCompatibilityPolyfillSource() -> String {
+        if let url = bundledCompatibilityPolyfillURL(),
+           let raw = try? String(contentsOf: url, encoding: .utf8) {
+            let normalized = raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw
+            if !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return normalized
+            }
+        }
+        return "(function(){})();"
+    }
+
+    private static func sha256Hex(of text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static var bundledCompatibilityPolyfillHash: String {
+        sha256Hex(of: defaultCompatibilityPolyfillSource)
+    }
+
+    private static func isOverrideActiveForCurrentBuild(overrideURL: URL) -> Bool {
+        let savedBaseHash = UserDefaults.standard.string(forKey: customPolyfillBaseHashKey)
+        if savedBaseHash == bundledCompatibilityPolyfillHash {
+            return true
+        }
+        if let bundleURL = bundledCompatibilityPolyfillURL(),
+           let overrideAttrs = try? FileManager.default.attributesOfItem(atPath: overrideURL.path),
+           let bundleAttrs = try? FileManager.default.attributesOfItem(atPath: bundleURL.path),
+           let overrideDate = overrideAttrs[.modificationDate] as? Date,
+           let bundleDate = bundleAttrs[.modificationDate] as? Date,
+           overrideDate > bundleDate {
+            return true
+        }
+        return false
+    }
+
     private static func loadEffectiveCompatibilitySource(overrideURL: URL) -> String {
         if let raw = try? String(contentsOf: overrideURL, encoding: .utf8) {
             let normalized = raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw
             if !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return normalized
+                if isOverrideActiveForCurrentBuild(overrideURL: overrideURL) {
+                    return normalized
+                }
+                try? FileManager.default.removeItem(at: overrideURL)
+                UserDefaults.standard.removeObject(forKey: customPolyfillBaseHashKey)
             }
         }
         return defaultCompatibilityPolyfillSource
@@ -169,7 +221,10 @@ final class PerformanceBoostManager {
             return false
         }
         let normalized = raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw
-        return !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        return Self.isOverrideActiveForCurrentBuild(overrideURL: fileURL)
     }
 
     func effectiveCompatibilityPolyfillSource() -> String {
@@ -191,6 +246,7 @@ final class PerformanceBoostManager {
         } catch {
             return false
         }
+        UserDefaults.standard.set(Self.bundledCompatibilityPolyfillHash, forKey: Self.customPolyfillBaseHashKey)
 
         stateLock.lock()
         cachedCompatSource = normalized
@@ -205,7 +261,7 @@ final class PerformanceBoostManager {
     func resetCustomCompatibilityPolyfill() {
         let fileURL = customCompatibilityPolyfillFileURL()
         try? FileManager.default.removeItem(at: fileURL)
-
+        UserDefaults.standard.removeObject(forKey: Self.customPolyfillBaseHashKey)
         stateLock.lock()
         cachedCompatSource = Self.defaultCompatibilityPolyfillSource
         cachedCompatibilityScript = Self.buildUserScript(from: Self.defaultCompatibilityPolyfillSource)
