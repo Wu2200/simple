@@ -1329,6 +1329,19 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertFalse(boost.hasCustomCompatibilityPolyfill)
         XCTAssertNotEqual(sigAfter, boost.boostSignature(forHost: "example.com"))
         XCTAssertEqual(boost.effectiveCompatibilityPolyfillSource(), PerformanceBoostManager.defaultCompatibilityPolyfillSource)
+
+        let prevRemoteURL = UserDefaults.standard.string(forKey: "simple_compat_polyfill_remote_url_v1")
+        defer {
+            boost.customCompatibilityPolyfillRemoteURL = prevRemoteURL
+        }
+        boost.customCompatibilityPolyfillRemoteURL = nil
+        XCTAssertEqual(
+            boost.customCompatibilityPolyfillRemoteURL,
+            PerformanceBoostManager.defaultRemoteCompatibilityPolyfillURL
+        )
+        XCTAssertTrue(
+            PerformanceBoostManager.defaultRemoteCompatibilityPolyfillURL.hasPrefix("https://raw.githubusercontent.com/Wu2200/simple/main/")
+        )
     }
 
     func testDebugSanitizerRedactsSensitiveQueryParameters() {
