@@ -100,6 +100,7 @@ jobs:
 
       - name: Package IPA
         run: |
+          test -f build/Build/Products/Release-iphoneos/SimpleBrowser.app/compat_polyfill.js
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/SimpleBrowser.app Payload/
           zip -qr SimpleBrowser.ipa Payload
