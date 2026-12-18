@@ -1313,6 +1313,8 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(defaultSource.contains("light-dark("))
         XCTAssertTrue(defaultSource.contains("hasExactClassToken"))
         XCTAssertTrue(defaultSource.contains("syncPatchAttributes"))
+        XCTAssertTrue(defaultSource.contains("showPopover"))
+        XCTAssertTrue(defaultSource.contains(":popover-open"))
 
         let sigBefore = boost.boostSignature(forHost: "example.com")
         XCTAssertFalse(boost.saveCustomCompatibilityPolyfill("   \n  "))
