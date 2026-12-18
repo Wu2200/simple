@@ -14,6 +14,8 @@ targets:
       - path: Sources
       - path: Resources
       - path: Assets.xcassets
+      - path: Scripts/compat_polyfill.js
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.SimpleBrowser
