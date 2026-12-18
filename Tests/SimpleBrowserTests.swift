@@ -1394,4 +1394,37 @@ final class SimpleBrowserTests: XCTestCase {
         vc.addressField.isHidden = true
         XCTAssertFalse(vc.addressField.canBecomeFirstResponder)
     }
+
+    func testDownloadURLDetectionAndUncommittedPopupAutoClosePolicy() {
+        XCTAssertTrue(TabItem.isDirectDownloadURL(URL(string: "https://productionresultssa30.blob.core.windows.net/test/OpenMCP-ipa.zip?sv=123")!))
+        XCTAssertTrue(TabItem.isDirectDownloadURL(URL(string: "https://example.com/app.IPA")!))
+        XCTAssertFalse(TabItem.isDirectDownloadURL(URL(string: "https://github.com/Wu2200/OpenMCP")!))
+        XCTAssertTrue(TabItem.isUserScriptURL(URL(string: "https://example.com/script.user.js")!))
+        XCTAssertFalse(TabItem.isUserScriptURL(URL(string: "https://example.com/app.js")!))
+
+        let sourceTab = TabItem(initialHost: "github.com")
+        sourceTab.hasCommittedCurrentPage = true
+        XCTAssertFalse(sourceTab.shouldAutoCloseUncommittedDownloadTab)
+
+        let popupTab = TabItem(initialHost: "productionresultssa30.blob.core.windows.net", isPopup: true)
+        popupTab.sourceTabID = sourceTab.id
+        XCTAssertTrue(popupTab.shouldAutoCloseUncommittedDownloadTab)
+
+        popupTab.url = URL(string: "https://productionresultssa30.blob.core.windows.net/test/OpenMCP-ipa.zip")
+        XCTAssertTrue(popupTab.shouldAutoCloseUncommittedDownloadTab)
+
+        popupTab.isExplicitUserLoad = true
+        XCTAssertFalse(popupTab.shouldAutoCloseUncommittedDownloadTab)
+
+        popupTab.isExplicitUserLoad = false
+        popupTab.hasCommittedCurrentPage = true
+        XCTAssertFalse(popupTab.shouldAutoCloseUncommittedDownloadTab)
+
+        let manualTab = TabItem()
+        XCTAssertFalse(manualTab.shouldAutoCloseUncommittedDownloadTab)
+
+        popupTab.destroy()
+        sourceTab.destroy()
+        manualTab.destroy()
+    }
 }
