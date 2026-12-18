@@ -18,6 +18,7 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
     static let shared = DownloadCoordinator()
 
     private var activeStreamTasks: [String: StreamDownloadTask] = [:]
+    private var pendingWKDownloads: [ObjectIdentifier: WKDownload] = [:]
     private var wkDownloads: [ObjectIdentifier: String] = [:]
     private var wkDownloadInstances: [String: WKDownload] = [:]
     private var progressObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
@@ -377,6 +378,12 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
         }
     }
 
+    func attachDownload(_ download: WKDownload) {
+        let downloadID = ObjectIdentifier(download)
+        pendingWKDownloads[downloadID] = download
+        download.delegate = self
+    }
+
     func download(
         _ download: WKDownload,
         decideDestinationUsing response: URLResponse,
@@ -388,9 +395,10 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
         let downloadID = ObjectIdentifier(download)
 
         var isHandled = false
-        let safeCompletion: (URL?) -> Void = { dest in
+        let safeCompletion: (URL?) -> Void = { [weak self] dest in
             guard !isHandled else { return }
             isHandled = true
+            self?.pendingWKDownloads.removeValue(forKey: downloadID)
             completionHandler(dest)
         }
 
@@ -498,6 +506,7 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
 
     func downloadDidFinish(_ download: WKDownload) {
         let downloadID = ObjectIdentifier(download)
+        pendingWKDownloads.removeValue(forKey: downloadID)
         let taskID = download.associatedTaskID ?? wkDownloads[downloadID]
         guard let taskID = taskID else { return }
         let filename = activeTasks[taskID]?.filename ?? "文件"
@@ -506,6 +515,7 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         let downloadID = ObjectIdentifier(download)
+        pendingWKDownloads.removeValue(forKey: downloadID)
         let taskID = download.associatedTaskID ?? wkDownloads.removeValue(forKey: downloadID)
         guard let taskID = taskID else { return }
         progressObservations[downloadID]?.invalidate()
