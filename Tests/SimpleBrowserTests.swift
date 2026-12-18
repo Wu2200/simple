@@ -1315,6 +1315,11 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(defaultSource.contains("syncPatchAttributes"))
         XCTAssertTrue(defaultSource.contains("showPopover"))
         XCTAssertTrue(defaultSource.contains(":popover-open"))
+        XCTAssertTrue(defaultSource.contains("Array.fromAsync"))
+        XCTAssertTrue(defaultSource.contains("toBase64"))
+        XCTAssertTrue(defaultSource.contains("isWellFormed"))
+        XCTAssertTrue(defaultSource.contains("startViewTransition"))
+        XCTAssertTrue(defaultSource.contains("Iterator.from"))
 
         let sigBefore = boost.boostSignature(forHost: "example.com")
         XCTAssertFalse(boost.saveCustomCompatibilityPolyfill("   \n  "))
