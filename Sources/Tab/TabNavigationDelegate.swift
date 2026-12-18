@@ -13,6 +13,23 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let targetURL = navigationAction.request.url {
+            if Self.isUserScriptURL(targetURL) {
+                NotificationCenter.default.post(
+                    name: NSNotification.Name("InstallUserScriptNotification"),
+                    object: targetURL
+                )
+                return nil
+            }
+            let scheme = targetURL.scheme?.lowercased() ?? ""
+            if ["http", "https"].contains(scheme),
+               (navigationAction.shouldPerformDownload || Self.isDirectDownloadURL(targetURL)) {
+                webView.startDownload(using: navigationAction.request) { download in
+                    DownloadCoordinator.shared.attachDownload(download)
+                }
+                return nil
+            }
+        }
         if let popupWebView = delegate?.tabRequestCreatePopupTab(self, configuration: configuration, navigationAction: navigationAction) {
             return popupWebView
         }
@@ -409,12 +426,26 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         delegate?.tabDidFail(self, error: error)
     }
 
+    private func closeUncommittedTabIfNeeded() {
+        guard shouldAutoCloseUncommittedDownloadTab, !isClosingDownloadTab else { return }
+        isClosingDownloadTab = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.delegate?.tabRequestCloseTab(self)
+        }
+    }
+
+    private func handleCreatedDownload(_ download: WKDownload) {
+        DownloadCoordinator.shared.attachDownload(download)
+        closeUncommittedTabIfNeeded()
+    }
+
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        download.delegate = DownloadCoordinator.shared
+        handleCreatedDownload(download)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        download.delegate = DownloadCoordinator.shared
+        handleCreatedDownload(download)
     }
 
     func webView(
@@ -461,21 +492,17 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
             failureOriginURL = url
         }
 
-        if targetURL.path.hasSuffix(".user.js") || targetURL.absoluteString.hasSuffix(".user.js") {
+        if Self.isUserScriptURL(targetURL) {
             decisionHandler(.cancel, preferences)
             NotificationCenter.default.post(
                 name: NSNotification.Name("InstallUserScriptNotification"),
                 object: targetURL
             )
+            closeUncommittedTabIfNeeded()
             return
         }
 
-        let ext = targetURL.pathExtension.lowercased()
-        let knownDownloadExtensions: Set<String> = [
-            "ipa", "apk", "xapk", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz",
-            "dmg", "pkg", "deb", "torrent", "iso", "bin", "exe", "msi"
-        ]
-        if navigationAction.shouldPerformDownload || knownDownloadExtensions.contains(ext) {
+        if navigationAction.shouldPerformDownload || Self.isDirectDownloadURL(targetURL) {
             decisionHandler(.download, preferences)
             return
         }
