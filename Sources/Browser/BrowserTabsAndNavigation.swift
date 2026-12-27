@@ -98,7 +98,6 @@ extension BrowserViewController {
         activeTabIndex = index
 
         let tab = activeTab
-        tab.lastActiveTimestamp = Date().timeIntervalSince1970
         tab.webView.translatesAutoresizingMaskIntoConstraints = false
         webContainer.addSubview(tab.webView)
 
@@ -143,33 +142,7 @@ extension BrowserViewController {
         persistCurrentSession()
         updateUIState()
         updateAddressRightButtons()
-        suspendExcessBackgroundTabsIfNeeded()
         PerformanceDebugManager.shared.handleActiveTabChanged()
-    }
-
-    func suspendExcessBackgroundTabsIfNeeded() {
-        guard PerformanceBoostManager.shared.config.suspendBackgroundTabs else { return }
-        let totalRAMBytes = ProcessInfo.processInfo.physicalMemory
-        let maxLoadedWebTabs = totalRAMBytes <= 3_600_000_000 ? 2 : 3
-        let activeId = activeTab.id
-
-        let backgroundLoadedTabs = tabs.filter { tab in
-            tab.id != activeId && tab.hasLoadedWebContent
-        }.sorted { $0.lastActiveTimestamp < $1.lastActiveTimestamp }
-
-        let activeCountsAsLoaded = (!activeTab.isOnHome && !activeTab.isDisplayingFailurePage) ? 1 : 0
-        let allowedBackgroundCount = max(0, maxLoadedWebTabs - activeCountsAsLoaded)
-        guard backgroundLoadedTabs.count > allowedBackgroundCount else { return }
-
-        let excessCount = backgroundLoadedTabs.count - allowedBackgroundCount
-        for tab in backgroundLoadedTabs.prefix(excessCount) {
-            tab.suspendForBackgroundIdle()
-            PerformanceDebugManager.shared.recordEvent(
-                category: "memory",
-                level: "info",
-                message: "已休眠后台标签释放内存: \(PerformanceDebugSanitizer.sanitizeURLString(tab.url?.absoluteString))"
-            )
-        }
     }
 
     func closeTab(at index: Int) {
@@ -276,7 +249,6 @@ extension BrowserViewController {
     }
 
     func load(url: URL, isUserInitiated: Bool = true) {
-        activeTab.lastActiveTimestamp = Date().timeIntervalSince1970
         activeTab.prepareForExplicitLoad(url: url, isUserInitiated: isUserInitiated)
         showBrowserUI()
 
@@ -303,7 +275,6 @@ extension BrowserViewController {
 
         persistCurrentSession()
         updateAddressRightButtons()
-        suspendExcessBackgroundTabsIfNeeded()
     }
 
     func showHomeUI() {
