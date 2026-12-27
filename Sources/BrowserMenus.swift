@@ -671,15 +671,6 @@ extension BrowserViewController {
             }
         ))
 
-        items.append(CustomBottomSheetItem(
-            title: "兼容与休眠",
-            iconName: "bolt.fill",
-            dismissOnTap: true,
-            handler: { [weak self] in
-                self?.showPerformanceBoostSettings()
-            }
-        ))
-
         let isDebugOn = PerformanceDebugManager.shared.isEnabled
         items.append(CustomBottomSheetItem(
             title: "悬浮调试",
@@ -709,21 +700,6 @@ extension BrowserViewController {
             }
         }
         present(panel, animated: true)
-    }
-
-    func showPerformanceBoostSettings() {
-        let settingsVC = PerformanceBoostSettingsViewController()
-        settingsVC.onSettingsChanged = { [weak self] in
-            guard let self = self else { return }
-            if !self.activeTab.isOnHome,
-               let targetURL = self.activeTab.url ?? self.activeTab.webView.url,
-               targetURL.absoluteString != "about:blank" {
-                self.activeTab.reloadUserScripts()
-            }
-        }
-        let nav = UINavigationController(rootViewController: settingsVC)
-        nav.modalPresentationStyle = .pageSheet
-        present(nav, animated: true)
     }
 
     func showAutoBackupSettings() {
