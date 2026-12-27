@@ -20,7 +20,6 @@ final class TabItem: NSObject {
     var failureOriginURL: URL?
     var lastAutoFullscreenCheckedURL: URL?
     var hasTriggeredAutoFullscreen = false
-    var lastActiveTimestamp: TimeInterval = Date().timeIntervalSince1970
     var isAwaitingInitialPopupNavigation = false
     var isClosingBlockedPopup = false
     var isClosingDownloadTab = false
@@ -88,12 +87,12 @@ final class TabItem: NSObject {
         return knownDownloadExtensions.contains(ext)
     }
 
-    var hasLoadedWebContent: Bool {
-        guard !isOnHome, !isDisplayingFailurePage, !isSuspendingToBlank, pendingRestoreURL == nil else {
-            return false
+    static func shouldAllowUserScripts(forHost host: String?) -> Bool {
+        guard let cleanHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !cleanHost.isEmpty else {
+            return true
         }
-        guard let webURL = webView.url?.absoluteString else { return false }
-        return !webURL.isEmpty && webURL != "about:blank"
+        return DomainSettingsStore.shared.getBool(domain: cleanHost, setting: "userScripts", defaultVal: true)
     }
 
     var canWebViewGoBack: Bool {
@@ -186,13 +185,6 @@ final class TabItem: NSObject {
             self,
             selector: #selector(handleDebugModeToggledNotification(_:)),
             name: PerformanceDebugManager.didToggleNotification,
-            object: nil
-        )
-
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handlePerformanceBoostUpdatedNotification(_:)),
-            name: PerformanceBoostManager.didUpdateNotification,
             object: nil
         )
 
@@ -563,10 +555,6 @@ final class TabItem: NSObject {
 
     func suspendForMemoryWarning() {
         suspendWebContent(clearSnapshot: true)
-    }
-
-    func suspendForBackgroundIdle() {
-        suspendWebContent(clearSnapshot: false)
     }
 
     private func suspendWebContent(clearSnapshot: Bool) {
