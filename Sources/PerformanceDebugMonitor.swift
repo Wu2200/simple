@@ -681,7 +681,7 @@ final class PerformanceDebugManager {
 
         let allUserScripts = UserScriptStore.shared.loadScripts()
         let enabledScripts = allUserScripts.filter { $0.isEnabled }
-        let allowScriptsForHost = PerformanceBoostManager.shared.shouldAllowUserScripts(forHost: currentHost)
+        let allowScriptsForHost = TabItem.shouldAllowUserScripts(forHost: currentHost)
         let matchedNames: [String]
         if allowScriptsForHost && !currentURLString.isEmpty && currentURLString != "about:blank" {
             matchedNames = enabledScripts
@@ -692,8 +692,6 @@ final class PerformanceDebugManager {
         }
 
         let adBlockSummary = AdBlockManager.shared.currentDebugSummary(forHost: currentHost)
-        let boostEnabledForHost = PerformanceBoostManager.shared.isEnabled(forHost: currentHost)
-        let boostGlobalEnabled = PerformanceBoostManager.shared.isGlobalEnabled
 
         stateLock.lock()
         let countersCopy = counters
@@ -738,8 +736,6 @@ final class PerformanceDebugManager {
             adBlockCosmeticScriptCount: adBlockSummary.inMemoryCosmeticScriptCount,
             adBlockCosmeticScriptChars: adBlockSummary.inMemoryCosmeticScriptChars,
             adBlockTotalRuleCount: adBlockSummary.totalCompiledRuleCount,
-            performanceBoostEnabledForHost: boostEnabledForHost,
-            performanceBoostGlobalEnabled: boostGlobalEnabled,
             nativeCounters: countersCopy
         )
     }
