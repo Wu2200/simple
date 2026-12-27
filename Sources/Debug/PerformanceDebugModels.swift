@@ -217,8 +217,6 @@ struct DebugNativeSnapshot: Codable {
     let adBlockCosmeticScriptCount: Int
     let adBlockCosmeticScriptChars: Int
     let adBlockTotalRuleCount: Int
-    let performanceBoostEnabledForHost: Bool
-    let performanceBoostGlobalEnabled: Bool
     let nativeCounters: [String: Int]
 }
 
@@ -379,8 +377,6 @@ struct DebugWebSnapshot: Codable {
     var webglRenderer: String
     var jsHeapUsedMB: Double?
     var jsHeapTotalMB: Double?
-    var performanceBoostActive: Bool
-    var compatibilityPolyfillsApplied: [String]
 
     static func empty(
         url: String = "",
@@ -453,9 +449,7 @@ struct DebugWebSnapshot: Codable {
             recentWebErrors: [],
             webglRenderer: "",
             jsHeapUsedMB: nil,
-            jsHeapTotalMB: nil,
-            performanceBoostActive: false,
-            compatibilityPolyfillsApplied: []
+            jsHeapTotalMB: nil
         )
     }
 
@@ -524,9 +518,7 @@ struct DebugWebSnapshot: Codable {
         recentWebErrors: [String],
         webglRenderer: String,
         jsHeapUsedMB: Double?,
-        jsHeapTotalMB: Double?,
-        performanceBoostActive: Bool = false,
-        compatibilityPolyfillsApplied: [String] = []
+        jsHeapTotalMB: Double?
     ) {
         self.probeActive = probeActive
         self.probeTimedOut = probeTimedOut
@@ -593,8 +585,6 @@ struct DebugWebSnapshot: Codable {
         self.webglRenderer = webglRenderer
         self.jsHeapUsedMB = jsHeapUsedMB
         self.jsHeapTotalMB = jsHeapTotalMB
-        self.performanceBoostActive = performanceBoostActive
-        self.compatibilityPolyfillsApplied = compatibilityPolyfillsApplied
     }
 
     init(from decoder: Decoder) throws {
@@ -665,8 +655,6 @@ struct DebugWebSnapshot: Codable {
         self.webglRenderer = try c.decodeIfPresent(String.self, forKey: .webglRenderer) ?? ""
         self.jsHeapUsedMB = try c.decodeIfPresent(Double.self, forKey: .jsHeapUsedMB)
         self.jsHeapTotalMB = try c.decodeIfPresent(Double.self, forKey: .jsHeapTotalMB)
-        self.performanceBoostActive = try c.decodeIfPresent(Bool.self, forKey: .performanceBoostActive) ?? false
-        self.compatibilityPolyfillsApplied = try c.decodeIfPresent([String].self, forKey: .compatibilityPolyfillsApplied) ?? []
     }
 }
 
@@ -698,7 +686,7 @@ struct PerformanceDebugReport: Codable {
             "页面: \(pageURL.isEmpty ? "主页" : pageURL)",
             "设备: \(device.machine) | \(device.systemName) \(device.systemVersion) (\(device.osBuild)) | 物理内存 \(Int(device.physicalMemoryMB))MB | 发热 \(device.thermalState) | 低电量 \(device.isLowPowerMode ? "开" : "关")",
             "原生: FPS \(String(format: "%.1f", native.currentFPS)) (低\(String(format: "%.1f", native.minFPS)), 最大帧\(Int(native.maxFrameDurationMs))ms) | 内存 \(native.physFootprintMB)MB (可用 \(native.availableMemoryMB)MB) | CPU \(native.appCPUUsagePercent)% | 标签 \(native.tabCount) | 崩溃重载 \(native.webProcessTerminationCount)次",
-            "网页: FPS \(webFPSLabel) | 最大rAF间隔 \(Int(web.maxRafGapMs))ms | 事件循环最大延迟 \(Int(web.eventLoopMaxLagMs))ms | DOM \(web.domNodeCount) | 变更 \(web.mutationRatePerSec)/s (峰值\(web.peakMutationRatePerSec)/s) | 极速优化 \(native.performanceBoostEnabledForHost ? "开" : "关") | 广告过滤 \(native.adBlockEnabledForHost ? "开" : "关") | UA模式 \(native.userAgentMode)",
+            "网页: FPS \(webFPSLabel) | 最大rAF间隔 \(Int(web.maxRafGapMs))ms | 事件循环最大延迟 \(Int(web.eventLoopMaxLagMs))ms | DOM \(web.domNodeCount) | 变更 \(web.mutationRatePerSec)/s (峰值\(web.peakMutationRatePerSec)/s) | 广告过滤 \(native.adBlockEnabledForHost ? "开" : "关") | UA模式 \(native.userAgentMode)",
             "--- JSON ---",
             formattedJSONString()
         ]
