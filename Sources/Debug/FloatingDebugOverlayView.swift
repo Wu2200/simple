@@ -419,7 +419,6 @@ final class FloatingDebugOverlayView: UIView {
             "LongTask: \(longTaskCount)次 (最长 \(longTaskMax) ms) | DOM节点: \(domNodes) | DOM变更: \(mutRate)/s",
             "",
             "[拦截与优化]",
-            "极速优化: 当前站\(native.performanceBoostEnabledForHost ? "开" : "关") / 全局\(native.performanceBoostGlobalEnabled ? "开" : "关")",
             "广告过滤: 全局\(native.adBlockGlobalEnabled ? "开" : "关") / 当前站\(native.adBlockEnabledForHost ? "开" : "关") | 规则数: \(native.adBlockTotalRuleCount) | 样式脚本: \(native.adBlockCosmeticScriptChars / 1024) KB",
             "WebView脚本数: \(native.activeTabUserScriptCount) (\(native.activeTabUserScriptChars / 1024) KB) | 命中油猴: \(native.matchedUserScripts.count)个",
             "原生桥计数: \(formatCounters(native.nativeCounters))"
@@ -450,7 +449,6 @@ final class FloatingDebugOverlayView: UIView {
             "高开销样式抽样(\(web.sampledElementsCount)个): backdrop-filter \(web.backdropFilterCount) | box-shadow \(web.boxShadowCount) | filter \(web.cssFilterCount) | animation \(web.animatedElementCount) | fixed/sticky \(web.fixedOrStickyCount)",
             "",
             "[运行环境]",
-            "极速优化探针: \(web.performanceBoostActive ? "已激活" : "未激活") | 兼容补丁: \(web.compatibilityPolyfillsApplied.isEmpty ? "无" : web.compatibilityPolyfillsApplied.joined(separator: ", "))",
             "ServiceWorker: \(web.hasServiceWorkerController ? "活跃" : "无") | WebGL: \(web.webglRenderer)",
             "命中用户脚本: \(native.matchedUserScripts.isEmpty ? "无" : native.matchedUserScripts.joined(separator: ", "))"
         ])
