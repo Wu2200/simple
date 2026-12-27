@@ -24,7 +24,6 @@ extension BrowserViewController {
     }
 
     func tabRequestCreatePopupTab(_ tab: TabItem, configuration: WKWebViewConfiguration, navigationAction: WKNavigationAction) -> WKWebView? {
-        tab.lastActiveTimestamp = Date().timeIntervalSince1970
         let initialURL = navigationAction.request.url
         let initialHost = initialURL?.host ?? tab.url?.host
         let popupTab = TabItem(configuration: configuration, initialHost: initialHost, isPopup: true)
