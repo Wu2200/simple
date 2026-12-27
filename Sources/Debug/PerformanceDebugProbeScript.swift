@@ -696,9 +696,7 @@ extension PerformanceDebugManager {
                 recentWebErrors: state.recentWebErrors.slice(),
                 webglRenderer: detectWebGLRenderer(),
                 jsHeapUsedMB: heapUsed,
-                jsHeapTotalMB: heapTotal,
-                performanceBoostActive: !!(window.__simple_perf_boost__ && window.__simple_perf_boost__.active),
-                compatibilityPolyfillsApplied: Array.isArray(window.__simple_compat_applied__) ? window.__simple_compat_applied__.slice() : []
+                jsHeapTotalMB: heapTotal
             };
         }
 
