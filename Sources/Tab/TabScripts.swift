@@ -656,20 +656,6 @@ extension TabItem {
         }
     }
 
-    @objc func handlePerformanceBoostUpdatedNotification(_ notification: Notification) {
-        let targetHost = notification.userInfo?["host"] as? String
-        let apply = { [weak self] in
-            guard let self = self else { return }
-            let effectiveHost = targetHost ?? self.navigationActionURL?.host ?? self.url?.host ?? self.webView.url?.host
-            self.rebuildUserContentScripts(forHost: effectiveHost, force: false)
-        }
-        if Thread.isMainThread {
-            apply()
-        } else {
-            DispatchQueue.main.async(execute: apply)
-        }
-    }
-
     func applyDebugMonitoringState(enabled: Bool) {
         rebuildUserContentScripts(force: false)
         guard !isOnHome, !isDisplayingFailurePage, let currentURL = webView.url, currentURL.absoluteString != "about:blank" else {
@@ -704,17 +690,16 @@ extension TabItem {
         let normalizedHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let adBlockActive = AdBlockManager.shared.shouldBlock(for: host)
         let adBlockGen = AdBlockManager.shared.currentCosmeticGeneration()
-        let boostSig = PerformanceBoostManager.shared.boostSignature(forHost: host)
         let debugOn = PerformanceDebugManager.shared.isEnabled
         let dsSig = allowUserScripts
             ? activeDocStartScripts.map { "\($0.id):\($0.code.utf8.count):\($0.matchPattern.utf8.count)" }.joined(separator: ",")
             : "off"
-        return "\(normalizedHost)|ab:\(adBlockActive ? 1 : 0):\(adBlockGen):\(isAwaitingInitialPopupNavigation ? 1 : 0)|boost:\(boostSig)|dbg:\(debugOn ? 1 : 0)|ds:\(dsSig)"
+        return "\(normalizedHost)|ab:\(adBlockActive ? 1 : 0):\(adBlockGen):\(isAwaitingInitialPopupNavigation ? 1 : 0)|dbg:\(debugOn ? 1 : 0)|ds:\(dsSig)"
     }
 
     func rebuildUserContentScripts(forHost explicitHost: String? = nil, force: Bool = false) {
         let effectiveHost = explicitHost ?? navigationActionURL?.host ?? url?.host ?? webView.url?.host
-        let allowUserScripts = PerformanceBoostManager.shared.shouldAllowUserScripts(forHost: effectiveHost)
+        let allowUserScripts = Self.shouldAllowUserScripts(forHost: effectiveHost)
         let activeDocStartScripts: [UserScript]
         if allowUserScripts {
             activeDocStartScripts = UserScriptStore.shared.loadScripts().filter { script in
@@ -741,13 +726,6 @@ extension TabItem {
 
         var totalCount = 0
         var totalChars = 0
-
-        let boostScripts = PerformanceBoostManager.shared.activeUserScripts(forHost: effectiveHost)
-        for script in boostScripts {
-            controller.addUserScript(script)
-            totalCount += 1
-            totalChars += script.source.utf8.count
-        }
 
         controller.addUserScript(Self.cachedCoreHistoryScript)
         controller.addUserScript(Self.cachedCoreResourceScript)
@@ -1221,7 +1199,7 @@ extension TabItem {
         guard !currentUrlStr.isEmpty, currentUrlStr != "about:blank" else { return }
 
         let currentHost = url?.host ?? webView.url?.host
-        guard PerformanceBoostManager.shared.shouldAllowUserScripts(forHost: currentHost) else { return }
+        guard Self.shouldAllowUserScripts(forHost: currentHost) else { return }
 
         let candidates = UserScriptStore.shared.loadScripts().filter {
             ($0.runAt?.lowercased() ?? "document-idle") != "document-start"
