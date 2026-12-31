@@ -95,9 +95,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var pipStartTimeoutWorkItem: DispatchWorkItem?
     private var pipPendingStartWorkItem: DispatchWorkItem?
     private var pipStartRetryCount = 0
+    private static var activeStatusStripMonitorCount = 0
+    private static var savedBatteryMonitoringEnabled: Bool?
     private var pathMonitor: NWPathMonitor?
     private var clockTimer: Timer?
-    private var previousBatteryMonitoringEnabled = false
+    private var isMonitoringStatusStrip = false
     private let speedRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
 
     private var isFillMode = false
@@ -701,14 +703,22 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func setupStatusStripMonitoring() {
-        previousBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
+        if !isMonitoringStatusStrip {
+            isMonitoringStatusStrip = true
+            if Self.activeStatusStripMonitorCount == 0 {
+                Self.savedBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
+            }
+            Self.activeStatusStripMonitorCount += 1
+        }
         UIDevice.current.isBatteryMonitoringEnabled = true
         updateClockDisplay()
         updateBatteryDisplay()
 
         clockTimer?.invalidate()
         let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
-            self?.updateClockDisplay()
+            guard let self = self, !self.isTransitioningOut else { return }
+            self.updateClockDisplay()
+            self.updateBatteryDisplay()
         }
         RunLoop.main.add(timer, forMode: .common)
         clockTimer = timer
@@ -739,7 +749,20 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         clockTimer = nil
         pathMonitor?.cancel()
         pathMonitor = nil
-        UIDevice.current.isBatteryMonitoringEnabled = previousBatteryMonitoringEnabled
+        guard isMonitoringStatusStrip else { return }
+        isMonitoringStatusStrip = false
+        let release = {
+            Self.activeStatusStripMonitorCount = max(0, Self.activeStatusStripMonitorCount - 1)
+            if Self.activeStatusStripMonitorCount == 0 {
+                UIDevice.current.isBatteryMonitoringEnabled = Self.savedBatteryMonitoringEnabled ?? false
+                Self.savedBatteryMonitoringEnabled = nil
+            }
+        }
+        if Thread.isMainThread {
+            release()
+        } else {
+            DispatchQueue.main.async(execute: release)
+        }
     }
 
     private func updateClockDisplay() {
@@ -749,7 +772,10 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     @objc private func handleBatteryStatusChanged() {
-        updateBatteryDisplay()
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isTransitioningOut else { return }
+            self.updateBatteryDisplay()
+        }
     }
 
     private func updateBatteryDisplay() {
@@ -800,6 +826,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     @objc private func handleAppDidBecomeActive() {
         isAppInBackground = false
+        if isMonitoringStatusStrip {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            updateClockDisplay()
+            updateBatteryDisplay()
+        }
         updateNetworkSpeedSamplingState()
         if !isTransitioningOut, playerItem?.status == .readyToPlay {
             ensurePiPControllerPrepared()
@@ -1820,6 +1851,10 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     @objc private func handleSingleTap() {
         let nextVisible = !controlsView.areControlsVisible
+        if nextVisible {
+            updateClockDisplay()
+            updateBatteryDisplay()
+        }
         controlsView.setControlsVisible(nextVisible, animated: true)
         if nextVisible {
             scheduleAutoHide()
