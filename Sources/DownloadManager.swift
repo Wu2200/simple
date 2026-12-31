@@ -31,7 +31,121 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
 
     private override init() {
         super.init()
+        bindHLSDownloadManager()
         loadPersistedTasks()
+        HLSDownloadManager.shared.restoreInFlightTasksIfNeeded()
+    }
+
+    private func bindHLSDownloadManager() {
+        let hls = HLSDownloadManager.shared
+        for item in hls.persistedActiveItems() {
+            activeTasks[item.id] = item
+        }
+        hls.onTaskUpdated = { [weak self] item in
+            guard let self = self,
+                  !self.finishedTaskIDs.contains(item.id),
+                  !self.cancelledTaskIDs.contains(item.id) else {
+                return
+            }
+            self.activeTasks[item.id] = item
+            NotificationCenter.default.post(
+                name: NSNotification.Name("DownloadProgressNotification"),
+                object: item.filename,
+                userInfo: [
+                    "taskId": item.id,
+                    "progress": item.progress,
+                    "written": item.writtenBytes,
+                    "total": item.totalBytes,
+                    "statusText": item.statusText as Any
+                ]
+            )
+        }
+        hls.onTaskStarted = { [weak self] taskID, title in
+            guard let self = self else { return }
+            self.finishedTaskIDs.remove(taskID)
+            self.cancelledTaskIDs.remove(taskID)
+            NotificationCenter.default.post(
+                name: NSNotification.Name("DownloadStartedNotification"),
+                object: title,
+                userInfo: ["taskId": taskID]
+            )
+        }
+        hls.onTaskFinished = { [weak self] taskID, title in
+            guard let self = self else { return }
+            self.finishedTaskIDs.insert(taskID)
+            self.activeTasks.removeValue(forKey: taskID)
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(
+                    name: NSNotification.Name("DownloadFinishedNotification"),
+                    object: title,
+                    userInfo: ["taskId": taskID]
+                )
+            }
+        }
+        hls.onTaskFailed = { [weak self] taskID, title, error in
+            guard let self = self, !self.finishedTaskIDs.contains(taskID) else { return }
+            NotificationCenter.default.post(
+                name: NSNotification.Name("DownloadFailedNotification"),
+                object: title,
+                userInfo: ["taskId": taskID, "error": error.localizedDescription]
+            )
+        }
+        hls.onTaskRemoved = { [weak self] taskID in
+            guard let self = self else { return }
+            self.cancelledTaskIDs.insert(taskID)
+            self.activeTasks.removeValue(forKey: taskID)
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: NSNotification.Name("ActiveDownloadTasksChangedNotification"), object: nil)
+            }
+        }
+    }
+
+    var offlineHLSAssets: [OfflineHLSAssetRecord] {
+        HLSDownloadManager.shared.offlineAssets
+    }
+
+    func resolveOfflineHLSAssetURL(_ record: OfflineHLSAssetRecord) -> URL? {
+        HLSDownloadManager.shared.resolveAssetURL(for: record)
+    }
+
+    func deleteOfflineHLSAsset(id: String) {
+        HLSDownloadManager.shared.deleteOfflineAsset(id: id)
+    }
+
+    func clearAllOfflineHLSAssets() {
+        HLSDownloadManager.shared.clearAllOfflineAssets()
+    }
+
+    func handleBackgroundEvents(identifier: String, completionHandler: @escaping () -> Void) {
+        if identifier == HLSDownloadManager.backgroundSessionIdentifier {
+            HLSDownloadManager.shared.handleBackgroundEvents(completionHandler: completionHandler)
+        } else {
+            completionHandler()
+        }
+    }
+
+    func startHLSDownload(
+        url: URL,
+        title: String,
+        headers: [String: String],
+        isAudioOnly: Bool,
+        duration: TimeInterval,
+        width: CGFloat,
+        height: CGFloat,
+        artist: String?,
+        album: String?
+    ) {
+        HLSDownloadManager.shared.startDownload(
+            url: url,
+            title: title,
+            headers: headers,
+            isAudioOnly: isAudioOnly,
+            duration: duration,
+            width: width,
+            height: height,
+            artist: artist,
+            album: album
+        )
     }
 
     static func getDownloadsDirectory() -> URL {
@@ -291,6 +405,12 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
     func removeActiveTask(id: String) {
         cancelledTaskIDs.insert(id)
 
+        if HLSDownloadManager.shared.containsTask(id: id) {
+            HLSDownloadManager.shared.cancelTask(id: id)
+            activeTasks.removeValue(forKey: id)
+            return
+        }
+
         if let streamTask = activeStreamTasks.removeValue(forKey: id) {
             streamTask.cancel()
         }
@@ -318,6 +438,11 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
     func manualRetry(taskId: String) {
         cancelledTaskIDs.remove(taskId)
         finishedTaskIDs.remove(taskId)
+
+        if HLSDownloadManager.shared.containsTask(id: taskId) {
+            HLSDownloadManager.shared.retryTask(id: taskId)
+            return
+        }
 
         if let streamTask = activeStreamTasks[taskId] {
             activeTasks[taskId] = ActiveDownloadItem(
