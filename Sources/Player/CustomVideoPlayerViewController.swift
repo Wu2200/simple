@@ -1269,7 +1269,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
             // Prevent slider snap-back while AVPlayer is still seeking to a new target
             if let pending = self.pendingSeekTarget {
-                if abs(sec - pending) <= 0.75 {
+                if abs(sec - pending) <= CustomPlayerMediaItem.seekLandingTolerance {
                     self.pendingSeekTarget = nil
                     self.seekFallbackWorkItem?.cancel()
                     self.seekFallbackWorkItem = nil
@@ -1388,7 +1388,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.pendingSeekTarget = nil
         }
         seekFallbackWorkItem = fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: fallback)
+        DispatchQueue.main.asyncAfter(deadline: .now() + CustomPlayerMediaItem.seekSafetyTimeout, execute: fallback)
 
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
         let tolerance = currentItem.isLikelyHLS
@@ -1399,11 +1399,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self = self, self.seekGeneration == gen else { return }
-                if finished {
-                    self.pendingSeekTarget = nil
-                    self.seekFallbackWorkItem?.cancel()
-                    self.seekFallbackWorkItem = nil
-                }
+                self.pendingSeekTarget = nil
+                self.seekFallbackWorkItem?.cancel()
+                self.seekFallbackWorkItem = nil
             }
         }
     }
