@@ -74,12 +74,22 @@ final class CustomPlayerSlider: UIControl {
         }
     }
 
+    var showsPreviewPill: Bool = true {
+        didSet {
+            if !showsPreviewPill {
+                previewPill.layer.removeAllAnimations()
+                previewPill.alpha = 0
+                previewPill.isHidden = true
+            }
+        }
+    }
+
     static let previewDragThreshold: CGFloat = 6.0
     private var touchStartPoint: CGPoint = .zero
     private var suppressPreviewUntilDrag = false
 
     private var shouldShowPreviewPill: Bool {
-        isScrubbing && !suppressPreviewUntilDrag && (previewText?.isEmpty == false)
+        showsPreviewPill && isScrubbing && !suppressPreviewUntilDrag && (previewText?.isEmpty == false)
     }
 
     static func shouldRevealPreview(currentX: CGFloat, startX: CGFloat) -> Bool {
