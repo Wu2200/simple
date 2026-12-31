@@ -749,8 +749,8 @@ final class CustomPlayerControlsView: UIView {
         statusSpeedLabel.text = "0.00 MB/s"
 
         statusResolutionLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusResolutionLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        statusResolutionLabel.textColor = UIColor.white.withAlphaComponent(0.84)
+        statusResolutionLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        statusResolutionLabel.textColor = UIColor.white.withAlphaComponent(0.95)
         statusResolutionLabel.isHidden = true
 
         let leftStatusStack = UIStackView(arrangedSubviews: [networkIconView, statusSpeedLabel, statusResolutionLabel])
@@ -878,8 +878,8 @@ final class CustomPlayerControlsView: UIView {
         applyControlShadow(to: miniSpeedLabel, opacity: 0.85, radius: 3)
 
         miniResolutionLabel.translatesAutoresizingMaskIntoConstraints = false
-        miniResolutionLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
-        miniResolutionLabel.textColor = UIColor.white.withAlphaComponent(0.84)
+        miniResolutionLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        miniResolutionLabel.textColor = UIColor.white.withAlphaComponent(0.95)
         miniResolutionLabel.isHidden = true
         applyControlShadow(to: miniResolutionLabel, opacity: 0.85, radius: 3)
 
