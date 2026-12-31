@@ -1687,7 +1687,50 @@ enum CustomPlayerScript {
                 return false;
             }
 
-            function findPerformanceMediaFallback() {
+            function isAwaitingVideoMetadataFilter(el, url, sourceEl) {
+                if (!el || el.tagName !== 'VIDEO') return false;
+                var vw = Number(el.videoWidth) || 0;
+                var vh = Number(el.videoHeight) || 0;
+                if (vw > 0 && vh > 0) return false;
+                var lowerURL = (url || '').toLowerCase();
+                var isHLS = lowerURL.indexOf('.m3u8') !== -1 || lowerURL.indexOf('.m3u') !== -1;
+                if (isHLS) return false;
+                var srcAttrBounds = parseResolutionBoundsFromAttrs(sourceEl);
+                var elAttrBounds = parseResolutionBoundsFromAttrs(el);
+                var urlBounds = parseResolutionBoundsFromURL(url);
+                var knownHD = (srcAttrBounds && srcAttrBounds.max >= MIN_VIDEO_SHORT_EDGE)
+                    || (elAttrBounds && elAttrBounds.max >= MIN_VIDEO_SHORT_EDGE)
+                    || (urlBounds && urlBounds.max >= MIN_VIDEO_SHORT_EDGE);
+                if (knownHD) return false;
+                var hasControls = !!(el.controls || (el.hasAttribute && el.hasAttribute('controls')));
+                var isLoading = (el.networkState === 2) || !el.paused;
+                return !hasControls || isLoading;
+            }
+
+            function collectElementRawVideoURLs(el, targetMap) {
+                if (!el || el.tagName !== 'VIDEO' || !targetMap) return;
+                try {
+                    if (isPlayableRemoteURL(el.currentSrc)) {
+                        targetMap[resolveAbsoluteURL(el.currentSrc)] = true;
+                    }
+                    if (isPlayableRemoteURL(el.src)) {
+                        targetMap[resolveAbsoluteURL(el.src)] = true;
+                    }
+                    var attrSrc = el.getAttribute && el.getAttribute('src');
+                    if (isPlayableRemoteURL(attrSrc)) {
+                        targetMap[resolveAbsoluteURL(attrSrc)] = true;
+                    }
+                    var sources = el.querySelectorAll ? el.querySelectorAll('source') : [];
+                    for (var i = 0; i < sources.length; i++) {
+                        var s = sources[i].src || (sources[i].getAttribute && sources[i].getAttribute('src')) || '';
+                        if (isPlayableRemoteURL(s)) {
+                            targetMap[resolveAbsoluteURL(s)] = true;
+                        }
+                    }
+                } catch(e) {}
+            }
+
+            function findPerformanceMediaFallback(blockedUrls) {
                 try {
                     if (!window.performance || typeof performance.getEntriesByType !== 'function') return null;
                     var entries = performance.getEntriesByType('resource');
@@ -1695,6 +1738,7 @@ enum CustomPlayerScript {
                     for (var i = entries.length - 1; i >= 0; i--) {
                         var name = entries[i].name || '';
                         if (!isPlayableRemoteURL(name)) continue;
+                        if (blockedUrls && blockedUrls[name]) continue;
                         var lower = name.toLowerCase();
                         if (lower.indexOf('.ts') !== -1 || lower.indexOf('.m4s') !== -1) continue;
                         if (VIDEO_EXT_RE.test(name)) {
@@ -1724,7 +1768,7 @@ enum CustomPlayerScript {
                         }
                     }
                     if (directURL) {
-                        if (allowFiltered || !isFilteredVideoCandidate(el, directURL, '', null)) {
+                        if (allowFiltered || (!isFilteredVideoCandidate(el, directURL, '', null) && !isAwaitingVideoMetadataFilter(el, directURL, null))) {
                             return { url: directURL, mimeType: '' };
                         }
                     }
@@ -1737,7 +1781,7 @@ enum CustomPlayerScript {
                         if (!isPlayableRemoteURL(s)) continue;
                         var type = (sourceEl.getAttribute && sourceEl.getAttribute('type') || '').toLowerCase();
                         var abs = resolveAbsoluteURL(s);
-                        if (!allowFiltered && isFilteredVideoCandidate(el, abs, type, sourceEl)) {
+                        if (!allowFiltered && (isFilteredVideoCandidate(el, abs, type, sourceEl) || isAwaitingVideoMetadataFilter(el, abs, sourceEl))) {
                             continue;
                         }
                         if (type.indexOf('mpegurl') !== -1 || abs.toLowerCase().indexOf('.m3u8') !== -1) {
@@ -1855,15 +1899,18 @@ enum CustomPlayerScript {
                 var nodes = document.querySelectorAll('video, audio');
                 var items = [];
                 var seen = {};
+                var blockedUrls = {};
                 for (var i = 0; i < nodes.length; i++) {
                     var item = buildMediaItem(nodes[i], i, null, false);
                     if (item && !seen[item.url]) {
                         seen[item.url] = true;
                         items.push(item);
+                    } else if (!item) {
+                        collectElementRawVideoURLs(nodes[i], blockedUrls);
                     }
                 }
                 if (items.length === 0 && nodes.length > 0) {
-                    var perfInfo = findPerformanceMediaFallback();
+                    var perfInfo = findPerformanceMediaFallback(blockedUrls);
                     if (perfInfo) {
                         var fallbackItem = buildMediaItem(null, 0, perfInfo, false);
                         if (fallbackItem) {
@@ -1881,8 +1928,10 @@ enum CustomPlayerScript {
                 }
                 var permitFiltered = !!allowFiltered;
                 var item = buildMediaItem(el, 0, null, permitFiltered);
-                if (!item) {
-                    var fallbackInfo = findPerformanceMediaFallback();
+                if (!item && !permitFiltered) {
+                    var blockedMap = {};
+                    collectElementRawVideoURLs(el, blockedMap);
+                    var fallbackInfo = findPerformanceMediaFallback(blockedMap);
                     if (fallbackInfo) {
                         item = buildMediaItem(null, 0, fallbackInfo, false);
                     }
@@ -1934,7 +1983,8 @@ enum CustomPlayerScript {
                     action: 'open',
                     item: item,
                     candidates: allCandidates,
-                    manual: !!manualTrigger
+                    manual: !!manualTrigger,
+                    allowFiltered: permitFiltered
                 });
             }
 
@@ -1965,7 +2015,7 @@ enum CustomPlayerScript {
                     }
                     return 'blob';
                 }
-                var perfInfo = findPerformanceMediaFallback();
+                var perfInfo = findPerformanceMediaFallback(collectMediaSummaries().blockedUrls);
                 if (perfInfo) {
                     var item = buildMediaItem(null, 0, perfInfo, false);
                     if (item) {
@@ -1973,7 +2023,8 @@ enum CustomPlayerScript {
                             action: 'open',
                             item: item,
                             candidates: [item],
-                            manual: true
+                            manual: true,
+                            allowFiltered: false
                         });
                         return 'opened';
                     }
@@ -2240,12 +2291,17 @@ enum CustomPlayerScript {
                 var nodes = document.querySelectorAll('video, audio');
                 var summaries = [];
                 var seen = {};
+                var blockedUrls = {};
                 var bestEl = null;
                 var bestIsAudio = false;
                 for (var i = 0; i < nodes.length; i++) {
                     var el = nodes[i];
-                    var srcInfo = extractSourceInfo(el);
-                    if (!srcInfo || !srcInfo.url || seen[srcInfo.url]) continue;
+                    var srcInfo = extractSourceInfo(el, false);
+                    if (!srcInfo || !srcInfo.url) {
+                        collectElementRawVideoURLs(el, blockedUrls);
+                        continue;
+                    }
+                    if (seen[srcInfo.url]) continue;
                     seen[srcInfo.url] = true;
                     var isAudio = detectKind(el, srcInfo.url, srcInfo.mimeType, '') === 'audio';
                     summaries.push({ url: srcInfo.url, isAudio: isAudio, el: el });
@@ -2260,7 +2316,7 @@ enum CustomPlayerScript {
                         bestIsAudio = false;
                     }
                 }
-                return { summaries: summaries, bestEl: bestEl, bestIsAudio: bestIsAudio };
+                return { summaries: summaries, blockedUrls: blockedUrls, bestEl: bestEl, bestIsAudio: bestIsAudio };
             }
 
             window.__simple_player_set_external_media__ = function(list) {
@@ -2298,7 +2354,7 @@ enum CustomPlayerScript {
                 var summaries = scan.summaries;
                 var perfFallback = null;
                 if (summaries.length === 0) {
-                    perfFallback = findPerformanceMediaFallback();
+                    perfFallback = findPerformanceMediaFallback(scan.blockedUrls);
                 }
                 var sigParts = [];
                 for (var i = 0; i < summaries.length; i++) {
@@ -2363,7 +2419,7 @@ enum CustomPlayerScript {
                 var isAudio = scan.bestIsAudio;
                 var hasPerfFallback = false;
                 if (detectedUrls.length === 0) {
-                    var perfFallback = findPerformanceMediaFallback();
+                    var perfFallback = findPerformanceMediaFallback(scan.blockedUrls);
                     if (perfFallback) {
                         hasPerfFallback = true;
                         isAudio = perfFallback.kind === 'audio';
