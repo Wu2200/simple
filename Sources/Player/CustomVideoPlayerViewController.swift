@@ -130,6 +130,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private var activePanMode: PanMode = .none
+    private var panSeekUsesFloatingBar = false
     private var panStartPoint: CGPoint = .zero
     private var panStartTime: TimeInterval = 0
     private var panTargetTime: TimeInterval = 0
@@ -441,7 +442,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.videoCardView.layer.borderWidth = fullscreen ? 0 : 0.75
             self.videoShadowView.layer.shadowOpacity = fullscreen ? 0 : 0.42
             self.backdropView.backgroundColor = fullscreen ? .black : .clear
-            self.controlsView.applyLayoutMode(isFullscreen: fullscreen)
+            self.controlsView.hideFloatingSeek(after: 0, animated: false)
+            self.controlsView.applyLayoutMode(isFullscreen: fullscreen, forceVisible: fullscreen)
             self.view.layoutIfNeeded()
         }
 
@@ -1641,8 +1643,10 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 if abs(translation.x) >= abs(translation.y) {
                     activePanMode = .seek
                     isScrubbing = true
-                    controlsView.setControlsVisible(true, animated: true)
-                    controlsView.slider.isScrubbing = true
+                    panSeekUsesFloatingBar = !controlsView.areControlsVisible
+                    if !panSeekUsesFloatingBar {
+                        controlsView.slider.isScrubbing = true
+                    }
                 } else if panStartPoint.x < videoCardView.bounds.width * 0.5 {
                     activePanMode = .brightness
                 } else {
@@ -1665,7 +1669,15 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 if currentDuration > 0 {
                     controlsView.slider.value = Float(target / currentDuration)
                 }
-                controlsView.slider.previewText = "\(CustomPlayerMediaItem.formatTime(target))  (\(sign)\(Int(diff.rounded()))s)"
+                if panSeekUsesFloatingBar {
+                    controlsView.updateFloatingSeek(
+                        targetTime: target,
+                        startTime: panStartTime,
+                        duration: currentDuration
+                    )
+                } else {
+                    controlsView.slider.previewText = "\(CustomPlayerMediaItem.formatTime(target))  (\(sign)\(Int(diff.rounded()))s)"
+                }
             case .brightness:
                 let height = max(1, videoCardView.bounds.height * 0.7)
                 let next = min(max(panStartBrightness - translation.y / height, 0), 1)
@@ -1692,15 +1704,23 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             }
 
         case .ended, .cancelled, .failed:
+            let usedFloatingBar = panSeekUsesFloatingBar
             if activePanMode == .seek {
                 isScrubbing = false
-                controlsView.slider.isScrubbing = false
-                controlsView.slider.previewText = nil
+                if usedFloatingBar {
+                    controlsView.hideFloatingSeek(after: 0.45, animated: true)
+                } else {
+                    controlsView.slider.isScrubbing = false
+                    controlsView.slider.previewText = nil
+                }
                 seek(to: panTargetTime)
             }
+            panSeekUsesFloatingBar = false
             activePanMode = .none
             controlsView.hideHUD()
-            scheduleAutoHide()
+            if !usedFloatingBar {
+                scheduleAutoHide()
+            }
 
         default:
             break
