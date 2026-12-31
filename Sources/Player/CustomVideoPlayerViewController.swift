@@ -911,19 +911,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func startAVPlayer(for item: CustomPlayerMediaItem, cookieHeader: String?) {
-        var headers = item.customHeaders
-        if let ua = item.userAgent, !ua.isEmpty, headers["User-Agent"] == nil {
-            headers["User-Agent"] = ua
-        }
-        if let ref = item.referer, !ref.isEmpty, headers["Referer"] == nil {
-            headers["Referer"] = ref
-        }
-        if let origin = item.origin, !origin.isEmpty, headers["Origin"] == nil {
-            headers["Origin"] = origin
-        }
-        if let cookie = cookieHeader, !cookie.isEmpty, headers["Cookie"] == nil {
-            headers["Cookie"] = cookie
-        }
+        let headers = item.buildRequestHeaders(cookieHeader: cookieHeader)
 
         let asset: AVURLAsset
         if item.url.isFileURL || headers.isEmpty {
@@ -1676,22 +1664,57 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.scheduleAutoHide()
         })
 
-        if !currentItem.isLikelyHLS && currentItem.url.scheme?.lowercased().hasPrefix("http") == true {
-            elements.append(UIAction(
-                title: "下载视频文件",
-                image: UIImage(systemName: "arrow.down.circle")
-            ) { [weak self] _ in
-                guard let self = self else { return }
-                let ext = self.currentItem.url.pathExtension.isEmpty ? "mp4" : self.currentItem.url.pathExtension
-                let safeTitle = self.currentItem.title
-                    .replacingOccurrences(of: "/", with: "_")
-                    .replacingOccurrences(of: ":", with: "_")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let filename = safeTitle.isEmpty ? "video.\(ext)" : (safeTitle.lowercased().hasSuffix(".\(ext.lowercased())") ? safeTitle : "\(safeTitle).\(ext)")
-                DownloadCoordinator.shared.startDownload(url: self.currentItem.url, filename: filename)
-                self.controlsView.showHUD(iconName: "arrow.down.circle", text: "已加入下载", progress: nil, autoHideAfter: 1.1)
-                self.scheduleAutoHide()
-            })
+        if currentItem.canDownload {
+            if currentItem.isLikelyHLS {
+                elements.append(UIAction(
+                    title: "离线下载视频",
+                    image: UIImage(systemName: "arrow.down.circle")
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    let targetItem = self.currentItem
+                    let targetDuration = self.currentDuration > 0 ? self.currentDuration : targetItem.duration
+                    let enqueueDownload: (String?) -> Void = { [weak self] cookieHeader in
+                        let headers = targetItem.buildRequestHeaders(cookieHeader: cookieHeader)
+                        DownloadCoordinator.shared.startHLSDownload(
+                            url: targetItem.url,
+                            title: targetItem.title,
+                            headers: headers,
+                            isAudioOnly: false,
+                            duration: targetDuration,
+                            width: targetItem.width,
+                            height: targetItem.height,
+                            artist: targetItem.artist,
+                            album: targetItem.album
+                        )
+                        self?.controlsView.showHUD(iconName: "arrow.down.circle", text: "已加入离线下载", progress: nil, autoHideAfter: 1.2)
+                        self?.scheduleAutoHide()
+                    }
+                    if let provider = self.cookieHeaderProvider {
+                        provider(targetItem.url) { cookieHeader in
+                            DispatchQueue.main.async {
+                                enqueueDownload(cookieHeader)
+                            }
+                        }
+                    } else {
+                        enqueueDownload(nil)
+                    }
+                })
+            } else {
+                elements.append(UIAction(
+                    title: "下载视频文件",
+                    image: UIImage(systemName: "arrow.down.circle")
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    let filename = CustomPlayerMediaItem.sanitizedDownloadFilename(
+                        title: self.currentItem.title,
+                        url: self.currentItem.url,
+                        defaultExt: "mp4"
+                    )
+                    DownloadCoordinator.shared.startDownload(url: self.currentItem.url, filename: filename)
+                    self.controlsView.showHUD(iconName: "arrow.down.circle", text: "已加入下载", progress: nil, autoHideAfter: 1.1)
+                    self.scheduleAutoHide()
+                })
+            }
         }
 
         let bufferText = CustomPlayerSettings.formatForwardBufferMinutes(CustomPlayerSettings.shared.forwardBufferDuration)
