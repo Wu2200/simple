@@ -105,6 +105,36 @@ final class AudioPlaybackManager {
         playerItem?.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
     }
 
+    func canReuse(for tabID: UUID, url: URL) -> Bool {
+        CustomPlayerMediaItem.isSameActivePlayback(
+            existingTabID: ownerTabID,
+            existingURL: currentItem?.url,
+            existingFailed: playerItem?.status == .failed,
+            requestedTabID: tabID,
+            requestedURL: url
+        )
+    }
+
+    func mergeCandidates(_ incoming: [CustomPlayerMediaItem], for tabID: UUID) {
+        guard !incoming.isEmpty else { return }
+        var history = sessionHistoryByTab[tabID] ?? candidates
+        var didChange = false
+        for entry in incoming {
+            if !history.contains(where: { $0.url == entry.url }) {
+                history.append(entry)
+                didChange = true
+            }
+        }
+        if didChange {
+            sessionHistoryByTab[tabID] = history
+            candidates = history
+            if let activeURL = currentItem?.url,
+               let idx = candidates.firstIndex(where: { $0.url == activeURL }) {
+                currentIndex = idx
+            }
+        }
+    }
+
     func play(
         item: CustomPlayerMediaItem,
         candidates: [CustomPlayerMediaItem] = [],
