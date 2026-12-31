@@ -2297,8 +2297,28 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(cookie[23], 0x10)
         XCTAssertEqual(cookie[24], 0x06)
 
-        // Helper to wrap payload in a 188-byte MPEG-TS packet
-        func makeTSPacket(pid: UInt16, pusi: Bool, payload: Data) -> Data {
+        // Helper to wrap payload in a 188-byte MPEG-TS packet (uses adaptation field stuffing for PES packets)
+        func makeTSPacket(pid: UInt16, pusi: Bool, payload: Data, useAdaptationStuffing: Bool = false) -> Data {
+            if useAdaptationStuffing && payload.count < 184 {
+                let stuffTotal = 184 - payload.count
+                var pkt = Data([
+                    0x47,
+                    UInt8((pusi ? 0x40 : 0x00) | Int((pid >> 8) & 0x1F)),
+                    UInt8(pid & 0xFF),
+                    0x30
+                ])
+                if stuffTotal == 1 {
+                    pkt.append(0x00)
+                } else {
+                    pkt.append(UInt8(stuffTotal - 1))
+                    pkt.append(0x00)
+                    if stuffTotal > 2 {
+                        pkt.append(Data(repeating: 0xFF, count: stuffTotal - 2))
+                    }
+                }
+                pkt.append(payload)
+                return pkt
+            }
             var pkt = Data([
                 0x47,
                 UInt8((pusi ? 0x40 : 0x00) | Int((pid >> 8) & 0x1F)),
@@ -2309,16 +2329,21 @@ final class SimpleBrowserTests: XCTestCase {
             if pkt.count < 188 {
                 pkt.append(Data(repeating: 0xFF, count: 188 - pkt.count))
             }
-            return pkt.prefix(188)
+            return Data(pkt.prefix(188))
         }
 
-        func makePES(streamID: UInt8, pts90k: Int64, payload: Data) -> Data {
+        func makePES(streamID: UInt8, pts90k: Int64, payload: Data, includeLength: Bool = false) -> Data {
             let p0 = UInt8(0x21 | (((pts90k >> 30) & 0x07) << 1))
             let p1 = UInt8((pts90k >> 22) & 0xFF)
             let p2 = UInt8(0x01 | (((pts90k >> 15) & 0x7F) << 1))
             let p3 = UInt8((pts90k >> 7) & 0xFF)
             let p4 = UInt8(0x01 | ((pts90k & 0x7F) << 1))
-            var pes = Data([0x00, 0x00, 0x01, streamID, 0x00, 0x00, 0x80, 0x80, 0x05, p0, p1, p2, p3, p4])
+            let pesLen = includeLength ? (8 + payload.count) : 0
+            var pes = Data([
+                0x00, 0x00, 0x01, streamID,
+                UInt8((pesLen >> 8) & 0xFF), UInt8(pesLen & 0xFF),
+                0x80, 0x80, 0x05, p0, p1, p2, p3, p4
+            ])
             pes.append(payload)
             return pes
         }
@@ -2338,8 +2363,8 @@ final class SimpleBrowserTests: XCTestCase {
             0x0F, 0xE1, 0x01, 0xF0, 0x00,
             0x00, 0x00, 0x00, 0x00
         ])))
-        tsStream.append(makeTSPacket(pid: 0x0100, pusi: true, payload: makePES(streamID: 0xE0, pts90k: 90_000, payload: annexB)))
-        tsStream.append(makeTSPacket(pid: 0x0101, pusi: true, payload: makePES(streamID: 0xC0, pts90k: 90_000, payload: adtsFrame)))
+        tsStream.append(makeTSPacket(pid: 0x0100, pusi: true, payload: makePES(streamID: 0xE0, pts90k: 90_000, payload: annexB), useAdaptationStuffing: true))
+        tsStream.append(makeTSPacket(pid: 0x0101, pusi: true, payload: makePES(streamID: 0xC0, pts90k: 90_000, payload: adtsFrame, includeLength: true), useAdaptationStuffing: true))
 
         let demux = HLSTSDemuxer()
         _ = demux.feedSegment(tsStream)
