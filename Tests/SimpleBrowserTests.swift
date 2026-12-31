@@ -1589,6 +1589,9 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(script.contains("isPreviewVideoURL"))
         XCTAssertTrue(script.contains("isPreviewVideoElement"))
         XCTAssertTrue(script.contains("isLowResolutionVideoElement"))
+        XCTAssertTrue(script.contains("isAwaitingVideoMetadataFilter"))
+        XCTAssertTrue(script.contains("collectElementRawVideoURLs"))
+        XCTAssertTrue(script.contains("blockedUrls"))
         XCTAssertTrue(script.contains("MIN_VIDEO_SHORT_EDGE = 481"))
         XCTAssertFalse(script.contains("5500"))
     }
