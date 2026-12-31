@@ -15,6 +15,7 @@ protocol TabItemDelegate: AnyObject {
     func tabRequestAlert(_ tab: TabItem, message: String, completionHandler: @escaping () -> Void)
     func tabRequestConfirm(_ tab: TabItem, message: String, completionHandler: @escaping (Bool) -> Void)
     func tabRequestPrompt(_ tab: TabItem, prompt: String, defaultText: String?, completionHandler: @escaping (String?) -> Void)
+    func tabRequestOpenCustomPlayer(_ tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem])
 }
 
 final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
