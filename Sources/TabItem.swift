@@ -374,6 +374,7 @@ final class TabItem: NSObject {
         let wasFailureOrIncomplete = isDisplayingFailurePage || !hasCommittedCurrentPage
 
         webView.stopLoading()
+        AudioPlaybackManager.shared.stopIfOwned(by: id)
         webView.evaluateJavaScript("""
         (function(){
             try {
@@ -415,6 +416,9 @@ final class TabItem: NSObject {
     }
 
     func prepareForExplicitLoad(url targetURL: URL, isUserInitiated: Bool = true) {
+        if url != targetURL {
+            AudioPlaybackManager.shared.stopIfOwned(by: id)
+        }
         if isOnHome {
             if let existingWebURL = webView.url, existingWebURL.absoluteString != "about:blank" {
                 abandonedBackHistoryCount = webView.backForwardList.backList.count + 1
@@ -488,6 +492,7 @@ final class TabItem: NSObject {
     func destroy() {
         guard !isDestroyed else { return }
         isDestroyed = true
+        AudioPlaybackManager.shared.stopIfOwned(by: id)
         reloadCoverView.layer.removeAllAnimations()
         reloadCoverView.alpha = 0
         reloadCoverView.isHidden = true
