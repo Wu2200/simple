@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import MediaPlayer
+import Network
 import UIKit
 
 private final class PlayerRenderView: UIView {
@@ -63,6 +64,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var currentVideoAspectRatio: CGFloat = 16.0 / 9.0
 
     var isPlayerFullscreen: Bool { isFullscreen }
+    let ownerTabID: UUID
 
     private var candidates: [CustomPlayerMediaItem]
     private var currentIndex: Int
@@ -88,6 +90,13 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var presentationSizeObservation: NSKeyValueObservation?
     private var pipController: AVPictureInPictureController?
     private var pipPossibleObservation: NSKeyValueObservation?
+    private var userRequestedPiP = false
+    private var isWaitingForManualPiP = false
+    private var pipStartTimeoutWorkItem: DispatchWorkItem?
+    private var pathMonitor: NWPathMonitor?
+    private var clockTimer: Timer?
+    private var previousBatteryMonitoringEnabled = false
+    private let speedRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
 
     private var isFillMode = false
     private var currentRate: Float = CustomPlayerSettings.shared.defaultRate
@@ -138,8 +147,10 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     init(
         item: CustomPlayerMediaItem,
         candidates: [CustomPlayerMediaItem] = [],
+        ownerTabID: UUID = UUID(),
         cookieHeaderProvider: ((URL, @escaping (String?) -> Void) -> Void)? = nil
     ) {
+        self.ownerTabID = ownerTabID
         if candidates.isEmpty {
             self.candidates = [item]
             self.currentIndex = 0
@@ -189,15 +200,26 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         setupGestures()
         setupAudioSession()
         setupNotifications()
+        setupStatusStripMonitoring()
         _ = volumeSlider
 
-        controlsView.updateSpeedTitle(currentRate)
         controlsView.updateSourceListVisibility(count: candidates.count)
         controlsView.applyLayoutMode(isFullscreen: false)
         controlsView.setControlsVisible(true, animated: false)
         rebuildMenus()
 
         loadCurrentItem()
+    }
+
+    func setActiveTabID(_ tabID: UUID) {
+        guard !isTransitioningOut else { return }
+        let isOwner = (tabID == ownerTabID)
+        view.isHidden = !isOwner
+        if !isOwner && !userRequestedPiP {
+            player?.pause()
+            controlsView.updatePlayingState(isPlaying: false, isBuffering: false)
+            cancelAutoHide()
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -259,6 +281,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         isTransitioningOut = true
         saveCurrentProgress()
         teardownPlayer()
+        stopStatusStripMonitoring()
         if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
             CustomPlayerOrientationManager.setPlayerMode(false, in: self)
         }
@@ -275,6 +298,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         NotificationCenter.default.removeObserver(self)
         autoHideWorkItem?.cancel()
         seekFallbackWorkItem?.cancel()
+        pipStartTimeoutWorkItem?.cancel()
+        stopStatusStripMonitoring()
         teardownPlayer()
     }
 
@@ -387,7 +412,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private func setFullscreen(_ fullscreen: Bool, animated: Bool = true) {
         guard isFullscreen != fullscreen else { return }
         isFullscreen = fullscreen
-        controlsView.setSpeedPickerVisible(false, animated: false)
 
         if let passView = view as? VideoPlayerPassThroughView {
             passView.shouldPassThrough = !fullscreen
@@ -459,22 +483,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
         controlsView.onRetry = { [weak self] in
             self?.loadCurrentItem()
-        }
-        controlsView.onSelectRate = { [weak self] rate in
-            guard let self = self else { return }
-            self.currentRate = rate
-            self.controlsView.updateSpeedTitle(rate)
-            if self.isPlaying {
-                self.player?.rate = rate
-            }
-            self.scheduleAutoHide()
-        }
-        controlsView.onToggleSpeedPicker = { [weak self] isVisible in
-            if isVisible {
-                self?.cancelAutoHide()
-            } else {
-                self?.scheduleAutoHide()
-            }
         }
 
         controlsView.slider.onScrubBegan = { [weak self] in
@@ -549,6 +557,12 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         )
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(handleAppDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(handleSettingsUpdated),
             name: CustomPlayerSettings.didUpdateNotification,
             object: nil
@@ -559,14 +573,131 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             name: .AVPlayerItemDidPlayToEndTime,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStopForTabNotification(_:)),
+            name: CustomVideoPlayerLifecycle.stopForTabNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBatteryStatusChanged),
+            name: UIDevice.batteryLevelDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBatteryStatusChanged),
+            name: UIDevice.batteryStateDidChangeNotification,
+            object: nil
+        )
+    }
+
+    private func setupStatusStripMonitoring() {
+        previousBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        updateClockDisplay()
+        updateBatteryDisplay()
+
+        clockTimer?.invalidate()
+        let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
+            self?.updateClockDisplay()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        clockTimer = timer
+
+        pathMonitor?.cancel()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let symbol: String
+            if path.status != .satisfied {
+                symbol = "wifi.slash"
+            } else if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) {
+                symbol = "wifi"
+            } else if path.usesInterfaceType(.cellular) {
+                symbol = "antenna.radiowaves.left.and.right"
+            } else {
+                symbol = "network"
+            }
+            DispatchQueue.main.async {
+                self?.controlsView.updateNetworkConnectionIcon(symbolName: symbol)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "SimpleBrowser.PlayerNetworkMonitor"))
+        pathMonitor = monitor
+    }
+
+    private func stopStatusStripMonitoring() {
+        clockTimer?.invalidate()
+        clockTimer = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        UIDevice.current.isBatteryMonitoringEnabled = previousBatteryMonitoringEnabled
+    }
+
+    private func updateClockDisplay() {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        controlsView.updateClockText(formatter.string(from: Date()))
+    }
+
+    @objc private func handleBatteryStatusChanged() {
+        updateBatteryDisplay()
+    }
+
+    private func updateBatteryDisplay() {
+        let level = UIDevice.current.batteryLevel
+        let state = UIDevice.current.batteryState
+        let isCharging = (state == .charging || state == .full)
+        guard level >= 0 else {
+            controlsView.updateBatteryStatus(percentText: "", symbolName: isCharging ? "battery.100.bolt" : "battery.100")
+            return
+        }
+        let pct = Int((level * 100).rounded())
+        let symbol: String
+        if isCharging {
+            symbol = "battery.100.bolt"
+        } else if pct >= 88 {
+            symbol = "battery.100"
+        } else if pct >= 63 {
+            symbol = "battery.75"
+        } else if pct >= 38 {
+            symbol = "battery.50"
+        } else if pct >= 15 {
+            symbol = "battery.25"
+        } else {
+            symbol = "battery.0"
+        }
+        controlsView.updateBatteryStatus(percentText: "\(pct)%", symbolName: symbol)
+    }
+
+    @objc private func handleStopForTabNotification(_ notification: Notification) {
+        guard let tabID = notification.userInfo?["tabID"] as? UUID, tabID == ownerTabID else { return }
+        closePlayer(animated: false)
     }
 
     @objc private func handleAppWillResignActive() {
         saveCurrentProgress()
+        if !userRequestedPiP {
+            destroyPiPController()
+        }
+    }
+
+    @objc private func handleAppDidEnterBackground() {
+        if !userRequestedPiP {
+            destroyPiPController()
+        }
     }
 
     @objc private func handleSettingsUpdated() {
         playerItem?.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
+        let persistedRate = CustomPlayerSettings.shared.defaultRate
+        if abs(currentRate - persistedRate) > 0.001 {
+            currentRate = persistedRate
+            if isPlaying && !isLongPressSpeedActive {
+                player?.rate = persistedRate
+            }
+        }
         rebuildMenus()
     }
 
@@ -610,10 +741,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         timeControlObservation = nil
         presentationSizeObservation?.invalidate()
         presentationSizeObservation = nil
-        pipPossibleObservation?.invalidate()
-        pipPossibleObservation = nil
-        pipController?.delegate = nil
-        pipController = nil
+        destroyPiPController()
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         renderView.player = nil
@@ -628,6 +756,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         pendingAutoSwitchToAudio = false
         currentDuration = currentItem.duration
         currentTime = 0
+        currentRate = CustomPlayerSettings.shared.defaultRate
 
         controlsView.titleLabel.text = currentItem.title
         controlsView.subtitleLabel.text = currentItem.metadataSubtitle
@@ -765,25 +894,30 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func setupPiP() {
-        guard AVPictureInPictureController.isPictureInPictureSupported() else {
-            controlsView.pipButton.isHidden = true
-            return
-        }
-        guard let pip = AVPictureInPictureController(playerLayer: renderView.playerLayer) else {
-            controlsView.pipButton.isHidden = true
-            return
-        }
-        pip.delegate = self
-        // Never auto-enter PiP when returning to the Home screen; only manual tap enters PiP
-        pip.canStartPictureInPictureAutomaticallyFromInline = false
-        self.pipController = pip
-        pipPossibleObservation = pip.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
-            DispatchQueue.main.async {
-                self?.controlsView.pipButton.isEnabled = controller.isPictureInPicturePossible
-                self?.controlsView.pipButton.alpha = controller.isPictureInPicturePossible ? 1.0 : 0.45
+        // Keep PiP controller torn down until the user explicitly taps the PiP button
+        // so returning to the Home screen (even in fullscreen) can never auto-start PiP.
+        destroyPiPController()
+        controlsView.pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
+        controlsView.pipButton.isEnabled = true
+        controlsView.pipButton.alpha = 1.0
+    }
+
+    private func destroyPiPController() {
+        pipStartTimeoutWorkItem?.cancel()
+        pipStartTimeoutWorkItem = nil
+        isWaitingForManualPiP = false
+        pipPossibleObservation?.invalidate()
+        pipPossibleObservation = nil
+        if let pip = pipController {
+            if pip.isPictureInPictureActive {
+                pip.stopPictureInPicture()
             }
+            pip.canStartPictureInPictureAutomaticallyFromInline = false
+            pip.delegate = nil
         }
-        controlsView.pipButton.isHidden = false
+        pipController = nil
+        userRequestedPiP = false
+        controlsView.updatePiPIcon(isActive: false)
     }
 
     private func bindObservers(player: AVPlayer, item: AVPlayerItem) {
@@ -1068,12 +1202,50 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func togglePiP() {
-        guard let pip = pipController else { return }
-        if pip.isPictureInPictureActive {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if let pip = pipController, pip.isPictureInPictureActive {
+            userRequestedPiP = false
             pip.stopPictureInPicture()
-        } else {
-            pip.startPictureInPicture()
+            return
         }
+
+        userRequestedPiP = true
+        isWaitingForManualPiP = true
+        if pipController == nil {
+            guard let pip = AVPictureInPictureController(playerLayer: renderView.playerLayer) else {
+                userRequestedPiP = false
+                isWaitingForManualPiP = false
+                return
+            }
+            pip.delegate = self
+            pip.canStartPictureInPictureAutomaticallyFromInline = false
+            pipController = pip
+            pipPossibleObservation?.invalidate()
+            pipPossibleObservation = pip.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
+                DispatchQueue.main.async {
+                    guard let self = self, self.isWaitingForManualPiP, self.userRequestedPiP else { return }
+                    if controller.isPictureInPicturePossible {
+                        self.isWaitingForManualPiP = false
+                        self.pipStartTimeoutWorkItem?.cancel()
+                        self.pipStartTimeoutWorkItem = nil
+                        controller.startPictureInPicture()
+                    }
+                }
+            }
+        } else if let pip = pipController, pip.isPictureInPicturePossible {
+            isWaitingForManualPiP = false
+            pip.startPictureInPicture()
+            return
+        }
+
+        pipStartTimeoutWorkItem?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isWaitingForManualPiP else { return }
+            self.destroyPiPController()
+            self.controlsView.showHUD(iconName: "pip.enter", text: "当前暂不支持画中画", progress: nil, autoHideAfter: 1.2)
+        }
+        pipStartTimeoutWorkItem = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: timeout)
     }
 
     private func dismissMenusAndPresented(completion: @escaping () -> Void) {
@@ -1130,6 +1302,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let audioItem = baseItem.withMediaKind(.audio).withInitialTime(resumeTime)
         let list = candidates.map { $0.url == audioItem.url ? audioItem : $0 }
         teardownPlayer()
+        stopStatusStripMonitoring()
         if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
             CustomPlayerOrientationManager.setPlayerMode(false, in: self)
         }
@@ -1170,7 +1343,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         CustomPlayerProgressStore.shared.saveProgress(pendingSeekTarget ?? currentTime, duration: currentDuration, for: currentItem.url)
     }
 
-    private func closePlayer() {
+    private func closePlayer(animated: Bool = true) {
         if isTransitioningOut {
             // Failsafe: never trap the user on the player screen even if an auto-switch was interrupted
             controlsView.moreButton.contextMenuInteraction?.dismissMenu()
@@ -1181,7 +1354,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 removeFromParent()
                 onDidClose?()
             } else {
-                presentingViewController?.dismiss(animated: true) { [weak self] in
+                presentingViewController?.dismiss(animated: animated) { [weak self] in
                     self?.onDidClose?()
                 }
             }
@@ -1192,29 +1365,36 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let finalTime = pendingSeekTarget ?? currentTime
         let syncCallback = CustomPlayerSettings.shared.syncProgressBack ? onCloseSyncTime : nil
         teardownPlayer()
+        stopStatusStripMonitoring()
         if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
             CustomPlayerOrientationManager.setPlayerMode(false, in: self)
         }
         dismissMenusAndPresented { [weak self] in
             guard let self = self else { return }
             if self.parent != nil && self.presentingViewController == nil {
-                UIView.animate(
-                    withDuration: 0.20,
-                    delay: 0,
-                    options: [.curveEaseIn, .beginFromCurrentState],
-                    animations: {
-                        self.videoShadowView.alpha = 0
-                        self.videoShadowView.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
-                        self.backdropView.alpha = 0
-                    },
-                    completion: { _ in
-                        self.removeSelfFromContainer(animated: false) {
-                            syncCallback?(finalTime)
+                if animated {
+                    UIView.animate(
+                        withDuration: 0.20,
+                        delay: 0,
+                        options: [.curveEaseIn, .beginFromCurrentState],
+                        animations: {
+                            self.videoShadowView.alpha = 0
+                            self.videoShadowView.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
+                            self.backdropView.alpha = 0
+                        },
+                        completion: { _ in
+                            self.removeSelfFromContainer(animated: false) {
+                                syncCallback?(finalTime)
+                            }
                         }
+                    )
+                } else {
+                    self.removeSelfFromContainer(animated: false) {
+                        syncCallback?(finalTime)
                     }
-                )
+                }
             } else {
-                self.removeSelfFromContainer(animated: true) {
+                self.removeSelfFromContainer(animated: animated) {
                     syncCallback?(finalTime)
                 }
             }
@@ -1228,10 +1408,41 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         rebuildSourceMenu()
     }
 
-    private func rebuildMoreMenu() {
-        var actions: [UIAction] = []
+    private func formatRate(_ rate: Float) -> String {
+        abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
+    }
 
-        actions.append(UIAction(
+    private func rebuildMoreMenu() {
+        var elements: [UIMenuElement] = []
+
+        let speedActions = speedRates.map { rate -> UIAction in
+            UIAction(
+                title: formatRate(rate),
+                state: abs(currentRate - rate) < 0.01 ? .on : .off
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                self.currentRate = rate
+                CustomPlayerSettings.shared.defaultRate = rate
+                if self.isPlaying && !self.isLongPressSpeedActive {
+                    self.player?.rate = rate
+                }
+                self.rebuildMoreMenu()
+                self.controlsView.showHUD(
+                    iconName: "gauge.with.dots.needle.67percent",
+                    text: "倍速 \(self.formatRate(rate))",
+                    progress: nil,
+                    autoHideAfter: 1.0
+                )
+                self.scheduleAutoHide()
+            }
+        }
+        elements.append(UIMenu(
+            title: "倍速（\(formatRate(currentRate))）",
+            image: UIImage(systemName: "speedometer"),
+            children: speedActions
+        ))
+
+        elements.append(UIAction(
             title: isFillMode ? "适应画面" : "铺满画面",
             image: UIImage(systemName: isFillMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
         ) { [weak self] _ in
@@ -1239,7 +1450,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         })
 
         if onSwitchToAudioMode != nil {
-            actions.append(UIAction(
+            elements.append(UIAction(
                 title: "以纯音频模式播放",
                 image: UIImage(systemName: "headphones")
             ) { [weak self] _ in
@@ -1247,7 +1458,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             })
         }
 
-        actions.append(UIAction(
+        elements.append(UIAction(
             title: "拷贝播放链接",
             image: UIImage(systemName: "doc.on.doc")
         ) { [weak self] _ in
@@ -1258,7 +1469,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         })
 
         if !currentItem.isLikelyHLS && currentItem.url.scheme?.lowercased().hasPrefix("http") == true {
-            actions.append(UIAction(
+            elements.append(UIAction(
                 title: "下载视频文件",
                 image: UIImage(systemName: "arrow.down.circle")
             ) { [weak self] _ in
@@ -1276,7 +1487,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
 
         let bufferSeconds = Int(CustomPlayerSettings.shared.forwardBufferDuration.rounded())
-        actions.append(UIAction(
+        elements.append(UIAction(
             title: "缓存时间（\(bufferSeconds) 秒）",
             image: UIImage(systemName: "timer")
         ) { [weak self] _ in
@@ -1315,7 +1526,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             )
         })
 
-        actions.append(UIAction(
+        elements.append(UIAction(
             title: "播放器设置",
             image: UIImage(systemName: "slider.horizontal.3")
         ) { [weak self] _ in
@@ -1327,7 +1538,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.present(nav, animated: true)
         })
 
-        controlsView.moreButton.menu = UIMenu(children: actions)
+        controlsView.moreButton.menu = UIMenu(children: elements)
     }
 
     private func rebuildSourceMenu() {
@@ -1379,11 +1590,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     // MARK: - Gestures
 
     @objc private func handleSingleTap() {
-        if controlsView.isSpeedPickerVisible {
-            controlsView.setSpeedPickerVisible(false, animated: true)
-            scheduleAutoHide()
-            return
-        }
         let nextVisible = !controlsView.areControlsVisible
         controlsView.setControlsVisible(nextVisible, animated: true)
         if nextVisible {
@@ -1581,25 +1787,21 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         if gestureRecognizer === windowDragPan {
             guard !isFullscreen else { return false }
             if let touchedView = touch.view {
-                if touchedView is UIControl ||
-                   touchedView.isDescendant(of: controlsView.slider) ||
-                   touchedView.isDescendant(of: controlsView.speedPickerGlass) {
+                if touchedView is UIControl || touchedView.isDescendant(of: controlsView.slider) {
                     return false
-                }
-                if touchedView.isDescendant(of: controlsView.topBar) ||
-                   touchedView.isDescendant(of: controlsView.bottomBar) {
-                    return true
                 }
             }
             let pt = touch.location(in: videoCardView)
             return CustomPlayerWindowLayout.isPointInDragEdge(pt, bounds: videoCardView.bounds)
         }
 
-        if let touchedView = touch.view,
-           touchedView is UIControl ||
+        if let touchedView = touch.view, touchedView is UIControl {
+            return false
+        }
+
+        if isFullscreen, let touchedView = touch.view,
            touchedView.isDescendant(of: controlsView.topBar) ||
-           touchedView.isDescendant(of: controlsView.bottomBar) ||
-           touchedView.isDescendant(of: controlsView.speedPickerGlass) {
+           touchedView.isDescendant(of: controlsView.bottomBar) {
             return false
         }
 
@@ -1614,11 +1816,17 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     // MARK: - AVPictureInPictureControllerDelegate
 
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        if !userRequestedPiP {
+            pictureInPictureController.stopPictureInPicture()
+        }
+    }
+
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         controlsView.updatePiPIcon(isActive: true)
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        controlsView.updatePiPIcon(isActive: false)
+        destroyPiPController()
     }
 }
