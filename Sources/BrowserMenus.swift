@@ -651,7 +651,7 @@ extension BrowserViewController {
         ))
 
         items.append(CustomBottomSheetItem(
-            title: "视频播放",
+            title: "媒体播放",
             iconName: "play.rectangle.fill",
             dismissOnTap: true,
             handler: { [weak self] in
