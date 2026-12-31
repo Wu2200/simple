@@ -31,7 +31,7 @@ final class CustomPlayerSettingsViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 3
-        case 1: return 3
+        case 1: return 4
         default: return 4
         }
     }
@@ -85,9 +85,12 @@ final class CustomPlayerSettingsViewController: UITableViewController {
             case 1:
                 cell.textLabel?.text = "长按加速倍速"
                 cell.detailTextLabel?.text = formatRate(settings.longPressRate)
-            default:
+            case 2:
                 cell.textLabel?.text = "快进 / 快退步长"
                 cell.detailTextLabel?.text = "\(Int(settings.skipSeconds.rounded())) 秒"
+            default:
+                cell.textLabel?.text = "预缓冲缓存时间"
+                cell.detailTextLabel?.text = "\(Int(settings.forwardBufferDuration.rounded())) 秒"
             }
             return cell
         }
@@ -147,11 +150,25 @@ final class CustomPlayerSettingsViewController: UITableViewController {
                     self?.settings.longPressRate = rate
                     self?.tableView.reloadRows(at: [indexPath], with: .none)
                 }
-            default:
+            case 2:
                 presentSkipPicker { [weak self] seconds in
                     self?.settings.skipSeconds = seconds
                     self?.tableView.reloadRows(at: [indexPath], with: .none)
                 }
+            default:
+                settings.presentForwardBufferDurationPrompt(
+                    from: self,
+                    onSaved: { [weak self] _ in
+                        self?.tableView.reloadRows(at: [indexPath], with: .none)
+                    },
+                    onInvalid: { [weak self] in
+                        let minVal = Int(CustomPlayerSettings.minForwardBufferDuration.rounded())
+                        let maxVal = Int(CustomPlayerSettings.maxForwardBufferDuration.rounded())
+                        let tip = UIAlertController(title: "无效输入", message: "请输入 \(minVal)–\(maxVal) 之间的秒数。", preferredStyle: .alert)
+                        tip.addAction(UIAlertAction(title: "好", style: .default))
+                        self?.present(tip, animated: true)
+                    }
+                )
             }
             return
         }
