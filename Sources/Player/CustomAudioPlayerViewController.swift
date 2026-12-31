@@ -628,6 +628,17 @@ final class CustomMiniAudioBarView: UIVisualEffectView, UIGestureRecognizerDeleg
         syncState()
     }
 
+    func playAppearAnimation() {
+        guard !isHidden else { return }
+        layer.removeAllAnimations()
+        alpha = 0
+        transform = CGAffineTransform(translationX: 0, y: 20).scaledBy(x: 0.94, y: 0.94)
+        UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.35, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.alpha = 1
+            self.transform = .identity
+        }
+    }
+
     init() {
         super.init(effect: UIBlurEffect(style: .systemChromeMaterialLight))
         layer.cornerRadius = 20
@@ -1500,11 +1511,15 @@ final class CustomAudioPlayerViewController: UIViewController {
         nextButton.tintColor = primaryInk
 
         if isDark {
-            playPauseButton.backgroundColor = .white
-            playPauseButton.tintColor = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
-            loadingIndicator.color = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+            playPauseButton.backgroundColor = UIColor(red: 0.52, green: 0.55, blue: 0.60, alpha: 0.58)
+            playPauseButton.layer.borderWidth = 0.5
+            playPauseButton.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+            playPauseButton.tintColor = .white
+            loadingIndicator.color = .white
         } else {
-            playPauseButton.backgroundColor = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+            playPauseButton.backgroundColor = UIColor(red: 0.44, green: 0.47, blue: 0.52, alpha: 0.62)
+            playPauseButton.layer.borderWidth = 0.5
+            playPauseButton.layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor
             playPauseButton.tintColor = .white
             loadingIndicator.color = .white
         }
