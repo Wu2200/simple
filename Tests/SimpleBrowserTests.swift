@@ -1337,4 +1337,81 @@ final class SimpleBrowserTests: XCTestCase {
         sourceTab.destroy()
         manualTab.destroy()
     }
+
+    func testCustomPlayerMediaItemParsingAndFormatting() {
+        let fallbackPage = URL(string: "https://example.com/watch/123")!
+
+        let relativeDict: [String: Any] = [
+            "url": "/media/episode1.m3u8?token=abc",
+            "title": "第 1 集",
+            "poster": "/posters/ep1.jpg",
+            "currentTime": 42.5,
+            "duration": 600,
+            "width": 1920,
+            "height": 1080
+        ]
+        let parsed = CustomPlayerMediaItem.parse(
+            from: relativeDict,
+            fallbackPageURL: fallbackPage,
+            fallbackTitle: "Fallback",
+            userAgent: "TestUA"
+        )
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.url.absoluteString, "https://example.com/media/episode1.m3u8?token=abc")
+        XCTAssertEqual(parsed?.posterURL?.absoluteString, "https://example.com/posters/ep1.jpg")
+        XCTAssertEqual(parsed?.referer, "https://example.com/watch/123")
+        XCTAssertEqual(parsed?.origin, "https://example.com")
+        XCTAssertEqual(parsed?.title, "第 1 集")
+        XCTAssertEqual(parsed?.initialTime, 42.5)
+        XCTAssertEqual(parsed?.duration, 600)
+        XCTAssertTrue(parsed?.isLikelyHLS ?? false)
+        XCTAssertTrue(parsed?.isLandscapePreferred ?? false)
+
+        // Reject blob/data/javascript schemes
+        XCTAssertNil(CustomPlayerMediaItem.parse(from: ["url": "blob:https://example.com/abc"], fallbackPageURL: fallbackPage))
+        XCTAssertNil(CustomPlayerMediaItem.parse(from: ["url": "data:video/mp4;base64,AAAA"], fallbackPageURL: fallbackPage))
+        XCTAssertNil(CustomPlayerMediaItem.parse(from: ["url": "javascript:alert(1)"], fallbackPageURL: fallbackPage))
+
+        // Time formatting
+        XCTAssertEqual(CustomPlayerMediaItem.formatTime(0), "00:00")
+        XCTAssertEqual(CustomPlayerMediaItem.formatTime(.nan), "00:00")
+        XCTAssertEqual(CustomPlayerMediaItem.formatTime(65), "01:05")
+        XCTAssertEqual(CustomPlayerMediaItem.formatTime(3661), "1:01:01")
+    }
+
+    func testCustomPlayerSettingsAndProgressStore() {
+        let suiteName = "SimpleBrowserCustomPlayerTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            DomainSettingsStore.shared.removeSetting(domain: "video.example.com", setting: "customPlayer")
+        }
+
+        let settings = CustomPlayerSettings(defaults: defaults)
+        XCTAssertTrue(settings.isEnabled)
+        XCTAssertTrue(settings.interceptFullscreen)
+        XCTAssertTrue(settings.showFloatingButton)
+        XCTAssertEqual(settings.skipSeconds, 10)
+        XCTAssertTrue(settings.shouldEnable(forHost: "video.example.com"))
+
+        DomainSettingsStore.shared.setBool(domain: "video.example.com", setting: "customPlayer", value: false)
+        XCTAssertFalse(settings.shouldEnable(forHost: "VIDEO.EXAMPLE.COM"))
+
+        let store = CustomPlayerProgressStore(defaults: defaults)
+        let url1 = URL(string: "https://cdn.example.com/movie.mp4?token=111")!
+        let url2 = URL(string: "https://cdn.example.com/movie.mp4?token=222")!
+
+        store.saveProgress(120, duration: 600, for: url1)
+        XCTAssertEqual(store.savedProgress(for: url2), 120)
+
+        // Near-end clears saved progress
+        store.saveProgress(598, duration: 600, for: url1)
+        XCTAssertNil(store.savedProgress(for: url1))
+
+        // Manual scan & injected script contain bridge hook
+        let scriptSource = CustomPlayerScript.makeUserScriptSource(interceptFullscreen: true, showFloatingButton: true)
+        XCTAssertTrue(scriptSource.contains("PlayerBridge"))
+        XCTAssertTrue(scriptSource.contains("webkitEnterFullscreen"))
+        XCTAssertTrue(CustomPlayerScript.manualScanScriptSource.contains("__simple_player_manual_scan__"))
+    }
 }
