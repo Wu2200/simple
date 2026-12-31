@@ -674,12 +674,41 @@ extension TabItem {
                 floatingButtonPosition: CustomPlayerSettings.shared.floatingButtonNormalizedPosition
             )
             self.webView.evaluateJavaScript(js, completionHandler: nil)
+            if !self.externalFrameMedia.isEmpty {
+                self.syncExternalFrameMediaToMainFrame()
+            }
         }
         if Thread.isMainThread {
             apply()
         } else {
             DispatchQueue.main.async(execute: apply)
         }
+    }
+
+    func syncExternalFrameMediaToMainFrame() {
+        guard !isOnHome, !isDisplayingFailurePage,
+              let currentURL = webView.url,
+              currentURL.absoluteString != "about:blank" else {
+            return
+        }
+        let js = CustomPlayerScript.makeExternalMediaSyncScriptSource(
+            summaryJSON: externalFrameMedia.summaryJSONString()
+        )
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    @discardableResult
+    func openExternalFrameMedia(manual: Bool) -> Bool {
+        let mainHost = webView.url?.host ?? url?.host
+        if !manual && !CustomPlayerSettings.shared.shouldEnable(forHost: mainHost) {
+            return false
+        }
+        guard let preferred = externalFrameMedia.preferredItem() else {
+            return false
+        }
+        let candidates = externalFrameMedia.allItems()
+        delegate?.tabRequestOpenCustomPlayer(self, item: preferred, candidates: candidates.isEmpty ? [preferred] : candidates)
+        return true
     }
 
     func scanAndOpenCustomPlayer() {
@@ -692,8 +721,13 @@ extension TabItem {
         webView.evaluateJavaScript(CustomPlayerScript.manualScanScriptSource) { [weak self] result, _ in
             guard let self = self else { return }
             let status = result as? String ?? "none"
-            if status == "none" {
-                self.delegate?.tabRequestShowToast("当前页面未检测到可播放视频")
+            if status == "none" || status == "blob" {
+                if self.openExternalFrameMedia(manual: true) {
+                    return
+                }
+                if status == "none" {
+                    self.delegate?.tabRequestShowToast("当前页面未检测到可播放视频")
+                }
             } else if status == "error" {
                 self.delegate?.tabRequestShowToast("视频检测失败，请重试")
             }
@@ -1297,6 +1331,7 @@ extension TabItem {
         hasInjectedScriptsForCurrentPage = false
         injectedRuntimeScriptIDs.removeAll()
         registeredCommands.removeAll()
+        externalFrameMedia.clear()
         rebuildUserContentScripts(force: true)
         webView.reload()
     }
