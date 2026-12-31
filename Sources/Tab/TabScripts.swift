@@ -656,6 +656,54 @@ extension TabItem {
         }
     }
 
+    @objc func handleCustomPlayerSettingsUpdatedNotification(_ notification: Notification) {
+        let apply = { [weak self] in
+            guard let self = self else { return }
+            self.rebuildUserContentScripts(force: false)
+            guard !self.isOnHome, !self.isDisplayingFailurePage,
+                  let currentURL = self.webView.url,
+                  currentURL.absoluteString != "about:blank" else {
+                return
+            }
+            let playerEnabled = CustomPlayerSettings.shared.shouldEnable(forHost: currentURL.host)
+            let intercept = playerEnabled && CustomPlayerSettings.shared.interceptFullscreen
+            let showBtn = playerEnabled && CustomPlayerSettings.shared.showFloatingButton
+            let js = CustomPlayerScript.makeUserScriptSource(
+                interceptFullscreen: intercept,
+                showFloatingButton: showBtn
+            )
+            self.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    func scanAndOpenCustomPlayer() {
+        guard !isOnHome, !isDisplayingFailurePage,
+              let currentURL = webView.url,
+              currentURL.absoluteString != "about:blank" else {
+            delegate?.tabRequestShowToast("请先打开包含视频的网页")
+            return
+        }
+        webView.evaluateJavaScript(CustomPlayerScript.manualScanScriptSource) { [weak self] result, _ in
+            guard let self = self else { return }
+            let status = result as? String ?? "none"
+            if status == "none" {
+                self.delegate?.tabRequestShowToast("当前页面未检测到可播放视频")
+            } else if status == "error" {
+                self.delegate?.tabRequestShowToast("视频检测失败，请重试")
+            }
+        }
+    }
+
+    func syncCustomPlayerTime(_ seconds: TimeInterval) {
+        let js = CustomPlayerScript.makeSyncTimeScriptSource(time: seconds)
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     func applyDebugMonitoringState(enabled: Bool) {
         rebuildUserContentScripts(force: false)
         guard !isOnHome, !isDisplayingFailurePage, let currentURL = webView.url, currentURL.absoluteString != "about:blank" else {
@@ -691,10 +739,13 @@ extension TabItem {
         let adBlockActive = AdBlockManager.shared.shouldBlock(for: host)
         let adBlockGen = AdBlockManager.shared.currentCosmeticGeneration()
         let debugOn = PerformanceDebugManager.shared.isEnabled
+        let playerOn = CustomPlayerSettings.shared.shouldEnable(forHost: host)
+        let playerIntercept = CustomPlayerSettings.shared.interceptFullscreen
+        let playerButton = CustomPlayerSettings.shared.showFloatingButton
         let dsSig = allowUserScripts
             ? activeDocStartScripts.map { "\($0.id):\($0.code.utf8.count):\($0.matchPattern.utf8.count)" }.joined(separator: ",")
             : "off"
-        return "\(normalizedHost)|ab:\(adBlockActive ? 1 : 0):\(adBlockGen):\(isAwaitingInitialPopupNavigation ? 1 : 0)|dbg:\(debugOn ? 1 : 0)|ds:\(dsSig)"
+        return "\(normalizedHost)|ab:\(adBlockActive ? 1 : 0):\(adBlockGen):\(isAwaitingInitialPopupNavigation ? 1 : 0)|dbg:\(debugOn ? 1 : 0)|ply:\(playerOn ? 1 : 0):\(playerIntercept ? 1 : 0):\(playerButton ? 1 : 0)|ds:\(dsSig)"
     }
 
     func rebuildUserContentScripts(forHost explicitHost: String? = nil, force: Bool = false) {
@@ -744,6 +795,20 @@ extension TabItem {
             controller.addUserScript(PerformanceDebugManager.makeProbeUserScript())
             totalCount += 1
             totalChars += PerformanceDebugManager.probeScriptSource.utf8.count
+        }
+
+        if CustomPlayerSettings.shared.shouldEnable(forHost: effectiveHost) {
+            let playerSource = CustomPlayerScript.makeUserScriptSource(
+                interceptFullscreen: CustomPlayerSettings.shared.interceptFullscreen,
+                showFloatingButton: CustomPlayerSettings.shared.showFloatingButton
+            )
+            controller.addUserScript(WKUserScript(
+                source: playerSource,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+            totalCount += 1
+            totalChars += playerSource.utf8.count
         }
 
         let cosmeticResult = AdBlockManager.shared.activeCosmeticScriptsWithByteCount(
