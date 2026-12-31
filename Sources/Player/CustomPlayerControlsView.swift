@@ -582,10 +582,11 @@ final class CustomPlayerControlsView: UIView {
     let topBar = UIView()
     let bottomBar = UIView()
 
-    // Fullscreen top status strip (WiFi + speed | Clock | Battery % + icon)
+    // Fullscreen top status strip (WiFi + speed + resolution | Clock | Battery % + icon)
     private let statusStripView = UIView()
     private let networkIconView = UIImageView()
     private let statusSpeedLabel = UILabel()
+    private let statusResolutionLabel = UILabel()
     private let clockLabel = UILabel()
     private let batteryPercentLabel = UILabel()
     private let batteryIconView = UIImageView()
@@ -597,10 +598,13 @@ final class CustomPlayerControlsView: UIView {
     let pipButton = UIButton(type: .system)
     let moreButton = UIButton(type: .system)
 
-    // Compact small-window chrome (top-left speed readout, top-right bare close X, bottom-right bare fullscreen)
+    // Compact small-window chrome (top-left speed + resolution, top-right bare close X, bottom-right bare fullscreen)
+    private let miniMetaStack = UIStackView()
     private let miniSpeedLabel = UILabel()
+    private let miniResolutionLabel = UILabel()
     let miniCloseButton = UIButton(type: .system)
     private var isNetworkSpeedHidden = false
+    private var currentResolutionText = ""
 
     // Bottom bar items (speed moved into `...` menu; small window shows only fullscreen button)
     private var progressRow = UIStackView()
@@ -744,11 +748,16 @@ final class CustomPlayerControlsView: UIView {
         statusSpeedLabel.textColor = UIColor.white.withAlphaComponent(0.95)
         statusSpeedLabel.text = "0.00 MB/s"
 
-        let leftStatusStack = UIStackView(arrangedSubviews: [networkIconView, statusSpeedLabel])
+        statusResolutionLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusResolutionLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        statusResolutionLabel.textColor = UIColor.white.withAlphaComponent(0.84)
+        statusResolutionLabel.isHidden = true
+
+        let leftStatusStack = UIStackView(arrangedSubviews: [networkIconView, statusSpeedLabel, statusResolutionLabel])
         leftStatusStack.translatesAutoresizingMaskIntoConstraints = false
         leftStatusStack.axis = .horizontal
         leftStatusStack.alignment = .center
-        leftStatusStack.spacing = 5
+        leftStatusStack.spacing = 6
 
         clockLabel.translatesAutoresizingMaskIntoConstraints = false
         clockLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
@@ -855,14 +864,28 @@ final class CustomPlayerControlsView: UIView {
     }
 
     private func setupMiniSpeedBadge() {
+        miniMetaStack.translatesAutoresizingMaskIntoConstraints = false
+        miniMetaStack.isUserInteractionEnabled = false
+        miniMetaStack.axis = .horizontal
+        miniMetaStack.alignment = .center
+        miniMetaStack.spacing = 6
+
         miniSpeedLabel.translatesAutoresizingMaskIntoConstraints = false
-        miniSpeedLabel.isUserInteractionEnabled = false
         miniSpeedLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
         miniSpeedLabel.textColor = UIColor.white.withAlphaComponent(0.95)
         miniSpeedLabel.text = "0.00 MB/s"
         miniSpeedLabel.textAlignment = .left
         applyControlShadow(to: miniSpeedLabel, opacity: 0.85, radius: 3)
-        addSubview(miniSpeedLabel)
+
+        miniResolutionLabel.translatesAutoresizingMaskIntoConstraints = false
+        miniResolutionLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        miniResolutionLabel.textColor = UIColor.white.withAlphaComponent(0.84)
+        miniResolutionLabel.isHidden = true
+        applyControlShadow(to: miniResolutionLabel, opacity: 0.85, radius: 3)
+
+        miniMetaStack.addArrangedSubview(miniSpeedLabel)
+        miniMetaStack.addArrangedSubview(miniResolutionLabel)
+        addSubview(miniMetaStack)
 
         styleIconButton(miniCloseButton, symbolName: "xmark", pointSize: 12.5, weight: .bold)
         miniCloseButton.addAction(UIAction { [weak self] _ in
@@ -876,9 +899,9 @@ final class CustomPlayerControlsView: UIView {
         addSubview(miniCloseButton)
 
         NSLayoutConstraint.activate([
-            miniSpeedLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            miniSpeedLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            miniSpeedLabel.heightAnchor.constraint(equalToConstant: 20),
+            miniMetaStack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            miniMetaStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            miniMetaStack.heightAnchor.constraint(equalToConstant: 20),
 
             miniCloseButton.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             miniCloseButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
@@ -1210,15 +1233,16 @@ final class CustomPlayerControlsView: UIView {
 
         let apply = {
             if self.isCompactWindowMode {
+                let hasMiniMeta = !self.isNetworkSpeedHidden || !self.currentResolutionText.isEmpty
                 self.topBar.alpha = 0
                 self.bottomBar.alpha = 1
-                self.miniSpeedLabel.alpha = self.isNetworkSpeedHidden ? 0 : targetAlpha
+                self.miniMetaStack.alpha = hasMiniMeta ? targetAlpha : 0
                 self.miniCloseButton.alpha = targetAlpha
                 self.fullscreenButton.alpha = targetAlpha
             } else {
                 self.topBar.alpha = targetAlpha
                 self.bottomBar.alpha = targetAlpha
-                self.miniSpeedLabel.alpha = 0
+                self.miniMetaStack.alpha = 0
                 self.miniCloseButton.alpha = 0
                 self.fullscreenButton.alpha = 1
             }
@@ -1285,8 +1309,11 @@ final class CustomPlayerControlsView: UIView {
         playPauseButton.isHidden = !isFullscreen
         sourceListButton.isHidden = !isFullscreen || sourceCandidateCount <= 1
 
-        miniSpeedLabel.isHidden = isFullscreen || isNetworkSpeedHidden
-        miniSpeedLabel.alpha = (!isFullscreen && !isNetworkSpeedHidden && visible) ? 1 : 0
+        let hasMiniMeta = !isNetworkSpeedHidden || !currentResolutionText.isEmpty
+        miniMetaStack.isHidden = isFullscreen || !hasMiniMeta
+        miniMetaStack.alpha = (!isFullscreen && hasMiniMeta && visible) ? 1 : 0
+        miniSpeedLabel.isHidden = isNetworkSpeedHidden
+        miniResolutionLabel.isHidden = currentResolutionText.isEmpty
         miniCloseButton.isHidden = isFullscreen
         miniCloseButton.alpha = (!isFullscreen && visible) ? 1 : 0
         miniCloseButton.isUserInteractionEnabled = !isFullscreen && visible
@@ -1338,11 +1365,24 @@ final class CustomPlayerControlsView: UIView {
         let text = CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: bytesPerSecond)
         statusSpeedLabel.isHidden = isHidden
         statusSpeedLabel.text = isHidden ? "" : text
-        miniSpeedLabel.isHidden = isHidden || !isCompactWindowMode
-        miniSpeedLabel.alpha = (!isHidden && isCompactWindowMode && areControlsVisible) ? 1 : 0
+        miniSpeedLabel.isHidden = isHidden
         if !isHidden {
             miniSpeedLabel.text = text
         }
+        let hasMiniMeta = !isNetworkSpeedHidden || !currentResolutionText.isEmpty
+        miniMetaStack.isHidden = !isCompactWindowMode || !hasMiniMeta
+        miniMetaStack.alpha = (isCompactWindowMode && hasMiniMeta && areControlsVisible) ? 1 : 0
+    }
+
+    func updateResolution(_ text: String) {
+        currentResolutionText = text
+        statusResolutionLabel.text = text
+        statusResolutionLabel.isHidden = text.isEmpty
+        miniResolutionLabel.text = text
+        miniResolutionLabel.isHidden = text.isEmpty
+        let hasMiniMeta = !isNetworkSpeedHidden || !currentResolutionText.isEmpty
+        miniMetaStack.isHidden = !isCompactWindowMode || !hasMiniMeta
+        miniMetaStack.alpha = (isCompactWindowMode && hasMiniMeta && areControlsVisible) ? 1 : 0
     }
 
     func updateNetworkConnectionIcon(symbolName: String) {
