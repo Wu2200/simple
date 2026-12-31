@@ -298,24 +298,17 @@ final class FloatingSeekProgressView: UIView {
     private let trackContainer = UIView()
     private let trackBgView = UIView()
     private let bufferedView = UIView()
-    private let deltaBridgeView = UIView()
-    private let playedContainer = UIView()
-    private let playedGradient = CAGradientLayer()
+    private let playedView = UIView()
     private let originTickView = UIView()
-    private let thumbHaloView = UIView()
     private let thumbView = UIView()
 
     private var startProgress: Float = 0
     private var currentProgress: Float = 0
     private var bufferedProgress: Float = 0
     private var hasKnownDuration = true
-    private var isForward = true
     private var isCompactMode = false
     private var hideWorkItem: DispatchWorkItem?
     private var isShowing = false
-
-    private let forwardColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
-    private let backwardColor = UIColor(red: 0.98, green: 0.57, blue: 0.24, alpha: 1.0)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -345,13 +338,17 @@ final class FloatingSeekProgressView: UIView {
         durationLabel.layer.shadowRadius = 3
         durationLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
 
+        deltaPill.backgroundColor = UIColor.black.withAlphaComponent(0.45)
         deltaPill.layer.cornerCurve = .continuous
-        deltaPill.layer.borderWidth = 0.8
-        deltaPill.layer.shadowRadius = 6
-        deltaPill.layer.shadowOpacity = 0.45
-        deltaPill.layer.shadowOffset = .zero
+        deltaPill.layer.borderWidth = 0.6
+        deltaPill.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        deltaPill.layer.shadowColor = UIColor.black.cgColor
+        deltaPill.layer.shadowRadius = 4
+        deltaPill.layer.shadowOpacity = 0.35
+        deltaPill.layer.shadowOffset = CGSize(width: 0, height: 1)
 
-        deltaLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+        deltaLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        deltaLabel.textColor = .white
         deltaLabel.textAlignment = .center
         deltaLabel.translatesAutoresizingMaskIntoConstraints = false
         deltaPill.addSubview(deltaLabel)
@@ -373,46 +370,31 @@ final class FloatingSeekProgressView: UIView {
         trackContainer.clipsToBounds = false
         addSubview(trackContainer)
 
-        trackBgView.backgroundColor = UIColor.black.withAlphaComponent(0.38)
-        trackBgView.layer.borderWidth = 0.6
-        trackBgView.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        trackBgView.backgroundColor = UIColor.white.withAlphaComponent(0.24)
         trackBgView.layer.shadowColor = UIColor.black.cgColor
-        trackBgView.layer.shadowOpacity = 0.5
-        trackBgView.layer.shadowRadius = 6
-        trackBgView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        trackBgView.layer.shadowOpacity = 0.4
+        trackBgView.layer.shadowRadius = 4
+        trackBgView.layer.shadowOffset = CGSize(width: 0, height: 1)
         trackContainer.addSubview(trackBgView)
 
-        bufferedView.backgroundColor = UIColor.white.withAlphaComponent(0.28)
+        bufferedView.backgroundColor = UIColor.white.withAlphaComponent(0.42)
         trackContainer.addSubview(bufferedView)
 
-        deltaBridgeView.alpha = 0.34
-        trackContainer.addSubview(deltaBridgeView)
+        playedView.backgroundColor = .white
+        trackContainer.addSubview(playedView)
 
-        playedContainer.clipsToBounds = false
-        playedContainer.layer.shadowRadius = 8
-        playedContainer.layer.shadowOpacity = 0.82
-        playedContainer.layer.shadowOffset = .zero
-        playedGradient.startPoint = CGPoint(x: 0, y: 0.5)
-        playedGradient.endPoint = CGPoint(x: 1, y: 0.5)
-        playedGradient.masksToBounds = true
-        playedContainer.layer.addSublayer(playedGradient)
-        trackContainer.addSubview(playedContainer)
-
-        originTickView.backgroundColor = UIColor.white.withAlphaComponent(0.92)
+        originTickView.backgroundColor = UIColor.white.withAlphaComponent(0.75)
         originTickView.layer.shadowColor = UIColor.black.cgColor
-        originTickView.layer.shadowOpacity = 0.65
+        originTickView.layer.shadowOpacity = 0.5
         originTickView.layer.shadowRadius = 2
         originTickView.layer.shadowOffset = .zero
         trackContainer.addSubview(originTickView)
 
-        thumbHaloView.backgroundColor = forwardColor.withAlphaComponent(0.36)
-        trackContainer.addSubview(thumbHaloView)
-
         thumbView.backgroundColor = .white
-        thumbView.layer.shadowColor = forwardColor.cgColor
-        thumbView.layer.shadowOpacity = 0.85
-        thumbView.layer.shadowRadius = 6
-        thumbView.layer.shadowOffset = .zero
+        thumbView.layer.shadowColor = UIColor.black.cgColor
+        thumbView.layer.shadowOpacity = 0.45
+        thumbView.layer.shadowRadius = 4
+        thumbView.layer.shadowOffset = CGSize(width: 0, height: 1)
         trackContainer.addSubview(thumbView)
 
         NSLayoutConstraint.activate([
@@ -466,7 +448,6 @@ final class FloatingSeekProgressView: UIView {
 
         let diff = targetTime - startTime
         let roundedDiff = Int(diff.rounded())
-        isForward = diff >= 0
 
         currentLabel.text = CustomPlayerMediaItem.formatTime(targetTime)
         if hasKnownDuration {
@@ -478,40 +459,13 @@ final class FloatingSeekProgressView: UIView {
             durationLabel.isHidden = true
         }
 
-        let accent = isForward ? forwardColor : backwardColor
-        let neutral = abs(roundedDiff) == 0
-
-        if neutral {
+        if roundedDiff == 0 {
             deltaLabel.text = "0s"
-            deltaLabel.textColor = UIColor.white.withAlphaComponent(0.9)
-            deltaPill.backgroundColor = UIColor.white.withAlphaComponent(0.16)
-            deltaPill.layer.borderColor = UIColor.white.withAlphaComponent(0.32).cgColor
-            deltaPill.layer.shadowColor = UIColor.clear.cgColor
+        } else if roundedDiff > 0 {
+            deltaLabel.text = "+\(roundedDiff)s"
         } else {
-            deltaLabel.text = isForward ? "+\(roundedDiff)s »" : "« \(roundedDiff)s"
-            deltaLabel.textColor = isForward
-                ? UIColor(red: 0.80, green: 0.95, blue: 1.0, alpha: 1.0)
-                : UIColor(red: 1.0, green: 0.90, blue: 0.80, alpha: 1.0)
-            deltaPill.backgroundColor = accent.withAlphaComponent(0.24)
-            deltaPill.layer.borderColor = accent.withAlphaComponent(0.75).cgColor
-            deltaPill.layer.shadowColor = accent.cgColor
+            deltaLabel.text = "\(roundedDiff)s"
         }
-
-        playedContainer.layer.shadowColor = accent.cgColor
-        deltaBridgeView.backgroundColor = accent
-        thumbHaloView.backgroundColor = accent.withAlphaComponent(0.38)
-        thumbView.layer.shadowColor = accent.cgColor
-        playedGradient.colors = isForward
-            ? [
-                UIColor(red: 0.14, green: 0.60, blue: 0.95, alpha: 1.0).cgColor,
-                forwardColor.cgColor,
-                UIColor.white.cgColor
-            ]
-            : [
-                UIColor(red: 0.92, green: 0.42, blue: 0.16, alpha: 1.0).cgColor,
-                backwardColor.cgColor,
-                UIColor(red: 1.0, green: 0.94, blue: 0.86, alpha: 1.0).cgColor
-            ]
 
         trackContainer.isHidden = !hasKnownDuration
         setNeedsLayout()
@@ -594,29 +548,18 @@ final class FloatingSeekProgressView: UIView {
         bufferedView.frame = CGRect(x: inset, y: centerY - trackH / 2, width: usableW * CGFloat(bufferedProgress), height: trackH)
         bufferedView.layer.cornerRadius = trackH / 2
 
-        let minP = CGFloat(min(startProgress, currentProgress))
-        let maxP = CGFloat(max(startProgress, currentProgress))
-        let bridgeW = usableW * (maxP - minP)
-        deltaBridgeView.isHidden = bridgeW < 2
-        deltaBridgeView.frame = CGRect(x: inset + usableW * minP, y: centerY - (trackH + 4) / 2, width: bridgeW, height: trackH + 4)
-        deltaBridgeView.layer.cornerRadius = (trackH + 4) / 2
-
         let playedW = max(0, usableW * CGFloat(currentProgress))
-        playedContainer.frame = CGRect(x: inset, y: centerY - trackH / 2, width: playedW, height: trackH)
-        playedGradient.frame = playedContainer.bounds
-        playedGradient.cornerRadius = trackH / 2
+        playedView.frame = CGRect(x: inset, y: centerY - trackH / 2, width: playedW, height: trackH)
+        playedView.layer.cornerRadius = trackH / 2
 
-        let tickH: CGFloat = isCompactMode ? 10 : 13
+        let tickH: CGFloat = isCompactMode ? 9 : 11
         let tickX = inset + usableW * CGFloat(startProgress)
-        originTickView.frame = CGRect(x: tickX - 1, y: centerY - tickH / 2, width: 2, height: tickH)
-        originTickView.layer.cornerRadius = 1
+        originTickView.frame = CGRect(x: tickX - 0.75, y: centerY - tickH / 2, width: 1.5, height: tickH)
+        originTickView.layer.cornerRadius = 0.75
         originTickView.isHidden = abs(currentProgress - startProgress) < 0.008
 
         let thumbX = inset + usableW * CGFloat(currentProgress)
-        let thumbSize: CGFloat = isCompactMode ? 11 : 14
-        let haloSize: CGFloat = isCompactMode ? 19 : 24
-        thumbHaloView.frame = CGRect(x: thumbX - haloSize / 2, y: centerY - haloSize / 2, width: haloSize, height: haloSize)
-        thumbHaloView.layer.cornerRadius = haloSize / 2
+        let thumbSize: CGFloat = isCompactMode ? 10 : 12
         thumbView.frame = CGRect(x: thumbX - thumbSize / 2, y: centerY - thumbSize / 2, width: thumbSize, height: thumbSize)
         thumbView.layer.cornerRadius = thumbSize / 2
 
