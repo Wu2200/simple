@@ -347,32 +347,69 @@ extension BrowserViewController {
     }
 
     func presentCustomVideoPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem]) {
-        if presentedViewController is CustomVideoPlayerViewController {
-            return
-        }
         if AudioPlaybackManager.shared.currentItem != nil {
             AudioPlaybackManager.shared.stop()
         }
 
-        let playerVC = CustomVideoPlayerViewController(
-            item: item,
-            candidates: candidates,
-            cookieHeaderProvider: makeCookieHeaderProvider(for: tab)
-        )
-        playerVC.onCloseSyncTime = { [weak tab] time in
-            tab?.syncCustomPlayerTime(time)
-        }
-        playerVC.onSwitchToAudioMode = { [weak self, weak tab] audioItem, list in
+        let attachPlayer: () -> Void = { [weak self, weak tab] in
             guard let self = self, let tab = tab else { return }
-            self.presentCustomAudioPlayer(tab: tab, item: audioItem, candidates: list, animateMiniBar: true)
+            if let existing = self.activeVideoPlayerVC {
+                existing.removeFromParentHierarchyForReplacement()
+                self.activeVideoPlayerVC = nil
+            }
+
+            let playerVC = CustomVideoPlayerViewController(
+                item: item,
+                candidates: candidates,
+                cookieHeaderProvider: self.makeCookieHeaderProvider(for: tab)
+            )
+            playerVC.onCloseSyncTime = { [weak tab] time in
+                tab?.syncCustomPlayerTime(time)
+            }
+            playerVC.onDidClose = { [weak self, weak playerVC] in
+                guard let self = self else { return }
+                if self.activeVideoPlayerVC === playerVC {
+                    self.activeVideoPlayerVC = nil
+                }
+                self.setNeedsStatusBarAppearanceUpdate()
+                self.setNeedsUpdateOfHomeIndicatorAutoHidden()
+                if #available(iOS 16.0, *) {
+                    self.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+                }
+            }
+            playerVC.onSwitchToAudioMode = { [weak self, weak tab, weak playerVC] audioItem, list in
+                guard let self = self, let tab = tab else { return }
+                if self.activeVideoPlayerVC === playerVC {
+                    self.activeVideoPlayerVC = nil
+                }
+                self.setNeedsStatusBarAppearanceUpdate()
+                self.setNeedsUpdateOfHomeIndicatorAutoHidden()
+                if #available(iOS 16.0, *) {
+                    self.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+                }
+                self.presentCustomAudioPlayer(tab: tab, item: audioItem, candidates: list, animateMiniBar: true)
+            }
+
+            self.addChild(playerVC)
+            playerVC.view.translatesAutoresizingMaskIntoConstraints = false
+            self.view.addSubview(playerVC.view)
+            NSLayoutConstraint.activate([
+                playerVC.view.topAnchor.constraint(equalTo: self.view.topAnchor),
+                playerVC.view.leadingAnchor.constraint(equalTo: self.view.leadingAnchor),
+                playerVC.view.trailingAnchor.constraint(equalTo: self.view.trailingAnchor),
+                playerVC.view.bottomAnchor.constraint(equalTo: self.view.bottomAnchor)
+            ])
+            playerVC.didMove(toParent: self)
+            self.activeVideoPlayerVC = playerVC
+            playerVC.playAppearAnimation()
         }
 
         if let presented = presentedViewController {
-            presented.dismiss(animated: false) { [weak self] in
-                self?.present(playerVC, animated: true)
+            presented.dismiss(animated: false) {
+                attachPlayer()
             }
         } else {
-            present(playerVC, animated: true)
+            attachPlayer()
         }
     }
 
