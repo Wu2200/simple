@@ -216,9 +216,12 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         guard !isTransitioningOut else { return }
         let isOwner = (tabID == ownerTabID)
         view.isHidden = !isOwner
-        if !isOwner && !userRequestedPiP {
-            player?.pause()
-            controlsView.updatePlayingState(isPlaying: false, isBuffering: false)
+        if isOwner {
+            controlsView.updatePlayingState(isPlaying: isPlaying, isBuffering: player?.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+            if controlsView.areControlsVisible && isPlaying {
+                scheduleAutoHide()
+            }
+        } else {
             cancelAutoHide()
         }
     }
