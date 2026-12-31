@@ -336,6 +336,7 @@ final class TabItem: NSObject {
     }
 
     func reloadFromTop() {
+        AudioPlaybackManager.shared.clearSessionHistory(for: id)
         isAwaitingInitialPopupNavigation = false
         isExplicitUserLoad = true
         isSuspendingToBlank = false
@@ -374,6 +375,7 @@ final class TabItem: NSObject {
         let wasFailureOrIncomplete = isDisplayingFailurePage || !hasCommittedCurrentPage
 
         webView.stopLoading()
+        AudioPlaybackManager.shared.clearSessionHistory(for: id)
         AudioPlaybackManager.shared.stopIfOwned(by: id)
         CustomVideoPlayerLifecycle.stopIfOwned(by: id)
         webView.evaluateJavaScript("""
@@ -418,6 +420,7 @@ final class TabItem: NSObject {
 
     func prepareForExplicitLoad(url targetURL: URL, isUserInitiated: Bool = true) {
         if url != targetURL {
+            AudioPlaybackManager.shared.clearSessionHistory(for: id)
             AudioPlaybackManager.shared.stopIfOwned(by: id)
             CustomVideoPlayerLifecycle.stopIfOwned(by: id)
         }
@@ -494,6 +497,7 @@ final class TabItem: NSObject {
     func destroy() {
         guard !isDestroyed else { return }
         isDestroyed = true
+        AudioPlaybackManager.shared.clearSessionHistory(for: id)
         AudioPlaybackManager.shared.stopIfOwned(by: id)
         CustomVideoPlayerLifecycle.stopIfOwned(by: id)
         reloadCoverView.layer.removeAllAnimations()
