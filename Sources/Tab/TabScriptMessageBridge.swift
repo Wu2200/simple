@@ -105,6 +105,16 @@ extension TabItem: WKScriptMessageHandler {
                             fallbackTitle: fallbackTitle,
                             userAgent: ua
                         ) {
+                            let intrinsicW = CGFloat(max(0, (entry["videoWidth"] as? NSNumber)?.doubleValue ?? 0))
+                            let intrinsicH = CGFloat(max(0, (entry["videoHeight"] as? NSNumber)?.doubleValue ?? 0))
+                            if CustomPlayerMediaItem.shouldFilterFromSniffing(
+                                url: item.url,
+                                isAudio: item.isAudioOnly,
+                                videoWidth: intrinsicW,
+                                videoHeight: intrinsicH
+                            ) {
+                                continue
+                            }
                             let isPlaying = (entry["isPlaying"] as? Bool) ?? false
                             entries.append(CustomPlayerExternalMediaStore.Entry(item: item, isPlaying: isPlaying))
                         }
@@ -172,6 +182,16 @@ extension TabItem: WKScriptMessageHandler {
                             fallbackTitle: fallbackTitle,
                             userAgent: ua
                         ) {
+                            let intrinsicW = CGFloat(max(0, (entry["videoWidth"] as? NSNumber)?.doubleValue ?? 0))
+                            let intrinsicH = CGFloat(max(0, (entry["videoHeight"] as? NSNumber)?.doubleValue ?? 0))
+                            if candidate.url != primaryItem.url && CustomPlayerMediaItem.shouldFilterFromSniffing(
+                                url: candidate.url,
+                                isAudio: candidate.isAudioOnly,
+                                videoWidth: intrinsicW,
+                                videoHeight: intrinsicH
+                            ) {
+                                continue
+                            }
                             if !parsedCandidates.contains(where: { $0.url == candidate.url }) {
                                 parsedCandidates.append(candidate)
                             }
