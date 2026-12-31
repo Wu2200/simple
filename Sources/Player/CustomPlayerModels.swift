@@ -314,6 +314,28 @@ final class CustomPlayerSettings {
         static let rememberProgress = "simple_custom_player_remember_progress_v1"
         static let autoRotateLandscape = "simple_custom_player_auto_rotate_landscape_v2"
         static let syncProgressBack = "simple_custom_player_sync_progress_back_v1"
+        static let forwardBufferDuration = "simple_custom_player_forward_buffer_duration_v1"
+    }
+
+    static let defaultForwardBufferDuration: Double = 30
+    static let minForwardBufferDuration: Double = 1
+    static let maxForwardBufferDuration: Double = 600
+
+    static func sanitizedForwardBufferDuration(_ value: Double) -> Double {
+        guard value.isFinite, value > 0 else { return defaultForwardBufferDuration }
+        return min(max(value.rounded(), minForwardBufferDuration), maxForwardBufferDuration)
+    }
+
+    static func parseForwardBufferDuration(_ raw: String?) -> Double? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              let parsed = Double(trimmed),
+              parsed.isFinite,
+              parsed >= minForwardBufferDuration,
+              parsed <= maxForwardBufferDuration else {
+            return nil
+        }
+        return parsed.rounded()
     }
 
     private let defaults: UserDefaults
@@ -401,6 +423,62 @@ final class CustomPlayerSettings {
             defaults.set(newValue, forKey: Keys.syncProgressBack)
             notifyChanged()
         }
+    }
+
+    var forwardBufferDuration: Double {
+        get {
+            guard let stored = defaults.object(forKey: Keys.forwardBufferDuration) as? NSNumber else {
+                return Self.defaultForwardBufferDuration
+            }
+            return Self.sanitizedForwardBufferDuration(stored.doubleValue)
+        }
+        set {
+            defaults.set(Self.sanitizedForwardBufferDuration(newValue), forKey: Keys.forwardBufferDuration)
+            notifyChanged()
+        }
+    }
+
+    func presentForwardBufferDurationPrompt(
+        from viewController: UIViewController,
+        onSaved: ((Double) -> Void)? = nil,
+        onInvalid: (() -> Void)? = nil,
+        onCancel: (() -> Void)? = nil
+    ) {
+        let current = Int(forwardBufferDuration.rounded())
+        let defaultVal = Int(Self.defaultForwardBufferDuration.rounded())
+        let minVal = Int(Self.minForwardBufferDuration.rounded())
+        let maxVal = Int(Self.maxForwardBufferDuration.rounded())
+
+        let alert = UIAlertController(
+            title: "设置缓存时间",
+            message: "预缓冲时长范围为 \(minVal)–\(maxVal) 秒（默认 \(defaultVal) 秒），保存后会立即生效。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { textField in
+            textField.text = "\(current)"
+            textField.placeholder = "输入秒数（\(minVal)–\(maxVal)）"
+            textField.keyboardType = .numberPad
+            textField.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+            onCancel?()
+        })
+        if current != defaultVal {
+            alert.addAction(UIAlertAction(title: "恢复默认（\(defaultVal) 秒）", style: .default) { [weak self] _ in
+                self?.forwardBufferDuration = Self.defaultForwardBufferDuration
+                onSaved?(Self.defaultForwardBufferDuration)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "确定", style: .default) { [weak self, weak alert] _ in
+            let raw = alert?.textFields?.first?.text
+            guard let parsed = Self.parseForwardBufferDuration(raw) else {
+                onInvalid?()
+                return
+            }
+            self?.forwardBufferDuration = parsed
+            onSaved?(parsed)
+        })
+        viewController.present(alert, animated: true)
     }
 
     func shouldEnable(forHost host: String?) -> Bool {
