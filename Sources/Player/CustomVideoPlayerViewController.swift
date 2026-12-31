@@ -27,7 +27,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private let cookieHeaderProvider: ((URL, @escaping (String?) -> Void) -> Void)?
     var onCloseSyncTime: ((TimeInterval) -> Void)?
-    var onOpenSettings: (() -> Void)?
+    var onSwitchToAudioMode: ((CustomPlayerMediaItem, [CustomPlayerMediaItem]) -> Void)?
 
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
@@ -37,6 +37,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var likelyToKeepUpObservation: NSKeyValueObservation?
     private var loadedRangesObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
+    private var presentationSizeObservation: NSKeyValueObservation?
     private var pipController: AVPictureInPictureController?
     private var pipPossibleObservation: NSKeyValueObservation?
 
@@ -49,6 +50,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var hasAppliedInitialSeek = false
     private var isClosing = false
     private var didAutoRotateForCurrentItem = false
+
+    // Zero-snap-back seek state
+    private var pendingSeekTarget: TimeInterval?
+    private var seekGeneration: Int = 0
+    private var seekFallbackWorkItem: DispatchWorkItem?
 
     private var autoHideWorkItem: DispatchWorkItem?
     private var currentDuration: TimeInterval = 0
@@ -120,7 +126,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         controlsView.updateSpeedTitle(currentRate)
         controlsView.updateSkipIcons(seconds: CustomPlayerSettings.shared.skipSeconds)
-        controlsView.sourceListButton.isHidden = candidates.count <= 1
+        controlsView.updateSourceListVisibility(count: candidates.count)
         controlsView.setControlsVisible(true, animated: false)
 
         loadCurrentItem()
@@ -156,6 +162,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     deinit {
         NotificationCenter.default.removeObserver(self)
         autoHideWorkItem?.cancel()
+        seekFallbackWorkItem?.cancel()
         teardownPlayer()
     }
 
@@ -190,11 +197,13 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
         controlsView.onSeekBackward = { [weak self] in
             guard let self = self else { return }
-            self.seekBy(seconds: -CustomPlayerSettings.shared.skipSeconds, showHUD: true)
+            let skip = CustomPlayerSettings.shared.skipSeconds
+            self.seekBy(seconds: -skip, showRipple: true)
         }
         controlsView.onSeekForward = { [weak self] in
             guard let self = self else { return }
-            self.seekBy(seconds: CustomPlayerSettings.shared.skipSeconds, showHUD: true)
+            let skip = CustomPlayerSettings.shared.skipSeconds
+            self.seekBy(seconds: skip, showRipple: true)
         }
         controlsView.onToggleAspect = { [weak self] in
             self?.toggleAspectMode()
@@ -217,10 +226,14 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.onToggleLock = { [weak self] in
             guard let self = self else { return }
             self.controlsView.setLocked(!self.controlsView.isLocked)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             self.scheduleAutoHide()
         }
         controlsView.onRetry = { [weak self] in
             self?.loadCurrentItem()
+        }
+        controlsView.onSwitchToAudioMode = { [weak self] in
+            self?.switchToAudioPlayer()
         }
 
         controlsView.slider.onScrubBegan = { [weak self] in
@@ -231,20 +244,14 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.slider.onScrubChanged = { [weak self] value in
             guard let self = self, self.currentDuration > 0 else { return }
             let target = TimeInterval(value) * self.currentDuration
-            self.controlsView.currentTimeLabel.text = CustomPlayerMediaItem.formatTime(target)
             let delta = target - self.currentTime
             let sign = delta >= 0 ? "+" : ""
-            self.controlsView.showHUD(
-                iconName: delta >= 0 ? "forward.fill" : "backward.fill",
-                text: "\(CustomPlayerMediaItem.formatTime(target)) / \(CustomPlayerMediaItem.formatTime(self.currentDuration)) (\(sign)\(Int(delta.rounded()))s)",
-                progress: value,
-                autoHideAfter: nil
-            )
+            self.controlsView.currentTimeLabel.text = CustomPlayerMediaItem.formatTime(target)
+            self.controlsView.slider.previewText = "\(CustomPlayerMediaItem.formatTime(target))  (\(sign)\(Int(delta.rounded()))s)"
         }
         controlsView.slider.onScrubEnded = { [weak self] value in
             guard let self = self else { return }
             self.isScrubbing = false
-            self.controlsView.hideHUD()
             if self.currentDuration > 0 {
                 let target = TimeInterval(value) * self.currentDuration
                 self.seek(to: target)
@@ -316,6 +323,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     @objc private func handlePlaybackDidEnd(_ notification: Notification) {
         guard let ended = notification.object as? AVPlayerItem, ended === playerItem else { return }
+        pendingSeekTarget = nil
+        seekFallbackWorkItem?.cancel()
         CustomPlayerProgressStore.shared.saveProgress(0, duration: currentDuration, for: currentItem.url)
         controlsView.updatePlayingState(isPlaying: false, isBuffering: false)
         controlsView.setControlsVisible(true, animated: true)
@@ -325,6 +334,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     // MARK: - Playback Loading
 
     private func teardownPlayer() {
+        seekFallbackWorkItem?.cancel()
+        seekFallbackWorkItem = nil
+        pendingSeekTarget = nil
+        seekGeneration += 1
+
         if let token = timeObserverToken, let p = player {
             p.removeTimeObserver(token)
         }
@@ -339,6 +353,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         loadedRangesObservation = nil
         timeControlObservation?.invalidate()
         timeControlObservation = nil
+        presentationSizeObservation?.invalidate()
+        presentationSizeObservation = nil
         pipPossibleObservation?.invalidate()
         pipPossibleObservation = nil
         pipController?.delegate = nil
@@ -357,7 +373,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         currentTime = 0
 
         controlsView.titleLabel.text = currentItem.title
-        controlsView.sourceListButton.isHidden = candidates.count <= 1
+        controlsView.subtitleLabel.text = currentItem.metadataSubtitle
+        controlsView.updateSourceListVisibility(count: candidates.count)
+        controlsView.setAudioModeSuggestionVisible(false)
         controlsView.hideError()
         controlsView.loadingIndicator.startAnimating()
         controlsView.updatePlayingState(isPlaying: false, isBuffering: true)
@@ -455,6 +473,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                         self.currentDuration = 0
                         self.controlsView.durationLabel.text = "直播"
                     }
+                    self.evaluateAudioOnlyStream(for: item)
                     self.applyInitialResumeSeekIfNeeded()
                     self.controlsView.updatePlayingState(isPlaying: player.rate > 0, isBuffering: false)
                     self.scheduleAutoHide()
@@ -463,6 +482,23 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                     self.controlsView.showError(msg)
                 default:
                     break
+                }
+            }
+        }
+
+        presentationSizeObservation = item.observe(\.presentationSize, options: [.new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                let size = item.presentationSize
+                if size.width > 0 && size.height > 0 {
+                    self.controlsView.setAudioModeSuggestionVisible(false)
+                    let shortEdge = Int(min(size.width, size.height).rounded())
+                    if shortEdge >= 144 {
+                        let host = (self.currentItem.pageURL?.host ?? self.currentItem.url.host ?? "").replacingOccurrences(of: "www.", with: "")
+                        self.controlsView.subtitleLabel.text = host.isEmpty
+                            ? "\(self.currentItem.formatBadgeText) · \(shortEdge)P"
+                            : "\(self.currentItem.formatBadgeText) · \(shortEdge)P · \(host)"
+                    }
                 }
             }
         }
@@ -512,16 +548,41 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             }
         }
 
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self = self, !self.isScrubbing else { return }
             let sec = time.seconds
             guard sec.isFinite && sec >= 0 else { return }
+
+            // Prevent slider snap-back while AVPlayer is still seeking to a new target
+            if let pending = self.pendingSeekTarget {
+                if abs(sec - pending) <= 0.75 {
+                    self.pendingSeekTarget = nil
+                    self.seekFallbackWorkItem?.cancel()
+                    self.seekFallbackWorkItem = nil
+                } else {
+                    return
+                }
+            }
+
             self.currentTime = sec
             self.controlsView.currentTimeLabel.text = CustomPlayerMediaItem.formatTime(sec)
             if self.currentDuration > 0 {
                 self.controlsView.slider.value = Float(min(max(sec / self.currentDuration, 0), 1))
             }
+        }
+    }
+
+    private func evaluateAudioOnlyStream(for item: AVPlayerItem) {
+        let hasVideoSize = item.presentationSize.width > 0 && item.presentationSize.height > 0
+        if hasVideoSize {
+            controlsView.setAudioModeSuggestionVisible(false)
+            return
+        }
+        let hasVideoTrack = item.tracks.contains { $0.assetTrack?.mediaType == .video }
+        let hasAudioTrack = item.tracks.contains { $0.assetTrack?.mediaType == .audio }
+        if !hasVideoTrack && hasAudioTrack {
+            controlsView.setAudioModeSuggestionVisible(onSwitchToAudioMode != nil)
         }
     }
 
@@ -595,23 +656,51 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         } else {
             clamped = max(seconds, 0)
         }
+
+        seekGeneration += 1
+        let gen = seekGeneration
+        pendingSeekTarget = clamped
         currentTime = clamped
-        let target = CMTime(seconds: clamped, preferredTimescale: 600)
-        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+
+        // Pin slider & timestamp immediately so UI never bounces back
         controlsView.currentTimeLabel.text = CustomPlayerMediaItem.formatTime(clamped)
         if currentDuration > 0 {
             controlsView.slider.value = Float(clamped / currentDuration)
         }
+
+        seekFallbackWorkItem?.cancel()
+        let fallback = DispatchWorkItem { [weak self] in
+            guard let self = self, self.seekGeneration == gen else { return }
+            self.pendingSeekTarget = nil
+        }
+        seekFallbackWorkItem = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: fallback)
+
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        let tolerance = currentItem.isLikelyHLS
+            ? CMTime(seconds: 0.2, preferredTimescale: 600)
+            : .zero
+
+        player.currentItem?.cancelPendingSeeks()
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
+            DispatchQueue.main.async {
+                guard let self = self, self.seekGeneration == gen else { return }
+                if finished {
+                    self.pendingSeekTarget = nil
+                    self.seekFallbackWorkItem?.cancel()
+                    self.seekFallbackWorkItem = nil
+                }
+            }
+        }
     }
 
-    private func seekBy(seconds: TimeInterval, showHUD: Bool) {
-        let target = currentTime + seconds
+    private func seekBy(seconds: TimeInterval, showRipple: Bool) {
+        let baseTime = pendingSeekTarget ?? currentTime
+        let target = baseTime + seconds
         seek(to: target)
-        if showHUD {
-            let icon = seconds >= 0 ? "goforward" : "gobackward"
-            let label = seconds >= 0 ? "快进 \(Int(abs(seconds))) 秒" : "快退 \(Int(abs(seconds))) 秒"
-            let progress = currentDuration > 0 ? Float(currentTime / currentDuration) : nil
-            controlsView.showHUD(iconName: icon, text: "\(label)\n\(CustomPlayerMediaItem.formatTime(currentTime))", progress: progress, autoHideAfter: 0.9)
+        if showRipple {
+            controlsView.showSeekRipple(forward: seconds >= 0, seconds: Int(abs(seconds.rounded())))
+            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
         }
         scheduleAutoHide()
     }
@@ -645,17 +734,30 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
+    private func switchToAudioPlayer() {
+        guard !isClosing, let callback = onSwitchToAudioMode else { return }
+        isClosing = true
+        let resumeTime = pendingSeekTarget ?? currentTime
+        let audioItem = currentItem.withMediaKind(.audio).withInitialTime(resumeTime)
+        let list = candidates.map { $0.url == audioItem.url ? audioItem : $0 }
+        teardownPlayer()
+        CustomPlayerOrientationManager.setPlayerMode(false, in: self)
+        dismiss(animated: true) {
+            callback(audioItem, list)
+        }
+    }
+
     private func saveCurrentProgress() {
         guard CustomPlayerSettings.shared.rememberProgress else { return }
         guard currentItem.url.scheme?.lowercased() != "file" || currentTime > 0 else { return }
-        CustomPlayerProgressStore.shared.saveProgress(currentTime, duration: currentDuration, for: currentItem.url)
+        CustomPlayerProgressStore.shared.saveProgress(pendingSeekTarget ?? currentTime, duration: currentDuration, for: currentItem.url)
     }
 
     private func closePlayer() {
         guard !isClosing else { return }
         isClosing = true
         saveCurrentProgress()
-        let finalTime = currentTime
+        let finalTime = pendingSeekTarget ?? currentTime
         let syncCallback = CustomPlayerSettings.shared.syncProgressBack ? onCloseSyncTime : nil
         teardownPlayer()
         CustomPlayerOrientationManager.setPlayerMode(false, in: self)
@@ -691,13 +793,25 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func presentSourcePicker() {
         cancelAutoHide()
-        let alert = UIAlertController(title: "页面检测到的视频", message: nil, preferredStyle: .actionSheet)
+        let alert = UIAlertController(title: "页面检测到的媒体", message: nil, preferredStyle: .actionSheet)
         for (idx, candidate) in candidates.enumerated() {
+            let kindText = candidate.isAudioOnly ? "音频" : "视频"
             let durText = candidate.isLive ? "直播" : (candidate.duration > 0 ? CustomPlayerMediaItem.formatTime(candidate.duration) : "")
             let prefix = idx == currentIndex ? "● " : ""
-            let label = durText.isEmpty ? "\(prefix)视频 \(idx + 1)" : "\(prefix)视频 \(idx + 1)（\(durText)）"
+            let label = durText.isEmpty ? "\(prefix)\(kindText) \(idx + 1)" : "\(prefix)\(kindText) \(idx + 1)（\(durText)）"
             alert.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
                 guard let self = self, idx != self.currentIndex else { return }
+                if candidate.isAudioOnly, let callback = self.onSwitchToAudioMode {
+                    self.saveCurrentProgress()
+                    self.isClosing = true
+                    let list = self.candidates
+                    self.teardownPlayer()
+                    CustomPlayerOrientationManager.setPlayerMode(false, in: self)
+                    self.dismiss(animated: true) {
+                        callback(candidate, list)
+                    }
+                    return
+                }
                 self.saveCurrentProgress()
                 self.currentIndex = idx
                 self.loadCurrentItem()
@@ -713,10 +827,17 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private func presentMoreActions(from sourceView: UIView) {
         cancelAutoHide()
         let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+
+        if onSwitchToAudioMode != nil {
+            alert.addAction(UIAlertAction(title: "以纯音频模式播放", style: .default) { [weak self] _ in
+                self?.switchToAudioPlayer()
+            })
+        }
+
         alert.addAction(UIAlertAction(title: "拷贝视频链接", style: .default) { [weak self] _ in
             guard let self = self else { return }
             UIPasteboard.general.string = self.currentItem.url.absoluteString
-            self.controlsView.showHUD(iconName: "doc.on.doc", text: "已拷贝视频链接", progress: nil, autoHideAfter: 1.0)
+            self.controlsView.showHUD(iconName: "doc.on.doc", text: "已拷贝链接", progress: nil, autoHideAfter: 1.0)
             self.scheduleAutoHide()
         })
 
@@ -730,7 +851,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let filename = safeTitle.isEmpty ? "video.\(ext)" : (safeTitle.lowercased().hasSuffix(".\(ext.lowercased())") ? safeTitle : "\(safeTitle).\(ext)")
                 DownloadCoordinator.shared.startDownload(url: self.currentItem.url, filename: filename)
-                self.controlsView.showHUD(iconName: "arrow.down.circle", text: "已加入下载列表", progress: nil, autoHideAfter: 1.1)
+                self.controlsView.showHUD(iconName: "arrow.down.circle", text: "已加入下载", progress: nil, autoHideAfter: 1.1)
                 self.scheduleAutoHide()
             })
         }
@@ -798,9 +919,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let width = max(1, view.bounds.width)
         let skip = CustomPlayerSettings.shared.skipSeconds
         if x < width * 0.33 {
-            seekBy(seconds: -skip, showHUD: true)
+            seekBy(seconds: -skip, showRipple: true)
         } else if x > width * 0.67 {
-            seekBy(seconds: skip, showHUD: true)
+            seekBy(seconds: skip, showRipple: true)
         } else {
             togglePlayPause()
         }
@@ -814,8 +935,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         switch gesture.state {
         case .began:
             panStartPoint = location
-            panStartTime = currentTime
-            panTargetTime = currentTime
+            panStartTime = pendingSeekTarget ?? currentTime
+            panTargetTime = panStartTime
             panStartBrightness = currentScreenBrightness()
             panStartVolume = volumeSlider?.value ?? AVAudioSession.sharedInstance().outputVolume
             activePanMode = .none
@@ -827,6 +948,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 if abs(translation.x) >= abs(translation.y) {
                     activePanMode = .seek
                     isScrubbing = true
+                    controlsView.setControlsVisible(true, animated: true)
+                    controlsView.slider.isScrubbing = true
                 } else if panStartPoint.x < view.bounds.width * 0.5 {
                     activePanMode = .brightness
                 } else {
@@ -845,20 +968,18 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 panTargetTime = target
                 let diff = target - panStartTime
                 let sign = diff >= 0 ? "+" : ""
-                let progress = currentDuration > 0 ? Float(target / currentDuration) : nil
-                controlsView.showHUD(
-                    iconName: diff >= 0 ? "forward.fill" : "backward.fill",
-                    text: "\(CustomPlayerMediaItem.formatTime(target)) / \(CustomPlayerMediaItem.formatTime(currentDuration))\n(\(sign)\(Int(diff.rounded()))s)",
-                    progress: progress,
-                    autoHideAfter: nil
-                )
+                controlsView.currentTimeLabel.text = CustomPlayerMediaItem.formatTime(target)
+                if currentDuration > 0 {
+                    controlsView.slider.value = Float(target / currentDuration)
+                }
+                controlsView.slider.previewText = "\(CustomPlayerMediaItem.formatTime(target))  (\(sign)\(Int(diff.rounded()))s)"
             case .brightness:
                 let height = max(1, view.bounds.height * 0.6)
                 let next = min(max(panStartBrightness - translation.y / height, 0), 1)
                 setScreenBrightness(next)
                 controlsView.showHUD(
                     iconName: next < 0.35 ? "sun.min.fill" : "sun.max.fill",
-                    text: "亮度 \(Int((next * 100).rounded()))%",
+                    text: "\(Int((next * 100).rounded()))%",
                     progress: Float(next),
                     autoHideAfter: nil
                 )
@@ -869,7 +990,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 let icon = next <= 0.01 ? "speaker.slash.fill" : (next < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
                 controlsView.showHUD(
                     iconName: icon,
-                    text: "音量 \(Int((next * 100).rounded()))%",
+                    text: "\(Int((next * 100).rounded()))%",
                     progress: next,
                     autoHideAfter: nil
                 )
@@ -880,6 +1001,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         case .ended, .cancelled, .failed:
             if activePanMode == .seek {
                 isScrubbing = false
+                controlsView.slider.isScrubbing = false
+                controlsView.slider.previewText = nil
                 seek(to: panTargetTime)
             }
             activePanMode = .none
@@ -900,8 +1023,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             savedRateBeforeLongPress = currentRate
             player?.rate = boostRate
             controlsView.setSpeedBoostVisible(true, rate: boostRate)
-            let generator = UIImpactFeedbackGenerator(style: .light)
-            generator.impactOccurred()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case .ended, .cancelled, .failed:
             guard isLongPressSpeedActive else { return }
             isLongPressSpeedActive = false
@@ -925,7 +1047,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if let touchedView = touch.view, touchedView is UIControl || touchedView.isDescendant(of: controlsView.topBar) || touchedView.isDescendant(of: controlsView.bottomBar) || touchedView.isDescendant(of: controlsView.lockButton) {
+        if let touchedView = touch.view,
+           touchedView is UIControl ||
+           touchedView.isDescendant(of: controlsView.topBar) ||
+           touchedView.isDescendant(of: controlsView.bottomBar) ||
+           touchedView.isDescendant(of: controlsView.lockButton) {
             return false
         }
         return true

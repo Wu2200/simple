@@ -1,0 +1,1472 @@
+import AVFoundation
+import AVKit
+import MediaPlayer
+import UIKit
+
+final class AudioPlaybackManager {
+    static let shared = AudioPlaybackManager()
+
+    static let didUpdateStateNotification = Notification.Name("SimpleAudioPlaybackDidUpdateState")
+    static let didUpdateProgressNotification = Notification.Name("SimpleAudioPlaybackDidUpdateProgress")
+
+    enum SleepTimerOption: Equatable {
+        case off
+        case minutes(Int)
+        case endOfTrack
+    }
+
+    private(set) var candidates: [CustomPlayerMediaItem] = []
+    private(set) var currentIndex: Int = 0
+    var currentItem: CustomPlayerMediaItem? {
+        candidates.indices.contains(currentIndex) ? candidates[currentIndex] : nil
+    }
+
+    private(set) var currentTime: TimeInterval = 0
+    private(set) var duration: TimeInterval = 0
+    private(set) var bufferedFraction: Float = 0
+    private(set) var isPlaying: Bool = false
+    private(set) var isBuffering: Bool = false
+    private(set) var currentRate: Float = CustomPlayerSettings.shared.defaultRate
+    private(set) var artworkImage: UIImage?
+    private(set) var errorMessage: String?
+    private(set) var sleepOption: SleepTimerOption = .off
+    private(set) var sleepEndDate: Date?
+
+    var onCloseSyncTime: ((TimeInterval) -> Void)?
+    private var cookieHeaderProvider: ((URL, @escaping (String?) -> Void) -> Void)?
+
+    private var player: AVPlayer?
+    private var playerItem: AVPlayerItem?
+    private var timeObserverToken: Any?
+    private var statusObservation: NSKeyValueObservation?
+    private var bufferEmptyObservation: NSKeyValueObservation?
+    private var likelyToKeepUpObservation: NSKeyValueObservation?
+    private var loadedRangesObservation: NSKeyValueObservation?
+    private var timeControlObservation: NSKeyValueObservation?
+
+    private var pendingSeekTarget: TimeInterval?
+    private var seekGeneration: Int = 0
+    private var seekFallbackWorkItem: DispatchWorkItem?
+    private var hasAppliedInitialSeek = false
+    private var sleepTimer: Timer?
+    private var remoteCommandsConfigured = false
+    private var artworkTask: URLSessionDataTask?
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePlaybackDidEnd(_:)),
+            name: .AVPlayerItemDidPlayToEndTime,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppWillResignActive),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+    }
+
+    func play(
+        item: CustomPlayerMediaItem,
+        candidates: [CustomPlayerMediaItem] = [],
+        cookieHeaderProvider: ((URL, @escaping (String?) -> Void) -> Void)? = nil
+    ) {
+        self.cookieHeaderProvider = cookieHeaderProvider
+        if candidates.isEmpty {
+            self.candidates = [item]
+            self.currentIndex = 0
+        } else {
+            self.candidates = candidates
+            if let idx = candidates.firstIndex(where: { $0.url == item.url }) {
+                self.currentIndex = idx
+            } else {
+                self.candidates.insert(item, at: 0)
+                self.currentIndex = 0
+            }
+        }
+        setupAudioSessionAndRemoteCommands()
+        loadCurrentItem()
+    }
+
+    func selectTrack(at index: Int) {
+        guard candidates.indices.contains(index), index != currentIndex else { return }
+        saveCurrentProgress()
+        currentIndex = index
+        loadCurrentItem()
+    }
+
+    func playNextTrack() {
+        guard candidates.count > 1 else { return }
+        let next = (currentIndex + 1) % candidates.count
+        selectTrack(at: next)
+    }
+
+    func playPreviousTrack() {
+        guard candidates.count > 1 else {
+            seek(to: 0)
+            return
+        }
+        if currentTime > 4 {
+            seek(to: 0)
+            return
+        }
+        let prev = (currentIndex - 1 + candidates.count) % candidates.count
+        selectTrack(at: prev)
+    }
+
+    func togglePlayPause() {
+        guard let player = player else { return }
+        if player.rate > 0 {
+            player.pause()
+            isPlaying = false
+        } else {
+            if duration > 0 && currentTime >= duration - 0.5 {
+                seek(to: 0)
+            }
+            player.playImmediately(atRate: currentRate)
+            isPlaying = true
+        }
+        updateNowPlayingInfo()
+        notifyState()
+    }
+
+    func setRate(_ rate: Float) {
+        currentRate = rate
+        if isPlaying {
+            player?.rate = rate
+        }
+        updateNowPlayingInfo()
+        notifyState()
+    }
+
+    func seek(to seconds: TimeInterval) {
+        guard let player = player else { return }
+        let clamped: TimeInterval
+        if duration > 0 {
+            clamped = min(max(seconds, 0), max(0, duration - 0.2))
+        } else {
+            clamped = max(seconds, 0)
+        }
+
+        seekGeneration += 1
+        let gen = seekGeneration
+        pendingSeekTarget = clamped
+        currentTime = clamped
+        notifyProgress()
+
+        seekFallbackWorkItem?.cancel()
+        let fallback = DispatchWorkItem { [weak self] in
+            guard let self = self, self.seekGeneration == gen else { return }
+            self.pendingSeekTarget = nil
+        }
+        seekFallbackWorkItem = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: fallback)
+
+        let cmTarget = CMTime(seconds: clamped, preferredTimescale: 600)
+        player.currentItem?.cancelPendingSeeks()
+        player.seek(to: cmTarget, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            DispatchQueue.main.async {
+                guard let self = self, self.seekGeneration == gen else { return }
+                if finished {
+                    self.pendingSeekTarget = nil
+                    self.seekFallbackWorkItem?.cancel()
+                    self.seekFallbackWorkItem = nil
+                    self.updateNowPlayingInfo()
+                }
+            }
+        }
+    }
+
+    func seekBy(_ delta: TimeInterval) {
+        seek(to: (pendingSeekTarget ?? currentTime) + delta)
+    }
+
+    func retryCurrentItem() {
+        loadCurrentItem()
+    }
+
+    func setSleepTimer(_ option: SleepTimerOption) {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepOption = option
+        sleepEndDate = nil
+
+        if case .minutes(let mins) = option, mins > 0 {
+            let interval = TimeInterval(mins * 60)
+            sleepEndDate = Date().addingTimeInterval(interval)
+            sleepTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+                guard let self = self else { return }
+                self.player?.pause()
+                self.isPlaying = false
+                self.sleepOption = .off
+                self.sleepEndDate = nil
+                self.updateNowPlayingInfo()
+                self.notifyState()
+            }
+        }
+        notifyState()
+    }
+
+    func stop() {
+        saveCurrentProgress()
+        let finalTime = pendingSeekTarget ?? currentTime
+        let syncCallback = CustomPlayerSettings.shared.syncProgressBack ? onCloseSyncTime : nil
+        onCloseSyncTime = nil
+        teardownPlayer()
+        candidates = []
+        currentIndex = 0
+        currentTime = 0
+        duration = 0
+        bufferedFraction = 0
+        isPlaying = false
+        isBuffering = false
+        errorMessage = nil
+        artworkImage = nil
+        setSleepTimer(.off)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        notifyState()
+        syncCallback?(finalTime)
+    }
+
+    // MARK: - Internals
+
+    private func setupAudioSessionAndRemoteCommands() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP])
+            try session.setActive(true)
+        } catch {}
+
+        guard !remoteCommandsConfigured else { return }
+        remoteCommandsConfigured = true
+        let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.addTarget { [weak self] _ in
+            guard let self = self, self.currentItem != nil else { return .noSuchContent }
+            if !self.isPlaying { self.togglePlayPause() }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            guard let self = self, self.currentItem != nil else { return .noSuchContent }
+            if self.isPlaying { self.togglePlayPause() }
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            guard let self = self, self.currentItem != nil else { return .noSuchContent }
+            self.togglePlayPause()
+            return .success
+        }
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipForwardCommand.addTarget { [weak self] _ in
+            guard let self = self, self.currentItem != nil else { return .noSuchContent }
+            self.seekBy(15)
+            return .success
+        }
+        center.skipBackwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.addTarget { [weak self] _ in
+            guard let self = self, self.currentItem != nil else { return .noSuchContent }
+            self.seekBy(-15)
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let self = self,
+                  self.currentItem != nil,
+                  let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .noSuchContent }
+            self.seek(to: posEvent.positionTime)
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            guard let self = self, self.candidates.count > 1 else { return .noSuchContent }
+            self.playNextTrack()
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            guard let self = self, self.currentItem != nil else { return .noSuchContent }
+            self.playPreviousTrack()
+            return .success
+        }
+    }
+
+    private func teardownPlayer() {
+        seekFallbackWorkItem?.cancel()
+        seekFallbackWorkItem = nil
+        pendingSeekTarget = nil
+        seekGeneration += 1
+        artworkTask?.cancel()
+        artworkTask = nil
+
+        if let token = timeObserverToken, let p = player {
+            p.removeTimeObserver(token)
+        }
+        timeObserverToken = nil
+        statusObservation?.invalidate()
+        statusObservation = nil
+        bufferEmptyObservation?.invalidate()
+        bufferEmptyObservation = nil
+        likelyToKeepUpObservation?.invalidate()
+        likelyToKeepUpObservation = nil
+        loadedRangesObservation?.invalidate()
+        loadedRangesObservation = nil
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        playerItem = nil
+    }
+
+    private func loadCurrentItem() {
+        teardownPlayer()
+        guard let item = currentItem else {
+            notifyState()
+            return
+        }
+
+        hasAppliedInitialSeek = false
+        errorMessage = nil
+        currentTime = 0
+        duration = item.duration
+        bufferedFraction = 0
+        isPlaying = false
+        isBuffering = true
+        artworkImage = nil
+        notifyState()
+        loadArtwork(for: item)
+
+        let startPlayback: (String?) -> Void = { [weak self] cookieHeader in
+            guard let self = self, self.currentItem?.url == item.url else { return }
+            self.startAVPlayer(for: item, cookieHeader: cookieHeader)
+        }
+
+        if let provider = cookieHeaderProvider, item.url.scheme?.lowercased() != "file" {
+            provider(item.url) { cookieHeader in
+                DispatchQueue.main.async {
+                    startPlayback(cookieHeader)
+                }
+            }
+        } else {
+            startPlayback(nil)
+        }
+    }
+
+    private func startAVPlayer(for item: CustomPlayerMediaItem, cookieHeader: String?) {
+        var headers = item.customHeaders
+        if let ua = item.userAgent, !ua.isEmpty, headers["User-Agent"] == nil {
+            headers["User-Agent"] = ua
+        }
+        if let ref = item.referer, !ref.isEmpty, headers["Referer"] == nil {
+            headers["Referer"] = ref
+        }
+        if let origin = item.origin, !origin.isEmpty, headers["Origin"] == nil {
+            headers["Origin"] = origin
+        }
+        if let cookie = cookieHeader, !cookie.isEmpty, headers["Cookie"] == nil {
+            headers["Cookie"] = cookie
+        }
+
+        let asset: AVURLAsset
+        if item.url.isFileURL || headers.isEmpty {
+            asset = AVURLAsset(url: item.url)
+        } else {
+            asset = AVURLAsset(url: item.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        }
+
+        let avItem = AVPlayerItem(asset: asset)
+        avItem.preferredForwardBufferDuration = 12
+        let avPlayer = AVPlayer(playerItem: avItem)
+        avPlayer.automaticallyWaitsToMinimizeStalling = true
+
+        playerItem = avItem
+        player = avPlayer
+
+        bindObservers(player: avPlayer, item: avItem, mediaItem: item)
+        avPlayer.playImmediately(atRate: currentRate)
+    }
+
+    private func bindObservers(player: AVPlayer, item: AVPlayerItem, mediaItem: CustomPlayerMediaItem) {
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch item.status {
+                case .readyToPlay:
+                    self.errorMessage = nil
+                    self.isBuffering = false
+                    let dur = item.duration.seconds
+                    if dur.isFinite && dur > 0 {
+                        self.duration = dur
+                    } else if dur.isInfinite || mediaItem.isLive {
+                        self.duration = 0
+                    }
+                    self.applyInitialResumeSeekIfNeeded(for: mediaItem)
+                    self.isPlaying = player.rate > 0
+                    self.updateNowPlayingInfo()
+                    self.notifyState()
+                case .failed:
+                    self.isBuffering = false
+                    self.isPlaying = false
+                    self.errorMessage = item.error?.localizedDescription ?? "音频加载失败，请重试"
+                    self.notifyState()
+                default:
+                    break
+                }
+            }
+        }
+
+        bufferEmptyObservation = item.observe(\.isPlaybackBufferEmpty, options: [.new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if item.isPlaybackBufferEmpty {
+                    self.isBuffering = true
+                    self.notifyState()
+                }
+            }
+        }
+
+        likelyToKeepUpObservation = item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if item.isPlaybackLikelyToKeepUp {
+                    self.isBuffering = false
+                    self.notifyState()
+                }
+            }
+        }
+
+        loadedRangesObservation = item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.duration > 0 else { return }
+                guard let rangeValue = item.loadedTimeRanges.first?.timeRangeValue else { return }
+                let end = rangeValue.start.seconds + rangeValue.duration.seconds
+                if end.isFinite && end >= 0 {
+                    self.bufferedFraction = Float(min(max(end / self.duration, 0), 1))
+                    self.notifyProgress()
+                }
+            }
+        }
+
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isBuffering = (player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+                self.isPlaying = (player.timeControlStatus == .playing)
+                self.updateNowPlayingInfo()
+                self.notifyState()
+            }
+        }
+
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            guard let self = self else { return }
+            let sec = time.seconds
+            guard sec.isFinite && sec >= 0 else { return }
+
+            if let pending = self.pendingSeekTarget {
+                if abs(sec - pending) <= 0.75 {
+                    self.pendingSeekTarget = nil
+                    self.seekFallbackWorkItem?.cancel()
+                    self.seekFallbackWorkItem = nil
+                } else {
+                    return
+                }
+            }
+
+            self.currentTime = sec
+            self.notifyProgress()
+        }
+    }
+
+    private func applyInitialResumeSeekIfNeeded(for mediaItem: CustomPlayerMediaItem) {
+        guard !hasAppliedInitialSeek else { return }
+        hasAppliedInitialSeek = true
+        var resumeTime: TimeInterval = 0
+        if mediaItem.initialTime >= 2 {
+            resumeTime = mediaItem.initialTime
+        } else if CustomPlayerSettings.shared.rememberProgress,
+                  let saved = CustomPlayerProgressStore.shared.savedProgress(for: mediaItem.url) {
+            resumeTime = saved
+        }
+        if resumeTime >= 2 && (duration <= 0 || resumeTime < duration - 4) {
+            seek(to: resumeTime)
+        }
+    }
+
+    private func loadArtwork(for item: CustomPlayerMediaItem) {
+        guard let posterURL = item.posterURL else { return }
+        var request = URLRequest(url: posterURL, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
+        if let ua = item.userAgent, !ua.isEmpty {
+            request.setValue(ua, forHTTPHeaderField: "User-Agent")
+        }
+        if let ref = item.referer, !ref.isEmpty {
+            request.setValue(ref, forHTTPHeaderField: "Referer")
+        }
+        artworkTask = URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            guard let data = data, let image = UIImage(data: data) else { return }
+            DispatchQueue.main.async {
+                guard let self = self, self.currentItem?.url == item.url else { return }
+                self.artworkImage = image
+                self.updateNowPlayingInfo()
+                self.notifyState()
+            }
+        }
+        artworkTask?.resume()
+    }
+
+    private func updateNowPlayingInfo() {
+        guard let item = currentItem else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: item.title,
+            MPMediaItemPropertyArtist: item.artist ?? (item.pageURL?.host ?? item.url.host ?? "浏览器音频"),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: pendingSeekTarget ?? currentTime,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? currentRate : 0.0
+        ]
+        if let album = item.album, !album.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = album
+        }
+        if duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+        }
+        if let img = artworkImage {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func saveCurrentProgress() {
+        guard CustomPlayerSettings.shared.rememberProgress, let item = currentItem else { return }
+        CustomPlayerProgressStore.shared.saveProgress(pendingSeekTarget ?? currentTime, duration: duration, for: item.url)
+    }
+
+    @objc private func handleAppWillResignActive() {
+        saveCurrentProgress()
+    }
+
+    @objc private func handlePlaybackDidEnd(_ notification: Notification) {
+        guard let ended = notification.object as? AVPlayerItem, ended === playerItem else { return }
+        if let item = currentItem {
+            CustomPlayerProgressStore.shared.saveProgress(0, duration: duration, for: item.url)
+        }
+        if sleepOption == .endOfTrack {
+            setSleepTimer(.off)
+            isPlaying = false
+            updateNowPlayingInfo()
+            notifyState()
+            return
+        }
+        if candidates.count > 1 && currentIndex < candidates.count - 1 {
+            playNextTrack()
+        } else {
+            isPlaying = false
+            updateNowPlayingInfo()
+            notifyState()
+        }
+    }
+
+    private func notifyState() {
+        NotificationCenter.default.post(name: Self.didUpdateStateNotification, object: nil)
+    }
+
+    private func notifyProgress() {
+        NotificationCenter.default.post(name: Self.didUpdateProgressNotification, object: nil)
+    }
+}
+
+final class CustomMiniAudioBarView: UIVisualEffectView {
+    var onTapExpand: (() -> Void)?
+    var onTapClose: (() -> Void)?
+
+    private let artworkView = UIImageView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let playPauseButton = UIButton(type: .system)
+    private let closeButton = UIButton(type: .system)
+    private let progressTrack = UIView()
+    private let progressFill = UIView()
+    private var progressWidthConstraint: NSLayoutConstraint?
+
+    init() {
+        super.init(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+        layer.cornerRadius = 18
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+        clipsToBounds = true
+        isHidden = true
+
+        setupUI()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(syncState),
+            name: AudioPlaybackManager.didUpdateStateNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(syncProgress),
+            name: AudioPlaybackManager.didUpdateProgressNotification,
+            object: nil
+        )
+        syncState()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func setupUI() {
+        artworkView.translatesAutoresizingMaskIntoConstraints = false
+        artworkView.contentMode = .scaleAspectFill
+        artworkView.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        artworkView.layer.cornerRadius = 10
+        artworkView.layer.cornerCurve = .continuous
+        artworkView.clipsToBounds = true
+        artworkView.tintColor = .white
+        artworkView.image = UIImage(systemName: "waveform")
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        titleLabel.textColor = .white
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.68)
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.axis = .vertical
+        textStack.spacing = 1
+
+        playPauseButton.translatesAutoresizingMaskIntoConstraints = false
+        playPauseButton.tintColor = .white
+        playPauseButton.addAction(UIAction { _ in
+            AudioPlaybackManager.shared.togglePlayPause()
+        }, for: .touchUpInside)
+
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.tintColor = UIColor.white.withAlphaComponent(0.72)
+        closeButton.setImage(
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
+            for: .normal
+        )
+        closeButton.addAction(UIAction { [weak self] _ in
+            AudioPlaybackManager.shared.stop()
+            self?.onTapClose?()
+        }, for: .touchUpInside)
+
+        progressTrack.translatesAutoresizingMaskIntoConstraints = false
+        progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+        progressFill.translatesAutoresizingMaskIntoConstraints = false
+        progressFill.backgroundColor = UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0)
+        progressTrack.addSubview(progressFill)
+        progressWidthConstraint = progressFill.widthAnchor.constraint(equalToConstant: 0)
+
+        contentView.addSubview(artworkView)
+        contentView.addSubview(textStack)
+        contentView.addSubview(playPauseButton)
+        contentView.addSubview(closeButton)
+        contentView.addSubview(progressTrack)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleBarTap))
+        contentView.addGestureRecognizer(tap)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 56),
+
+            artworkView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
+            artworkView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor, constant: -1),
+            artworkView.widthAnchor.constraint(equalToConstant: 36),
+            artworkView.heightAnchor.constraint(equalToConstant: 36),
+
+            textStack.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 10),
+            textStack.centerYAnchor.constraint(equalTo: artworkView.centerYAnchor),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: playPauseButton.leadingAnchor, constant: -8),
+
+            playPauseButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -4),
+            playPauseButton.centerYAnchor.constraint(equalTo: artworkView.centerYAnchor),
+            playPauseButton.widthAnchor.constraint(equalToConstant: 36),
+            playPauseButton.heightAnchor.constraint(equalToConstant: 36),
+
+            closeButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+            closeButton.centerYAnchor.constraint(equalTo: artworkView.centerYAnchor),
+            closeButton.widthAnchor.constraint(equalToConstant: 32),
+            closeButton.heightAnchor.constraint(equalToConstant: 32),
+
+            progressTrack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            progressTrack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            progressTrack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            progressTrack.heightAnchor.constraint(equalToConstant: 2),
+
+            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
+            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
+            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
+            progressWidthConstraint!
+        ])
+    }
+
+    @objc private func handleBarTap() {
+        onTapExpand?()
+    }
+
+    @objc private func syncState() {
+        let mgr = AudioPlaybackManager.shared
+        guard let item = mgr.currentItem else {
+            isHidden = true
+            return
+        }
+        isHidden = false
+        titleLabel.text = item.title
+        subtitleLabel.text = item.metadataSubtitle
+        if let img = mgr.artworkImage {
+            artworkView.image = img
+            artworkView.contentMode = .scaleAspectFill
+        } else {
+            artworkView.image = UIImage(systemName: "waveform", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
+            artworkView.contentMode = .center
+        }
+        let icon = mgr.isPlaying ? "pause.fill" : "play.fill"
+        playPauseButton.setImage(
+            UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .bold)),
+            for: .normal
+        )
+        syncProgress()
+    }
+
+    @objc private func syncProgress() {
+        let mgr = AudioPlaybackManager.shared
+        guard mgr.duration > 0 else {
+            progressWidthConstraint?.constant = 0
+            return
+        }
+        let ratio = min(max(CGFloat(mgr.currentTime / mgr.duration), 0), 1)
+        progressWidthConstraint?.constant = bounds.width * ratio
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        syncProgress()
+    }
+}
+
+final class CustomAudioPlayerViewController: UIViewController {
+    var onSwitchToVideoMode: ((CustomPlayerMediaItem, [CustomPlayerMediaItem]) -> Void)?
+
+    private let backdropGradient = CAGradientLayer()
+    private let backdropImageView = UIImageView()
+    private let backdropBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+    private let vignetteLayer = CAGradientLayer()
+
+    private let grabberView = UIView()
+    private let minimizeButton = UIButton(type: .system)
+    private let headerBadge = PlayerGlassCapsuleView()
+    private let headerBadgeLabel = UILabel()
+    private let closeButton = UIButton(type: .system)
+
+    private let artworkContainer = UIView()
+    private let artworkGradient = CAGradientLayer()
+    private let artworkImageView = UIImageView()
+    private let defaultArtworkIcon = UIImageView()
+
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let formatPill = PlayerGlassCapsuleView()
+    private let formatLabel = UILabel()
+
+    private let slider = CustomPlayerSlider()
+    private let elapsedLabel = UILabel()
+    private let remainingLabel = UILabel()
+
+    private let prevButton = UIButton(type: .system)
+    private let playPauseButton = UIButton(type: .system)
+    private let nextButton = UIButton(type: .system)
+    private let loadingIndicator = UIActivityIndicatorView(style: .medium)
+
+    private let speedButton = UIButton(type: .system)
+    private let sleepButton = UIButton(type: .system)
+    private let routePickerView = AVRoutePickerView()
+    private let listButton = UIButton(type: .system)
+    private let moreButton = UIButton(type: .system)
+
+    private let errorBanner = PlayerGlassCapsuleView()
+    private let errorLabel = UILabel()
+
+    private var isScrubbing = false
+    private let availableRates: [Float] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+    init() {
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .pageSheet
+        if #available(iOS 15.0, *), let sheet = sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = false
+            sheet.preferredCornerRadius = 32
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+        setupBackdrop()
+        setupHeader()
+        setupArtwork()
+        setupMetadata()
+        setupProgress()
+        setupTransport()
+        setupUtilities()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(syncState),
+            name: AudioPlaybackManager.didUpdateStateNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(syncProgress),
+            name: AudioPlaybackManager.didUpdateProgressNotification,
+            object: nil
+        )
+        syncState()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        backdropGradient.frame = view.bounds
+        vignetteLayer.frame = view.bounds
+        artworkGradient.frame = artworkContainer.bounds
+    }
+
+    private func setupBackdrop() {
+        backdropGradient.colors = [
+            UIColor(red: 0.14, green: 0.22, blue: 0.36, alpha: 1.0).cgColor,
+            UIColor(red: 0.09, green: 0.10, blue: 0.16, alpha: 1.0).cgColor,
+            UIColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 1.0).cgColor
+        ]
+        backdropGradient.startPoint = CGPoint(x: 0.1, y: 0.0)
+        backdropGradient.endPoint = CGPoint(x: 0.9, y: 1.0)
+        view.layer.addSublayer(backdropGradient)
+
+        backdropImageView.translatesAutoresizingMaskIntoConstraints = false
+        backdropImageView.contentMode = .scaleAspectFill
+        backdropImageView.alpha = 0.55
+        backdropImageView.clipsToBounds = true
+        view.addSubview(backdropImageView)
+
+        backdropBlurView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(backdropBlurView)
+
+        vignetteLayer.colors = [
+            UIColor.black.withAlphaComponent(0.18).cgColor,
+            UIColor.black.withAlphaComponent(0.32).cgColor,
+            UIColor.black.withAlphaComponent(0.72).cgColor
+        ]
+        vignetteLayer.locations = [0.0, 0.45, 1.0]
+        view.layer.addSublayer(vignetteLayer)
+
+        NSLayoutConstraint.activate([
+            backdropImageView.topAnchor.constraint(equalTo: view.topAnchor),
+            backdropImageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            backdropImageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            backdropImageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            backdropBlurView.topAnchor.constraint(equalTo: view.topAnchor),
+            backdropBlurView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            backdropBlurView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            backdropBlurView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+    }
+
+    private func setupHeader() {
+        grabberView.translatesAutoresizingMaskIntoConstraints = false
+        grabberView.backgroundColor = UIColor.white.withAlphaComponent(0.32)
+        grabberView.layer.cornerRadius = 2.5
+        view.addSubview(grabberView)
+
+        let minGlass = PlayerGlassCapsuleView()
+        minGlass.translatesAutoresizingMaskIntoConstraints = false
+        minimizeButton.translatesAutoresizingMaskIntoConstraints = false
+        minimizeButton.tintColor = .white
+        minimizeButton.setImage(
+            UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)),
+            for: .normal
+        )
+        minimizeButton.addAction(UIAction { [weak self] _ in
+            self?.dismiss(animated: true)
+        }, for: .touchUpInside)
+        minGlass.contentView.addSubview(minimizeButton)
+
+        headerBadge.translatesAutoresizingMaskIntoConstraints = false
+        headerBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        headerBadgeLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        headerBadgeLabel.textColor = UIColor.white.withAlphaComponent(0.92)
+        headerBadgeLabel.text = "♫  音频模式"
+        headerBadge.contentView.addSubview(headerBadgeLabel)
+
+        let closeGlass = PlayerGlassCapsuleView()
+        closeGlass.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.tintColor = .white
+        closeButton.setImage(
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
+            for: .normal
+        )
+        closeButton.addAction(UIAction { [weak self] _ in
+            AudioPlaybackManager.shared.stop()
+            self?.dismiss(animated: true)
+        }, for: .touchUpInside)
+        closeGlass.contentView.addSubview(closeButton)
+
+        view.addSubview(minGlass)
+        view.addSubview(headerBadge)
+        view.addSubview(closeGlass)
+
+        NSLayoutConstraint.activate([
+            grabberView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            grabberView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            grabberView.widthAnchor.constraint(equalToConstant: 40),
+            grabberView.heightAnchor.constraint(equalToConstant: 5),
+
+            minGlass.topAnchor.constraint(equalTo: grabberView.bottomAnchor, constant: 14),
+            minGlass.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            minGlass.widthAnchor.constraint(equalToConstant: 36),
+            minGlass.heightAnchor.constraint(equalToConstant: 36),
+            minimizeButton.topAnchor.constraint(equalTo: minGlass.contentView.topAnchor),
+            minimizeButton.bottomAnchor.constraint(equalTo: minGlass.contentView.bottomAnchor),
+            minimizeButton.leadingAnchor.constraint(equalTo: minGlass.contentView.leadingAnchor),
+            minimizeButton.trailingAnchor.constraint(equalTo: minGlass.contentView.trailingAnchor),
+
+            headerBadge.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            headerBadge.centerYAnchor.constraint(equalTo: minGlass.centerYAnchor),
+            headerBadge.heightAnchor.constraint(equalToConstant: 30),
+            headerBadgeLabel.leadingAnchor.constraint(equalTo: headerBadge.contentView.leadingAnchor, constant: 14),
+            headerBadgeLabel.trailingAnchor.constraint(equalTo: headerBadge.contentView.trailingAnchor, constant: -14),
+            headerBadgeLabel.centerYAnchor.constraint(equalTo: headerBadge.contentView.centerYAnchor),
+
+            closeGlass.centerYAnchor.constraint(equalTo: minGlass.centerYAnchor),
+            closeGlass.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            closeGlass.widthAnchor.constraint(equalToConstant: 36),
+            closeGlass.heightAnchor.constraint(equalToConstant: 36),
+            closeButton.topAnchor.constraint(equalTo: closeGlass.contentView.topAnchor),
+            closeButton.bottomAnchor.constraint(equalTo: closeGlass.contentView.bottomAnchor),
+            closeButton.leadingAnchor.constraint(equalTo: closeGlass.contentView.leadingAnchor),
+            closeButton.trailingAnchor.constraint(equalTo: closeGlass.contentView.trailingAnchor)
+        ])
+    }
+
+    private func setupArtwork() {
+        artworkContainer.translatesAutoresizingMaskIntoConstraints = false
+        artworkContainer.layer.cornerRadius = 26
+        artworkContainer.layer.cornerCurve = .continuous
+        artworkContainer.layer.shadowColor = UIColor.black.cgColor
+        artworkContainer.layer.shadowOpacity = 0.52
+        artworkContainer.layer.shadowRadius = 28
+        artworkContainer.layer.shadowOffset = CGSize(width: 0, height: 18)
+
+        let innerClip = UIView()
+        innerClip.translatesAutoresizingMaskIntoConstraints = false
+        innerClip.layer.cornerRadius = 26
+        innerClip.layer.cornerCurve = .continuous
+        innerClip.clipsToBounds = true
+        innerClip.layer.borderWidth = 0.5
+        innerClip.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+
+        artworkGradient.colors = [
+            UIColor(red: 0.24, green: 0.44, blue: 0.72, alpha: 1.0).cgColor,
+            UIColor(red: 0.14, green: 0.17, blue: 0.30, alpha: 1.0).cgColor
+        ]
+        artworkGradient.startPoint = CGPoint(x: 0, y: 0)
+        artworkGradient.endPoint = CGPoint(x: 1, y: 1)
+        innerClip.layer.addSublayer(artworkGradient)
+
+        defaultArtworkIcon.translatesAutoresizingMaskIntoConstraints = false
+        defaultArtworkIcon.image = UIImage(
+            systemName: "waveform",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 72, weight: .light)
+        )
+        defaultArtworkIcon.tintColor = UIColor.white.withAlphaComponent(0.82)
+        defaultArtworkIcon.contentMode = .scaleAspectFit
+
+        artworkImageView.translatesAutoresizingMaskIntoConstraints = false
+        artworkImageView.contentMode = .scaleAspectFill
+        artworkImageView.clipsToBounds = true
+
+        innerClip.addSubview(defaultArtworkIcon)
+        innerClip.addSubview(artworkImageView)
+        artworkContainer.addSubview(innerClip)
+        view.addSubview(artworkContainer)
+
+        let artworkMaxWidth = artworkContainer.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.76)
+        let artworkPreferredWidth = artworkContainer.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.76)
+        artworkPreferredWidth.priority = .defaultHigh
+        let artworkMaxHeight = artworkContainer.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.38)
+
+        NSLayoutConstraint.activate([
+            artworkContainer.topAnchor.constraint(equalTo: headerBadge.bottomAnchor, constant: 24),
+            artworkContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            artworkMaxWidth,
+            artworkPreferredWidth,
+            artworkMaxHeight,
+            artworkContainer.heightAnchor.constraint(equalTo: artworkContainer.widthAnchor),
+
+            innerClip.topAnchor.constraint(equalTo: artworkContainer.topAnchor),
+            innerClip.bottomAnchor.constraint(equalTo: artworkContainer.bottomAnchor),
+            innerClip.leadingAnchor.constraint(equalTo: artworkContainer.leadingAnchor),
+            innerClip.trailingAnchor.constraint(equalTo: artworkContainer.trailingAnchor),
+
+            defaultArtworkIcon.centerXAnchor.constraint(equalTo: innerClip.centerXAnchor),
+            defaultArtworkIcon.centerYAnchor.constraint(equalTo: innerClip.centerYAnchor),
+
+            artworkImageView.topAnchor.constraint(equalTo: innerClip.topAnchor),
+            artworkImageView.bottomAnchor.constraint(equalTo: innerClip.bottomAnchor),
+            artworkImageView.leadingAnchor.constraint(equalTo: innerClip.leadingAnchor),
+            artworkImageView.trailingAnchor.constraint(equalTo: innerClip.trailingAnchor)
+        ])
+    }
+
+    private func setupMetadata() {
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = .systemFont(ofSize: 21, weight: .bold)
+        titleLabel.textColor = .white
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = .systemFont(ofSize: 15, weight: .medium)
+        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.68)
+        subtitleLabel.numberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        formatPill.translatesAutoresizingMaskIntoConstraints = false
+        formatLabel.translatesAutoresizingMaskIntoConstraints = false
+        formatLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .bold)
+        formatLabel.textColor = UIColor.white.withAlphaComponent(0.9)
+        formatPill.contentView.addSubview(formatLabel)
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+        textStack.axis = .vertical
+        textStack.spacing = 4
+
+        let row = UIStackView(arrangedSubviews: [textStack, formatPill])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 12
+        view.addSubview(row)
+
+        errorBanner.translatesAutoresizingMaskIntoConstraints = false
+        errorBanner.isHidden = true
+        errorLabel.translatesAutoresizingMaskIntoConstraints = false
+        errorLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        errorLabel.textColor = .systemOrange
+        errorLabel.textAlignment = .center
+        errorLabel.numberOfLines = 2
+        errorBanner.contentView.addSubview(errorLabel)
+        view.addSubview(errorBanner)
+
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: artworkContainer.bottomAnchor, constant: 26),
+            row.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 26),
+            row.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -26),
+
+            formatPill.heightAnchor.constraint(equalToConstant: 24),
+            formatLabel.leadingAnchor.constraint(equalTo: formatPill.contentView.leadingAnchor, constant: 9),
+            formatLabel.trailingAnchor.constraint(equalTo: formatPill.contentView.trailingAnchor, constant: -9),
+            formatLabel.centerYAnchor.constraint(equalTo: formatPill.contentView.centerYAnchor),
+
+            errorBanner.topAnchor.constraint(equalTo: row.bottomAnchor, constant: 10),
+            errorBanner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            errorBanner.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 26),
+            errorBanner.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -26),
+            errorLabel.topAnchor.constraint(equalTo: errorBanner.contentView.topAnchor, constant: 6),
+            errorLabel.bottomAnchor.constraint(equalTo: errorBanner.contentView.bottomAnchor, constant: -6),
+            errorLabel.leadingAnchor.constraint(equalTo: errorBanner.contentView.leadingAnchor, constant: 14),
+            errorLabel.trailingAnchor.constraint(equalTo: errorBanner.contentView.trailingAnchor, constant: -14)
+        ])
+    }
+
+    private func setupProgress() {
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        slider.activeTrackColor = .white
+        slider.onScrubBegan = { [weak self] in
+            self?.isScrubbing = true
+        }
+        slider.onScrubChanged = { [weak self] value in
+            guard let self = self else { return }
+            let dur = AudioPlaybackManager.shared.duration
+            guard dur > 0 else { return }
+            let target = TimeInterval(value) * dur
+            self.elapsedLabel.text = CustomPlayerMediaItem.formatTime(target)
+            self.remainingLabel.text = "-\(CustomPlayerMediaItem.formatTime(max(0, dur - target)))"
+            self.slider.previewText = CustomPlayerMediaItem.formatTime(target)
+        }
+        slider.onScrubEnded = { [weak self] value in
+            guard let self = self else { return }
+            self.isScrubbing = false
+            let dur = AudioPlaybackManager.shared.duration
+            if dur > 0 {
+                AudioPlaybackManager.shared.seek(to: TimeInterval(value) * dur)
+            }
+        }
+
+        elapsedLabel.translatesAutoresizingMaskIntoConstraints = false
+        elapsedLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        elapsedLabel.textColor = UIColor.white.withAlphaComponent(0.84)
+        elapsedLabel.text = "00:00"
+
+        remainingLabel.translatesAutoresizingMaskIntoConstraints = false
+        remainingLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        remainingLabel.textColor = UIColor.white.withAlphaComponent(0.62)
+        remainingLabel.text = "00:00"
+        remainingLabel.textAlignment = .right
+
+        let timeRow = UIStackView(arrangedSubviews: [elapsedLabel, UIView(), remainingLabel])
+        timeRow.translatesAutoresizingMaskIntoConstraints = false
+        timeRow.axis = .horizontal
+
+        view.addSubview(slider)
+        view.addSubview(timeRow)
+
+        NSLayoutConstraint.activate([
+            slider.topAnchor.constraint(equalTo: titleLabel.superview!.superview!.bottomAnchor, constant: 26),
+            slider.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
+            slider.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
+            slider.heightAnchor.constraint(equalToConstant: 28),
+
+            timeRow.topAnchor.constraint(equalTo: slider.bottomAnchor, constant: 2),
+            timeRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 26),
+            timeRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -26)
+        ])
+    }
+
+    private func setupTransport() {
+        prevButton.translatesAutoresizingMaskIntoConstraints = false
+        prevButton.tintColor = .white
+        prevButton.setImage(
+            UIImage(systemName: "gobackward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .medium)),
+            for: .normal
+        )
+        prevButton.addAction(UIAction { _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
+            if AudioPlaybackManager.shared.candidates.count > 1 {
+                AudioPlaybackManager.shared.playPreviousTrack()
+            } else {
+                AudioPlaybackManager.shared.seekBy(-15)
+            }
+        }, for: .touchUpInside)
+
+        playPauseButton.translatesAutoresizingMaskIntoConstraints = false
+        playPauseButton.backgroundColor = .white
+        playPauseButton.tintColor = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+        playPauseButton.layer.cornerRadius = 36
+        playPauseButton.layer.shadowColor = UIColor.black.cgColor
+        playPauseButton.layer.shadowOpacity = 0.28
+        playPauseButton.layer.shadowRadius = 16
+        playPauseButton.layer.shadowOffset = CGSize(width: 0, height: 8)
+        playPauseButton.addAction(UIAction { _ in
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.7)
+            AudioPlaybackManager.shared.togglePlayPause()
+        }, for: .touchUpInside)
+
+        loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
+        loadingIndicator.color = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+        loadingIndicator.hidesWhenStopped = true
+
+        nextButton.translatesAutoresizingMaskIntoConstraints = false
+        nextButton.tintColor = .white
+        nextButton.setImage(
+            UIImage(systemName: "goforward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .medium)),
+            for: .normal
+        )
+        nextButton.addAction(UIAction { _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
+            if AudioPlaybackManager.shared.candidates.count > 1 {
+                AudioPlaybackManager.shared.playNextTrack()
+            } else {
+                AudioPlaybackManager.shared.seekBy(15)
+            }
+        }, for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [prevButton, playPauseButton, nextButton])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 34
+        view.addSubview(stack)
+        playPauseButton.addSubview(loadingIndicator)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: elapsedLabel.bottomAnchor, constant: 22),
+            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -82),
+
+            prevButton.widthAnchor.constraint(equalToConstant: 54),
+            prevButton.heightAnchor.constraint(equalToConstant: 54),
+            playPauseButton.widthAnchor.constraint(equalToConstant: 72),
+            playPauseButton.heightAnchor.constraint(equalToConstant: 72),
+            nextButton.widthAnchor.constraint(equalToConstant: 54),
+            nextButton.heightAnchor.constraint(equalToConstant: 54),
+
+            loadingIndicator.centerXAnchor.constraint(equalTo: playPauseButton.centerXAnchor),
+            loadingIndicator.centerYAnchor.constraint(equalTo: playPauseButton.centerYAnchor)
+        ])
+    }
+
+    private func setupUtilities() {
+        let bar = PlayerGlassCapsuleView()
+        bar.translatesAutoresizingMaskIntoConstraints = false
+
+        speedButton.translatesAutoresizingMaskIntoConstraints = false
+        speedButton.setTitle("1.0×", for: .normal)
+        speedButton.setTitleColor(.white, for: .normal)
+        speedButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .bold)
+        speedButton.addAction(UIAction { [weak self] _ in self?.presentSpeedPicker() }, for: .touchUpInside)
+
+        sleepButton.translatesAutoresizingMaskIntoConstraints = false
+        sleepButton.tintColor = .white
+        sleepButton.setImage(
+            UIImage(systemName: "moon.zzz", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
+            for: .normal
+        )
+        sleepButton.addAction(UIAction { [weak self] _ in self?.presentSleepTimerPicker() }, for: .touchUpInside)
+
+        routePickerView.translatesAutoresizingMaskIntoConstraints = false
+        routePickerView.tintColor = .white
+        routePickerView.activeTintColor = UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0)
+
+        listButton.translatesAutoresizingMaskIntoConstraints = false
+        listButton.tintColor = .white
+        listButton.setImage(
+            UIImage(systemName: "list.bullet", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
+            for: .normal
+        )
+        listButton.addAction(UIAction { [weak self] _ in self?.presentTrackList() }, for: .touchUpInside)
+
+        moreButton.translatesAutoresizingMaskIntoConstraints = false
+        moreButton.tintColor = .white
+        moreButton.setImage(
+            UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
+            for: .normal
+        )
+        moreButton.addAction(UIAction { [weak self] _ in self?.presentMoreActions() }, for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [speedButton, sleepButton, routePickerView, listButton, moreButton])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .horizontal
+        stack.distribution = .fillEqually
+        stack.alignment = .center
+        bar.contentView.addSubview(stack)
+        view.addSubview(bar)
+
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            bar.heightAnchor.constraint(equalToConstant: 52),
+
+            stack.topAnchor.constraint(equalTo: bar.contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bar.contentView.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: bar.contentView.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: bar.contentView.trailingAnchor, constant: -8),
+            routePickerView.heightAnchor.constraint(equalToConstant: 36)
+        ])
+    }
+
+    @objc private func syncState() {
+        let mgr = AudioPlaybackManager.shared
+        guard let item = mgr.currentItem else {
+            return
+        }
+
+        titleLabel.text = item.title
+        subtitleLabel.text = item.artist ?? (item.pageURL?.host ?? item.url.host ?? "网页音频").replacingOccurrences(of: "www.", with: "")
+        formatLabel.text = item.formatBadgeText
+        headerBadgeLabel.text = "♫  音频模式"
+
+        if let img = mgr.artworkImage {
+            artworkImageView.image = img
+            artworkImageView.isHidden = false
+            defaultArtworkIcon.isHidden = true
+            backdropImageView.image = img
+            backdropImageView.isHidden = false
+        } else {
+            artworkImageView.isHidden = true
+            defaultArtworkIcon.isHidden = false
+            backdropImageView.isHidden = true
+        }
+
+        let targetScale: CGFloat = mgr.isPlaying ? 1.0 : 0.87
+        UIView.animate(withDuration: 0.45, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.25, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.artworkContainer.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
+        }
+
+        if mgr.isBuffering && !mgr.isPlaying {
+            playPauseButton.setImage(nil, for: .normal)
+            loadingIndicator.startAnimating()
+        } else {
+            loadingIndicator.stopAnimating()
+            let symbol = mgr.isPlaying ? "pause.fill" : "play.fill"
+            playPauseButton.setImage(
+                UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .bold)),
+                for: .normal
+            )
+        }
+
+        let hasMultiple = mgr.candidates.count > 1
+        prevButton.setImage(
+            UIImage(systemName: hasMultiple ? "backward.end.fill" : "gobackward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: hasMultiple ? 24 : 28, weight: .medium)),
+            for: .normal
+        )
+        nextButton.setImage(
+            UIImage(systemName: hasMultiple ? "forward.end.fill" : "goforward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: hasMultiple ? 24 : 28, weight: .medium)),
+            for: .normal
+        )
+        listButton.alpha = hasMultiple ? 1.0 : 0.35
+        listButton.isEnabled = hasMultiple
+
+        let rate = mgr.currentRate
+        let formatted = abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
+        speedButton.setTitle(formatted, for: .normal)
+        speedButton.setTitleColor(abs(rate - 1.0) < 0.01 ? .white : UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0), for: .normal)
+
+        sleepButton.tintColor = (mgr.sleepOption == .off) ? .white : UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0)
+
+        if let err = mgr.errorMessage, !err.isEmpty {
+            errorLabel.text = err
+            errorBanner.isHidden = false
+        } else {
+            errorBanner.isHidden = true
+        }
+
+        syncProgress()
+    }
+
+    @objc private func syncProgress() {
+        guard !isScrubbing else { return }
+        let mgr = AudioPlaybackManager.shared
+        slider.bufferedValue = mgr.bufferedFraction
+        if mgr.duration > 0 {
+            slider.value = Float(min(max(mgr.currentTime / mgr.duration, 0), 1))
+            elapsedLabel.text = CustomPlayerMediaItem.formatTime(mgr.currentTime)
+            remainingLabel.text = "-\(CustomPlayerMediaItem.formatTime(max(0, mgr.duration - mgr.currentTime)))"
+        } else {
+            slider.value = 0
+            elapsedLabel.text = CustomPlayerMediaItem.formatTime(mgr.currentTime)
+            remainingLabel.text = mgr.currentItem?.isLive == true ? "直播" : "--:--"
+        }
+    }
+
+    private func presentSpeedPicker() {
+        let mgr = AudioPlaybackManager.shared
+        let alert = UIAlertController(title: "播放倍速", message: nil, preferredStyle: .actionSheet)
+        for rate in availableRates {
+            let formatted = abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
+            let label = abs(rate - mgr.currentRate) < 0.01 ? "\(formatted)（当前）" : formatted
+            alert.addAction(UIAlertAction(title: label, style: .default) { _ in
+                mgr.setRate(rate)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        anchor(alert, to: speedButton)
+        present(alert, animated: true)
+    }
+
+    private func presentSleepTimerPicker() {
+        let mgr = AudioPlaybackManager.shared
+        let alert = UIAlertController(title: "定时关闭", message: nil, preferredStyle: .actionSheet)
+        alert.addAction(UIAlertAction(title: "关闭定时", style: .default) { _ in mgr.setSleepTimer(.off) })
+        alert.addAction(UIAlertAction(title: "15 分钟后停止", style: .default) { _ in mgr.setSleepTimer(.minutes(15)) })
+        alert.addAction(UIAlertAction(title: "30 分钟后停止", style: .default) { _ in mgr.setSleepTimer(.minutes(30)) })
+        alert.addAction(UIAlertAction(title: "60 分钟后停止", style: .default) { _ in mgr.setSleepTimer(.minutes(60)) })
+        alert.addAction(UIAlertAction(title: "播完当前音频后停止", style: .default) { _ in mgr.setSleepTimer(.endOfTrack) })
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        anchor(alert, to: sleepButton)
+        present(alert, animated: true)
+    }
+
+    private func presentTrackList() {
+        let mgr = AudioPlaybackManager.shared
+        let alert = UIAlertController(title: "音频列表", message: nil, preferredStyle: .actionSheet)
+        for (idx, item) in mgr.candidates.enumerated() {
+            let prefix = idx == mgr.currentIndex ? "● " : ""
+            alert.addAction(UIAlertAction(title: "\(prefix)\(item.title)", style: .default) { _ in
+                mgr.selectTrack(at: idx)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        anchor(alert, to: listButton)
+        present(alert, animated: true)
+    }
+
+    private func presentMoreActions() {
+        let mgr = AudioPlaybackManager.shared
+        guard let item = mgr.currentItem else { return }
+        let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+
+        if let switchCB = onSwitchToVideoMode {
+            alert.addAction(UIAlertAction(title: "切换到视频播放器", style: .default) { [weak self] _ in
+                let videoItem = item.withMediaKind(.video).withInitialTime(mgr.currentTime)
+                let list = mgr.candidates.map { $0.url == videoItem.url ? videoItem : $0 }
+                mgr.stop()
+                self?.dismiss(animated: true) {
+                    switchCB(videoItem, list)
+                }
+            })
+        }
+
+        alert.addAction(UIAlertAction(title: "拷贝音频链接", style: .default) { _ in
+            UIPasteboard.general.string = item.url.absoluteString
+        })
+
+        if !item.isLikelyHLS && item.url.scheme?.lowercased().hasPrefix("http") == true {
+            alert.addAction(UIAlertAction(title: "下载音频文件", style: .default) { _ in
+                let ext = item.url.pathExtension.isEmpty ? "mp3" : item.url.pathExtension
+                let safeTitle = item.title
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: ":", with: "_")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let filename = safeTitle.isEmpty ? "audio.\(ext)" : (safeTitle.lowercased().hasSuffix(".\(ext.lowercased())") ? safeTitle : "\(safeTitle).\(ext)")
+                DownloadCoordinator.shared.startDownload(url: item.url, filename: filename)
+            })
+        }
+
+        alert.addAction(UIAlertAction(title: "播放器设置", style: .default) { [weak self] _ in
+            let nav = UINavigationController(rootViewController: CustomPlayerSettingsViewController())
+            nav.modalPresentationStyle = .pageSheet
+            self?.present(nav, animated: true)
+        })
+
+        alert.addAction(UIAlertAction(title: "重新加载", style: .default) { _ in
+            mgr.retryCurrentItem()
+        })
+
+        alert.addAction(UIAlertAction(title: "停止并关闭", style: .destructive) { [weak self] _ in
+            mgr.stop()
+            self?.dismiss(animated: true)
+        })
+
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        anchor(alert, to: moreButton)
+        present(alert, animated: true)
+    }
+
+    private func anchor(_ alert: UIAlertController, to sourceView: UIView) {
+        if let popover = alert.popoverPresentationController {
+            popover.sourceView = sourceView
+            popover.sourceRect = sourceView.bounds
+        }
+    }
+}
