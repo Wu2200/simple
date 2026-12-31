@@ -54,6 +54,8 @@ struct CustomPlayerMediaItem: Equatable {
     }
 
     static let minSniffedVideoShortEdge: CGFloat = 481
+    static let seekSafetyTimeout: TimeInterval = 15.0
+    static let seekLandingTolerance: TimeInterval = 0.75
 
     static func isSameActivePlayback(
         existingTabID: UUID?,
