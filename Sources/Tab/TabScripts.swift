@@ -670,7 +670,8 @@ extension TabItem {
             let showBtn = playerEnabled && CustomPlayerSettings.shared.showFloatingButton
             let js = CustomPlayerScript.makeUserScriptSource(
                 interceptFullscreen: intercept,
-                showFloatingButton: showBtn
+                showFloatingButton: showBtn,
+                floatingButtonPosition: CustomPlayerSettings.shared.floatingButtonNormalizedPosition
             )
             self.webView.evaluateJavaScript(js, completionHandler: nil)
         }
@@ -800,7 +801,8 @@ extension TabItem {
         if CustomPlayerSettings.shared.shouldEnable(forHost: effectiveHost) {
             let playerSource = CustomPlayerScript.makeUserScriptSource(
                 interceptFullscreen: CustomPlayerSettings.shared.interceptFullscreen,
-                showFloatingButton: CustomPlayerSettings.shared.showFloatingButton
+                showFloatingButton: CustomPlayerSettings.shared.showFloatingButton,
+                floatingButtonPosition: CustomPlayerSettings.shared.floatingButtonNormalizedPosition
             )
             controller.addUserScript(WKUserScript(
                 source: playerSource,
