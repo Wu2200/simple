@@ -593,20 +593,20 @@ final class AudioPlaybackManager {
         }
     }
 
+    func fetchCookieHeader(for url: URL, completion: @escaping (String?) -> Void) {
+        if let provider = cookieHeaderProvider, url.scheme?.lowercased() != "file" {
+            provider(url) { cookieHeader in
+                DispatchQueue.main.async {
+                    completion(cookieHeader)
+                }
+            }
+        } else {
+            completion(nil)
+        }
+    }
+
     private func startAVPlayer(for item: CustomPlayerMediaItem, cookieHeader: String?) {
-        var headers = item.customHeaders
-        if let ua = item.userAgent, !ua.isEmpty, headers["User-Agent"] == nil {
-            headers["User-Agent"] = ua
-        }
-        if let ref = item.referer, !ref.isEmpty, headers["Referer"] == nil {
-            headers["Referer"] = ref
-        }
-        if let origin = item.origin, !origin.isEmpty, headers["Origin"] == nil {
-            headers["Origin"] = origin
-        }
-        if let cookie = cookieHeader, !cookie.isEmpty, headers["Cookie"] == nil {
-            headers["Cookie"] = cookie
-        }
+        let headers = item.buildRequestHeaders(cookieHeader: cookieHeader)
 
         let asset: AVURLAsset
         if item.url.isFileURL || headers.isEmpty {
@@ -1969,16 +1969,35 @@ final class CustomAudioPlayerViewController: UIViewController {
         moreActions.append(UIAction(title: "拷贝播放链接", image: UIImage(systemName: "doc.on.doc")) { _ in
             UIPasteboard.general.string = item.url.absoluteString
         })
-        if !item.isLikelyHLS && item.url.scheme?.lowercased().hasPrefix("http") == true {
-            moreActions.append(UIAction(title: "下载音频文件", image: UIImage(systemName: "arrow.down.circle")) { _ in
-                let ext = item.url.pathExtension.isEmpty ? "mp3" : item.url.pathExtension
-                let safeTitle = item.title
-                    .replacingOccurrences(of: "/", with: "_")
-                    .replacingOccurrences(of: ":", with: "_")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let filename = safeTitle.isEmpty ? "audio.\(ext)" : (safeTitle.lowercased().hasSuffix(".\(ext.lowercased())") ? safeTitle : "\(safeTitle).\(ext)")
-                DownloadCoordinator.shared.startDownload(url: item.url, filename: filename)
-            })
+        if item.canDownload {
+            if item.isLikelyHLS {
+                moreActions.append(UIAction(title: "离线下载音频", image: UIImage(systemName: "arrow.down.circle")) { _ in
+                    let targetDuration = mgr.duration > 0 ? mgr.duration : item.duration
+                    mgr.fetchCookieHeader(for: item.url) { cookieHeader in
+                        let headers = item.buildRequestHeaders(cookieHeader: cookieHeader)
+                        DownloadCoordinator.shared.startHLSDownload(
+                            url: item.url,
+                            title: item.title,
+                            headers: headers,
+                            isAudioOnly: true,
+                            duration: targetDuration,
+                            width: item.width,
+                            height: item.height,
+                            artist: item.artist,
+                            album: item.album
+                        )
+                    }
+                })
+            } else {
+                moreActions.append(UIAction(title: "下载音频文件", image: UIImage(systemName: "arrow.down.circle")) { _ in
+                    let filename = CustomPlayerMediaItem.sanitizedDownloadFilename(
+                        title: item.title,
+                        url: item.url,
+                        defaultExt: "mp3"
+                    )
+                    DownloadCoordinator.shared.startDownload(url: item.url, filename: filename)
+                })
+            }
         }
         let bufferText = CustomPlayerSettings.formatForwardBufferMinutes(CustomPlayerSettings.shared.forwardBufferDuration)
         moreActions.append(UIAction(title: "预载时间（\(bufferText)）", image: UIImage(systemName: "timer")) { [weak self] _ in
