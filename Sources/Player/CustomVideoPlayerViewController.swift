@@ -233,6 +233,52 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
+    var currentMediaURL: URL { currentItem.url }
+
+    func canReuse(for tabID: UUID, url: URL) -> Bool {
+        guard !isTransitioningOut else { return false }
+        return CustomPlayerMediaItem.isSameActivePlayback(
+            existingTabID: ownerTabID,
+            existingURL: currentItem.url,
+            existingFailed: playerItem?.status == .failed,
+            requestedTabID: tabID,
+            requestedURL: url
+        )
+    }
+
+    func mergeCandidates(_ incoming: [CustomPlayerMediaItem]) {
+        var didAdd = false
+        for entry in incoming {
+            if !candidates.contains(where: { $0.url == entry.url }) {
+                candidates.append(entry)
+                didAdd = true
+            }
+        }
+        if didAdd && isViewLoaded {
+            rebuildMenus()
+        }
+    }
+
+    func revealForRepeatedOpen() {
+        guard !isTransitioningOut else { return }
+        view.isHidden = false
+        view.superview?.bringSubviewToFront(view)
+        controlsView.setControlsVisible(true, animated: true)
+        controlsView.updatePlayingState(
+            isPlaying: isPlaying,
+            isBuffering: player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        )
+        controlsView.showHUD(
+            iconName: isPlaying ? "play.fill" : "pause.fill",
+            text: isPlaying ? "已在播放当前视频" : "当前视频已暂停",
+            progress: nil,
+            autoHideAfter: 1.0
+        )
+        if isPlaying {
+            scheduleAutoHide()
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if !isFullscreen && !isTransitioningOut {
