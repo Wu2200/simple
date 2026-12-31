@@ -339,6 +339,14 @@ struct DebugWebSnapshot: Codable {
     var domNodeCount: Int
     var maxDomDepthSampled: Int
     var textCharCount: Int
+    var headChildCount: Int
+    var bodyChildCount: Int
+    var bodyHtmlLength: Int
+    var bodyChildTags: [String]
+    var documentTransferBytes: Int
+    var documentEncodedBytes: Int
+    var documentDecodedBytes: Int
+    var documentResponseStatus: Int?
     var iframeCount: Int
     var canvasCount: Int
     var svgCount: Int
@@ -360,6 +368,7 @@ struct DebugWebSnapshot: Codable {
     var peakMutationRatePerSec: Int
     var totalMutationBatches: Int
     var totalAddedNodes: Int
+    var totalRemovedNodes: Int
     var hasServiceWorkerController: Bool
     var activeFetchCount: Int
     var activeXhrCount: Int
@@ -412,6 +421,14 @@ struct DebugWebSnapshot: Codable {
             domNodeCount: 0,
             maxDomDepthSampled: 0,
             textCharCount: 0,
+            headChildCount: 0,
+            bodyChildCount: 0,
+            bodyHtmlLength: 0,
+            bodyChildTags: [],
+            documentTransferBytes: 0,
+            documentEncodedBytes: 0,
+            documentDecodedBytes: 0,
+            documentResponseStatus: nil,
             iframeCount: 0,
             canvasCount: 0,
             svgCount: 0,
@@ -433,6 +450,7 @@ struct DebugWebSnapshot: Codable {
             peakMutationRatePerSec: 0,
             totalMutationBatches: 0,
             totalAddedNodes: 0,
+            totalRemovedNodes: 0,
             hasServiceWorkerController: false,
             activeFetchCount: 0,
             activeXhrCount: 0,
@@ -481,6 +499,14 @@ struct DebugWebSnapshot: Codable {
         domNodeCount: Int,
         maxDomDepthSampled: Int,
         textCharCount: Int,
+        headChildCount: Int = 0,
+        bodyChildCount: Int = 0,
+        bodyHtmlLength: Int = 0,
+        bodyChildTags: [String] = [],
+        documentTransferBytes: Int = 0,
+        documentEncodedBytes: Int = 0,
+        documentDecodedBytes: Int = 0,
+        documentResponseStatus: Int? = nil,
         iframeCount: Int,
         canvasCount: Int,
         svgCount: Int,
@@ -502,6 +528,7 @@ struct DebugWebSnapshot: Codable {
         peakMutationRatePerSec: Int,
         totalMutationBatches: Int,
         totalAddedNodes: Int,
+        totalRemovedNodes: Int = 0,
         hasServiceWorkerController: Bool,
         activeFetchCount: Int,
         activeXhrCount: Int,
@@ -547,6 +574,14 @@ struct DebugWebSnapshot: Codable {
         self.domNodeCount = domNodeCount
         self.maxDomDepthSampled = maxDomDepthSampled
         self.textCharCount = textCharCount
+        self.headChildCount = headChildCount
+        self.bodyChildCount = bodyChildCount
+        self.bodyHtmlLength = bodyHtmlLength
+        self.bodyChildTags = bodyChildTags
+        self.documentTransferBytes = documentTransferBytes
+        self.documentEncodedBytes = documentEncodedBytes
+        self.documentDecodedBytes = documentDecodedBytes
+        self.documentResponseStatus = documentResponseStatus
         self.iframeCount = iframeCount
         self.canvasCount = canvasCount
         self.svgCount = svgCount
@@ -568,6 +603,7 @@ struct DebugWebSnapshot: Codable {
         self.peakMutationRatePerSec = peakMutationRatePerSec
         self.totalMutationBatches = totalMutationBatches
         self.totalAddedNodes = totalAddedNodes
+        self.totalRemovedNodes = totalRemovedNodes
         self.hasServiceWorkerController = hasServiceWorkerController
         self.activeFetchCount = activeFetchCount
         self.activeXhrCount = activeXhrCount
@@ -616,6 +652,14 @@ struct DebugWebSnapshot: Codable {
         self.domNodeCount = try c.decodeIfPresent(Int.self, forKey: .domNodeCount) ?? 0
         self.maxDomDepthSampled = try c.decodeIfPresent(Int.self, forKey: .maxDomDepthSampled) ?? 0
         self.textCharCount = try c.decodeIfPresent(Int.self, forKey: .textCharCount) ?? 0
+        self.headChildCount = try c.decodeIfPresent(Int.self, forKey: .headChildCount) ?? 0
+        self.bodyChildCount = try c.decodeIfPresent(Int.self, forKey: .bodyChildCount) ?? 0
+        self.bodyHtmlLength = try c.decodeIfPresent(Int.self, forKey: .bodyHtmlLength) ?? 0
+        self.bodyChildTags = try c.decodeIfPresent([String].self, forKey: .bodyChildTags) ?? []
+        self.documentTransferBytes = try c.decodeIfPresent(Int.self, forKey: .documentTransferBytes) ?? 0
+        self.documentEncodedBytes = try c.decodeIfPresent(Int.self, forKey: .documentEncodedBytes) ?? 0
+        self.documentDecodedBytes = try c.decodeIfPresent(Int.self, forKey: .documentDecodedBytes) ?? 0
+        self.documentResponseStatus = try c.decodeIfPresent(Int.self, forKey: .documentResponseStatus)
         self.iframeCount = try c.decodeIfPresent(Int.self, forKey: .iframeCount) ?? 0
         self.canvasCount = try c.decodeIfPresent(Int.self, forKey: .canvasCount) ?? 0
         self.svgCount = try c.decodeIfPresent(Int.self, forKey: .svgCount) ?? 0
@@ -637,6 +681,7 @@ struct DebugWebSnapshot: Codable {
         self.peakMutationRatePerSec = try c.decodeIfPresent(Int.self, forKey: .peakMutationRatePerSec) ?? 0
         self.totalMutationBatches = try c.decodeIfPresent(Int.self, forKey: .totalMutationBatches) ?? 0
         self.totalAddedNodes = try c.decodeIfPresent(Int.self, forKey: .totalAddedNodes) ?? 0
+        self.totalRemovedNodes = try c.decodeIfPresent(Int.self, forKey: .totalRemovedNodes) ?? 0
         self.hasServiceWorkerController = try c.decodeIfPresent(Bool.self, forKey: .hasServiceWorkerController) ?? false
         self.activeFetchCount = try c.decodeIfPresent(Int.self, forKey: .activeFetchCount) ?? 0
         self.activeXhrCount = try c.decodeIfPresent(Int.self, forKey: .activeXhrCount) ?? 0
@@ -686,7 +731,7 @@ struct PerformanceDebugReport: Codable {
             "页面: \(pageURL.isEmpty ? "主页" : pageURL)",
             "设备: \(device.machine) | \(device.systemName) \(device.systemVersion) (\(device.osBuild)) | 物理内存 \(Int(device.physicalMemoryMB))MB | 发热 \(device.thermalState) | 低电量 \(device.isLowPowerMode ? "开" : "关")",
             "原生: FPS \(String(format: "%.1f", native.currentFPS)) (低\(String(format: "%.1f", native.minFPS)), 最大帧\(Int(native.maxFrameDurationMs))ms) | 内存 \(native.physFootprintMB)MB (可用 \(native.availableMemoryMB)MB) | CPU \(native.appCPUUsagePercent)% | 标签 \(native.tabCount) | 崩溃重载 \(native.webProcessTerminationCount)次",
-            "网页: FPS \(webFPSLabel) | 最大rAF间隔 \(Int(web.maxRafGapMs))ms | 事件循环最大延迟 \(Int(web.eventLoopMaxLagMs))ms | DOM \(web.domNodeCount) | 变更 \(web.mutationRatePerSec)/s (峰值\(web.peakMutationRatePerSec)/s) | 广告过滤 \(native.adBlockEnabledForHost ? "开" : "关") | UA模式 \(native.userAgentMode)",
+            "网页: FPS \(webFPSLabel) | 最大rAF间隔 \(Int(web.maxRafGapMs))ms | 事件循环最大延迟 \(Int(web.eventLoopMaxLagMs))ms | DOM \(web.domNodeCount) (head \(web.headChildCount)/body \(web.bodyChildCount), \(web.bodyHtmlLength)字) | 文档 \(web.documentDecodedBytes)B | 变更 \(web.mutationRatePerSec)/s (峰值\(web.peakMutationRatePerSec)/s, 移\(web.totalRemovedNodes)) | 广告过滤 \(native.adBlockEnabledForHost ? "开" : "关") | UA模式 \(native.userAgentMode)",
             "--- JSON ---",
             formattedJSONString()
         ]
