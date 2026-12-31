@@ -651,6 +651,18 @@ extension BrowserViewController {
         ))
 
         items.append(CustomBottomSheetItem(
+            title: "视频播放",
+            iconName: "play.rectangle.fill",
+            dismissOnTap: true,
+            handler: { [weak self] in
+                self?.activeTab.scanAndOpenCustomPlayer()
+            },
+            longPressHandler: { [weak self] in
+                self?.showCustomPlayerSettings()
+            }
+        ))
+
+        items.append(CustomBottomSheetItem(
             title: "提取正文",
             iconName: "doc.text.magnifyingglass",
             dismissOnTap: true,
@@ -704,6 +716,13 @@ extension BrowserViewController {
 
     func showAutoBackupSettings() {
         let settingsVC = AutoBackupSettingsViewController()
+        let nav = UINavigationController(rootViewController: settingsVC)
+        nav.modalPresentationStyle = .pageSheet
+        present(nav, animated: true)
+    }
+
+    func showCustomPlayerSettings() {
+        let settingsVC = CustomPlayerSettingsViewController()
         let nav = UINavigationController(rootViewController: settingsVC)
         nav.modalPresentationStyle = .pageSheet
         present(nav, animated: true)
