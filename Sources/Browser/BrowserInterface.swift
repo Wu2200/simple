@@ -234,6 +234,9 @@ extension BrowserViewController {
         miniAudioBar.onDragStateChanged = { [weak self] gesture in
             self?.handleMiniAudioBarDrag(gesture)
         }
+        miniAudioBar.onVisibilityChanged = { [weak self] _ in
+            self?.syncFloatingPlayerButtonInset()
+        }
 
         let miniLeading = miniAudioBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12)
         let miniTop = miniAudioBar.topAnchor.constraint(equalTo: view.topAnchor, constant: 520)
