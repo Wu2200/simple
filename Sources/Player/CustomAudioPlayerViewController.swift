@@ -762,6 +762,21 @@ final class CustomMiniAudioBarView: UIVisualEffectView {
             return
         }
         isHidden = false
+        let isDark = item.prefersDarkAudioTheme
+        overrideUserInterfaceStyle = isDark ? .dark : .light
+        effect = UIBlurEffect(style: isDark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
+        layer.borderColor = (isDark ? UIColor.white.withAlphaComponent(0.16) : UIColor.black.withAlphaComponent(0.10)).cgColor
+        let primary = isDark ? UIColor.white : UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+        let secondary = isDark ? UIColor.white.withAlphaComponent(0.68) : UIColor.black.withAlphaComponent(0.56)
+        titleLabel.textColor = primary
+        subtitleLabel.textColor = secondary
+        artworkView.tintColor = primary
+        artworkView.backgroundColor = isDark ? UIColor.white.withAlphaComponent(0.14) : UIColor.black.withAlphaComponent(0.06)
+        playPauseButton.tintColor = primary
+        closeButton.tintColor = secondary
+        progressTrack.backgroundColor = isDark ? UIColor.white.withAlphaComponent(0.16) : UIColor.black.withAlphaComponent(0.10)
+        progressFill.backgroundColor = primary
+
         titleLabel.text = item.title
         subtitleLabel.text = item.metadataSubtitle
         if let img = mgr.artworkImage {
@@ -800,16 +815,19 @@ final class CustomAudioPlayerViewController: UIViewController {
 
     private let backdropGradient = CAGradientLayer()
     private let backdropImageView = UIImageView()
-    private let backdropBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+    private let backdropBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialLight))
     private let vignetteLayer = CAGradientLayer()
 
     private let grabberView = UIView()
+    private let minGlass = PlayerGlassCapsuleView()
     private let minimizeButton = UIButton(type: .system)
     private let headerBadge = PlayerGlassCapsuleView()
     private let headerBadgeLabel = UILabel()
+    private let closeGlass = PlayerGlassCapsuleView()
     private let closeButton = UIButton(type: .system)
 
     private let artworkContainer = UIView()
+    private let artworkInnerClip = UIView()
     private let artworkGradient = CAGradientLayer()
     private let artworkImageView = UIImageView()
     private let defaultArtworkIcon = UIImageView()
@@ -828,6 +846,7 @@ final class CustomAudioPlayerViewController: UIViewController {
     private let nextButton = UIButton(type: .system)
     private let loadingIndicator = UIActivityIndicatorView(style: .medium)
 
+    private let utilityBar = PlayerGlassCapsuleView()
     private let speedButton = UIButton(type: .system)
     private let sleepButton = UIButton(type: .system)
     private let listButton = UIButton(type: .system)
@@ -837,6 +856,8 @@ final class CustomAudioPlayerViewController: UIViewController {
     private let errorLabel = UILabel()
 
     private var isScrubbing = false
+    private var isDarkTheme = false
+    private var hasAppliedTheme = false
     private let availableRates: [Float] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
     init() {
@@ -851,11 +872,12 @@ final class CustomAudioPlayerViewController: UIViewController {
 
     required init?(coder: NSCoder) { nil }
 
-    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        isDarkTheme ? .lightContent : .darkContent
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
         setupBackdrop()
         setupHeader()
         setupArtwork()
@@ -863,6 +885,7 @@ final class CustomAudioPlayerViewController: UIViewController {
         setupProgress()
         setupTransport()
         setupUtilities()
+        applyTheme(isDark: AudioPlaybackManager.shared.currentItem?.prefersDarkAudioTheme ?? false)
 
         NotificationCenter.default.addObserver(
             self,
@@ -942,11 +965,10 @@ final class CustomAudioPlayerViewController: UIViewController {
 
     private func setupHeader() {
         grabberView.translatesAutoresizingMaskIntoConstraints = false
-        grabberView.backgroundColor = UIColor.white.withAlphaComponent(0.32)
+        grabberView.backgroundColor = UIColor.black.withAlphaComponent(0.18)
         grabberView.layer.cornerRadius = 2.5
         view.addSubview(grabberView)
 
-        let minGlass = PlayerGlassCapsuleView()
         minGlass.translatesAutoresizingMaskIntoConstraints = false
         minimizeButton.translatesAutoresizingMaskIntoConstraints = false
         minimizeButton.tintColor = .white
@@ -966,7 +988,6 @@ final class CustomAudioPlayerViewController: UIViewController {
         headerBadgeLabel.text = "♫  音频模式"
         headerBadge.contentView.addSubview(headerBadgeLabel)
 
-        let closeGlass = PlayerGlassCapsuleView()
         closeGlass.translatesAutoresizingMaskIntoConstraints = false
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         closeButton.tintColor = .white
@@ -1026,7 +1047,7 @@ final class CustomAudioPlayerViewController: UIViewController {
         artworkContainer.layer.shadowRadius = 28
         artworkContainer.layer.shadowOffset = CGSize(width: 0, height: 18)
 
-        let innerClip = UIView()
+        let innerClip = artworkInnerClip
         innerClip.translatesAutoresizingMaskIntoConstraints = false
         innerClip.layer.cornerRadius = 26
         innerClip.layer.cornerCurve = .continuous
@@ -1276,7 +1297,7 @@ final class CustomAudioPlayerViewController: UIViewController {
     }
 
     private func setupUtilities() {
-        let bar = PlayerGlassCapsuleView()
+        let bar = utilityBar
         bar.translatesAutoresizingMaskIntoConstraints = false
 
         speedButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1330,11 +1351,110 @@ final class CustomAudioPlayerViewController: UIViewController {
         ])
     }
 
+    private func applyTheme(isDark: Bool) {
+        if hasAppliedTheme && isDarkTheme == isDark {
+            return
+        }
+        hasAppliedTheme = true
+        isDarkTheme = isDark
+        overrideUserInterfaceStyle = isDark ? .dark : .light
+        setNeedsStatusBarAppearanceUpdate()
+
+        let primaryInk = isDark ? UIColor.white : UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+        let secondaryInk = isDark ? UIColor.white.withAlphaComponent(0.68) : UIColor.black.withAlphaComponent(0.56)
+
+        view.backgroundColor = isDark
+            ? UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+            : UIColor(red: 0.96, green: 0.97, blue: 0.99, alpha: 1.0)
+
+        backdropGradient.colors = isDark
+            ? [
+                UIColor(red: 0.14, green: 0.22, blue: 0.36, alpha: 1.0).cgColor,
+                UIColor(red: 0.09, green: 0.10, blue: 0.16, alpha: 1.0).cgColor,
+                UIColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 1.0).cgColor
+            ]
+            : [
+                UIColor(red: 0.97, green: 0.98, blue: 1.0, alpha: 1.0).cgColor,
+                UIColor(red: 0.93, green: 0.95, blue: 0.98, alpha: 1.0).cgColor,
+                UIColor(red: 0.90, green: 0.92, blue: 0.96, alpha: 1.0).cgColor
+            ]
+
+        backdropBlurView.effect = UIBlurEffect(style: isDark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
+        backdropImageView.alpha = isDark ? 0.55 : 0.26
+        vignetteLayer.colors = isDark
+            ? [
+                UIColor.black.withAlphaComponent(0.18).cgColor,
+                UIColor.black.withAlphaComponent(0.32).cgColor,
+                UIColor.black.withAlphaComponent(0.72).cgColor
+            ]
+            : [
+                UIColor.white.withAlphaComponent(0.28).cgColor,
+                UIColor.white.withAlphaComponent(0.46).cgColor,
+                UIColor.white.withAlphaComponent(0.84).cgColor
+            ]
+
+        grabberView.backgroundColor = isDark
+            ? UIColor.white.withAlphaComponent(0.32)
+            : UIColor.black.withAlphaComponent(0.18)
+
+        for glass in [minGlass, headerBadge, closeGlass, formatPill, errorBanner, utilityBar] {
+            glass.applyTheme(isDark: isDark)
+        }
+
+        minimizeButton.tintColor = primaryInk
+        closeButton.tintColor = primaryInk
+        headerBadgeLabel.textColor = isDark ? UIColor.white.withAlphaComponent(0.92) : primaryInk
+
+        artworkContainer.layer.shadowOpacity = isDark ? 0.52 : 0.20
+        artworkInnerClip.layer.borderColor = (isDark ? UIColor.white.withAlphaComponent(0.18) : UIColor.black.withAlphaComponent(0.08)).cgColor
+        artworkGradient.colors = isDark
+            ? [
+                UIColor(red: 0.24, green: 0.44, blue: 0.72, alpha: 1.0).cgColor,
+                UIColor(red: 0.14, green: 0.17, blue: 0.30, alpha: 1.0).cgColor
+            ]
+            : [
+                UIColor(red: 0.87, green: 0.90, blue: 0.96, alpha: 1.0).cgColor,
+                UIColor(red: 0.78, green: 0.83, blue: 0.92, alpha: 1.0).cgColor
+            ]
+        defaultArtworkIcon.tintColor = isDark
+            ? UIColor.white.withAlphaComponent(0.82)
+            : UIColor(red: 0.20, green: 0.24, blue: 0.34, alpha: 0.78)
+
+        titleLabel.textColor = primaryInk
+        subtitleLabel.textColor = secondaryInk
+        formatLabel.textColor = isDark ? UIColor.white.withAlphaComponent(0.9) : primaryInk
+        errorLabel.textColor = primaryInk
+
+        slider.applyTheme(isDark: isDark)
+        elapsedLabel.textColor = isDark ? UIColor.white.withAlphaComponent(0.84) : primaryInk.withAlphaComponent(0.82)
+        remainingLabel.textColor = secondaryInk
+
+        prevButton.tintColor = primaryInk
+        nextButton.tintColor = primaryInk
+
+        if isDark {
+            playPauseButton.backgroundColor = .white
+            playPauseButton.tintColor = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+            loadingIndicator.color = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+        } else {
+            playPauseButton.backgroundColor = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+            playPauseButton.tintColor = .white
+            loadingIndicator.color = .white
+        }
+
+        speedButton.setTitleColor(primaryInk, for: .normal)
+        listButton.tintColor = primaryInk
+        moreButton.tintColor = primaryInk
+        sleepButton.tintColor = (AudioPlaybackManager.shared.sleepOption == .off) ? secondaryInk : primaryInk
+    }
+
     @objc private func syncState() {
         let mgr = AudioPlaybackManager.shared
         guard let item = mgr.currentItem else {
             return
         }
+
+        applyTheme(isDark: item.prefersDarkAudioTheme)
 
         titleLabel.text = item.title
         subtitleLabel.text = item.artist ?? (item.pageURL?.host ?? item.url.host ?? "网页音频").replacingOccurrences(of: "www.", with: "")
@@ -1382,12 +1502,14 @@ final class CustomAudioPlayerViewController: UIViewController {
         listButton.alpha = hasMultiple ? 1.0 : 0.35
         listButton.isEnabled = hasMultiple
 
+        let primaryInk = isDarkTheme ? UIColor.white : UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+        let secondaryInk = isDarkTheme ? UIColor.white.withAlphaComponent(0.75) : UIColor.black.withAlphaComponent(0.56)
         let rate = mgr.currentRate
         let formatted = abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
         speedButton.setTitle(formatted, for: .normal)
-        speedButton.setTitleColor(.white, for: .normal)
+        speedButton.setTitleColor(primaryInk, for: .normal)
 
-        sleepButton.tintColor = (mgr.sleepOption == .off) ? UIColor.white.withAlphaComponent(0.75) : .white
+        sleepButton.tintColor = (mgr.sleepOption == .off) ? secondaryInk : primaryInk
 
         rebuildAudioMenus()
 
