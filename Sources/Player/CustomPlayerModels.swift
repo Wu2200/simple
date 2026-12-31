@@ -346,6 +346,10 @@ final class CustomPlayerSettings {
         static let autoRotateLandscape = "simple_custom_player_auto_rotate_landscape_v2"
         static let syncProgressBack = "simple_custom_player_sync_progress_back_v1"
         static let forwardBufferDuration = "simple_custom_player_forward_buffer_duration_v1"
+        static let floatingButtonPosX = "simple_custom_player_floating_btn_pos_x_v1"
+        static let floatingButtonPosY = "simple_custom_player_floating_btn_pos_y_v1"
+        static let miniAudioBarPosX = "simple_custom_player_mini_audio_pos_x_v1"
+        static let miniAudioBarPosY = "simple_custom_player_mini_audio_pos_y_v1"
     }
 
     static let defaultForwardBufferDuration: Double = 30
@@ -467,6 +471,40 @@ final class CustomPlayerSettings {
             defaults.set(Self.sanitizedForwardBufferDuration(newValue), forKey: Keys.forwardBufferDuration)
             notifyChanged()
         }
+    }
+
+    var floatingButtonNormalizedPosition: CGPoint? {
+        guard let xNum = defaults.object(forKey: Keys.floatingButtonPosX) as? NSNumber,
+              let yNum = defaults.object(forKey: Keys.floatingButtonPosY) as? NSNumber else {
+            return nil
+        }
+        let x = xNum.doubleValue
+        let y = yNum.doubleValue
+        guard x.isFinite, y.isFinite else { return nil }
+        return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+    }
+
+    func saveFloatingButtonPosition(x: Double, y: Double) {
+        guard x.isFinite, y.isFinite else { return }
+        defaults.set(min(max(x, 0), 1), forKey: Keys.floatingButtonPosX)
+        defaults.set(min(max(y, 0), 1), forKey: Keys.floatingButtonPosY)
+    }
+
+    var miniAudioBarNormalizedPosition: CGPoint? {
+        guard let xNum = defaults.object(forKey: Keys.miniAudioBarPosX) as? NSNumber,
+              let yNum = defaults.object(forKey: Keys.miniAudioBarPosY) as? NSNumber else {
+            return nil
+        }
+        let x = xNum.doubleValue
+        let y = yNum.doubleValue
+        guard x.isFinite, y.isFinite else { return nil }
+        return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+    }
+
+    func saveMiniAudioBarPosition(x: Double, y: Double) {
+        guard x.isFinite, y.isFinite else { return }
+        defaults.set(min(max(x, 0), 1), forKey: Keys.miniAudioBarPosX)
+        defaults.set(min(max(y, 0), 1), forKey: Keys.miniAudioBarPosY)
     }
 
     func presentForwardBufferDurationPrompt(
@@ -710,6 +748,18 @@ enum CustomPlayerOrientationManager {
     }
 }
 
+enum CustomVideoPlayerLifecycle {
+    static let stopForTabNotification = Notification.Name("CustomVideoPlayerStopForTabNotification")
+
+    static func stopIfOwned(by tabID: UUID) {
+        NotificationCenter.default.post(
+            name: stopForTabNotification,
+            object: nil,
+            userInfo: ["tabID": tabID]
+        )
+    }
+}
+
 enum CustomPlayerWindowLayout {
     static let maxWidthFraction: CGFloat = 2.0 / 3.0
     static let rightEdgeMargin: CGFloat = 10
@@ -717,7 +767,7 @@ enum CustomPlayerWindowLayout {
     static let safeTopMargin: CGFloat = 6
     static let safeBottomMargin: CGFloat = 8
     static let verticalCenterFraction: CGFloat = 0.34
-    static let dragEdgeOutset: CGFloat = 12
+    static let dragEdgeOutset: CGFloat = 0
     static let dragHorizontalInset: CGFloat = 22
     static let dragVerticalInset: CGFloat = 18
 
@@ -895,14 +945,26 @@ enum CustomPlayerScript {
     })();
     """
 
-    static func makeUserScriptSource(interceptFullscreen: Bool, showFloatingButton: Bool) -> String {
+    static func makeUserScriptSource(
+        interceptFullscreen: Bool,
+        showFloatingButton: Bool,
+        floatingButtonPosition: CGPoint? = nil
+    ) -> String {
         let interceptFlag = interceptFullscreen ? "true" : "false"
         let buttonFlag = showFloatingButton ? "true" : "false"
+        let savedPosJS: String
+        if let pos = floatingButtonPosition, pos.x.isFinite, pos.y.isFinite {
+            let cx = min(max(pos.x, 0), 1)
+            let cy = min(max(pos.y, 0), 1)
+            savedPosJS = String(format: "{x:%.4f,y:%.4f}", Double(cx), Double(cy))
+        } else {
+            savedPosJS = "null"
+        }
         return """
         (function() {
             if (window.__simple_custom_player_installed__) {
                 if (typeof window.__simple_player_update_config__ === 'function') {
-                    window.__simple_player_update_config__(\(interceptFlag), \(buttonFlag));
+                    window.__simple_player_update_config__(\(interceptFlag), \(buttonFlag), \(savedPosJS));
                 }
                 return;
             }
@@ -912,13 +974,19 @@ enum CustomPlayerScript {
                 interceptFullscreen: \(interceptFlag),
                 showFloatingButton: \(buttonFlag)
             };
+            var btnNormPos = \(savedPosJS);
+            var suppressClickUntil = 0;
 
             var AUDIO_EXT_RE = /\\.(mp3|m4a|aac|flac|wav|ogg|opus|oga|weba|caf|aiff)(\\?|#|$)/i;
             var VIDEO_EXT_RE = /\\.(m3u8|mp4|mov|m4v|webm|mkv)(\\?|#|$)/i;
 
-            window.__simple_player_update_config__ = function(intercept, showBtn) {
+            window.__simple_player_update_config__ = function(intercept, showBtn, pos) {
                 config.interceptFullscreen = !!intercept;
                 config.showFloatingButton = !!showBtn;
+                if (pos && isFinite(pos.x) && isFinite(pos.y)) {
+                    btnNormPos = { x: Math.min(Math.max(pos.x, 0), 1), y: Math.min(Math.max(pos.y, 0), 1) };
+                    applyOverlayPosition();
+                }
                 if (!config.showFloatingButton) {
                     hideOverlay();
                 } else {
@@ -1338,8 +1406,8 @@ enum CustomPlayerScript {
                     'border:1px solid rgba(255,255,255,0.20);' +
                     'background:rgba(46,50,58,0.68);backdrop-filter:blur(22px) saturate(155%);-webkit-backdrop-filter:blur(22px) saturate(155%);' +
                     'color:rgba(255,255,255,0.92);font:600 13.5px/1 -apple-system,BlinkMacSystemFont,sans-serif;' +
-                    'box-shadow:0 8px 24px rgba(0,0,0,0.32);cursor:pointer;white-space:nowrap;' +
-                    'transition:all 0.22s ease;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;}' +
+                    'box-shadow:0 8px 24px rgba(0,0,0,0.32);cursor:pointer;white-space:nowrap;touch-action:none;' +
+                    'transition:background 0.22s ease,border-color 0.22s ease,box-shadow 0.22s ease;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;}' +
                     '.sb-btn.sb-detected{padding:0 12px 0 13px;background:rgba(42,46,54,0.78);' +
                     'border:1px solid rgba(255,255,255,0.34);color:#fff;' +
                     'backdrop-filter:blur(24px) saturate(165%);-webkit-backdrop-filter:blur(24px) saturate(165%);' +
@@ -1369,6 +1437,9 @@ enum CustomPlayerScript {
                 btn.addEventListener('click', function(e) {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (Date.now() < suppressClickUntil) {
+                        return;
+                    }
                     var liveTarget = (trackedMedia && trackedMedia.isConnected) ? trackedMedia : findBestVisibleMedia();
                     if (liveTarget && openCustomPlayerForMedia(liveTarget, true)) {
                         return;
@@ -1378,8 +1449,59 @@ enum CustomPlayerScript {
                         postBridge({ action: 'noMedia', pageUrl: window.location.href || '' });
                     }
                 }, true);
+                var dragState = null;
+                btn.addEventListener('touchstart', function(e) {
+                    if (!e.touches || e.touches.length !== 1) return;
+                    var t = e.touches[0];
+                    var rect = overlayHost.getBoundingClientRect();
+                    dragState = {
+                        startX: t.clientX,
+                        startY: t.clientY,
+                        origLeft: rect.left,
+                        origTop: rect.top,
+                        width: rect.width || 96,
+                        height: rect.height || 46,
+                        moved: false
+                    };
+                    e.stopPropagation();
+                }, { capture: true, passive: true });
+                btn.addEventListener('touchmove', function(e) {
+                    if (!dragState || !e.touches || e.touches.length !== 1) return;
+                    var t = e.touches[0];
+                    var dx = t.clientX - dragState.startX;
+                    var dy = t.clientY - dragState.startY;
+                    if (!dragState.moved && Math.hypot(dx, dy) < 6) return;
+                    dragState.moved = true;
+                    var vw = window.innerWidth || document.documentElement.clientWidth || 390;
+                    var vh = window.innerHeight || document.documentElement.clientHeight || 844;
+                    var pad = 8;
+                    var maxL = Math.max(pad, vw - dragState.width - pad);
+                    var maxT = Math.max(pad, vh - dragState.height - pad);
+                    var nextL = Math.min(Math.max(dragState.origLeft + dx, pad), maxL);
+                    var nextT = Math.min(Math.max(dragState.origTop + dy, pad), maxT);
+                    overlayHost.style.left = Math.round(nextL) + 'px';
+                    overlayHost.style.top = Math.round(nextT) + 'px';
+                    overlayHost.style.bottom = 'auto';
+                    overlayHost.style.right = 'auto';
+                    btnNormPos = {
+                        x: (maxL > pad) ? ((nextL - pad) / (maxL - pad)) : 0,
+                        y: (maxT > pad) ? ((nextT - pad) / (maxT - pad)) : 0
+                    };
+                    e.preventDefault();
+                    e.stopPropagation();
+                }, { capture: true, passive: false });
                 btn.addEventListener('touchend', function(e) {
                     e.stopPropagation();
+                    if (dragState && dragState.moved) {
+                        suppressClickUntil = Date.now() + 360;
+                        if (btnNormPos) {
+                            postBridge({ action: 'saveButtonPos', x: btnNormPos.x, y: btnNormPos.y });
+                        }
+                    }
+                    dragState = null;
+                }, true);
+                btn.addEventListener('touchcancel', function() {
+                    dragState = null;
                 }, true);
                 shadow.appendChild(style);
                 shadow.appendChild(btn);
@@ -1387,6 +1509,31 @@ enum CustomPlayerScript {
                 overlayStateKey = '';
                 document.documentElement.appendChild(overlayHost);
                 return overlayHost;
+            }
+
+            function applyOverlayPosition() {
+                if (!overlayHost) return;
+                if (!btnNormPos || !isFinite(btnNormPos.x) || !isFinite(btnNormPos.y)) {
+                    overlayHost.style.left = '16px';
+                    overlayHost.style.top = 'auto';
+                    overlayHost.style.bottom = '24px';
+                    overlayHost.style.right = 'auto';
+                    return;
+                }
+                var vw = window.innerWidth || document.documentElement.clientWidth || 390;
+                var vh = window.innerHeight || document.documentElement.clientHeight || 844;
+                var rect = overlayHost.getBoundingClientRect();
+                var w = rect.width || 96;
+                var h = rect.height || 46;
+                var pad = 8;
+                var maxL = Math.max(pad, vw - w - pad);
+                var maxT = Math.max(pad, vh - h - pad);
+                var left = pad + (maxL - pad) * Math.min(Math.max(btnNormPos.x, 0), 1);
+                var top = pad + (maxT - pad) * Math.min(Math.max(btnNormPos.y, 0), 1);
+                overlayHost.style.left = Math.round(left) + 'px';
+                overlayHost.style.top = Math.round(top) + 'px';
+                overlayHost.style.bottom = 'auto';
+                overlayHost.style.right = 'auto';
             }
 
             function hideOverlay() {
@@ -1404,24 +1551,22 @@ enum CustomPlayerScript {
                 if (!host || !overlayBtn) return;
                 trackedMedia = mediaEl || null;
                 host.style.display = 'block';
-                host.style.left = '16px';
-                host.style.top = 'auto';
-                host.style.bottom = '24px';
 
                 var nextKey = detectedCount + ':' + (isAudio ? 'a' : 'v');
-                if (overlayStateKey === nextKey) return;
-                overlayStateKey = nextKey;
-
-                overlayBtn.className = 'sb-btn sb-detected';
-                var iconSvg = isAudio
-                    ? '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M12.5 2.5v7.6a2.2 2.2 0 1 1-1.2-1.96V4.9L6 6.2v5.4a2.2 2.2 0 1 1-1.2-1.96V4.6l7.7-2.1z"/></svg>'
-                    : '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4.2 2.4l9.2 5.6-9.2 5.6V2.4z"/></svg>';
-                var labelText = isAudio ? '音频' : '播放';
-                overlayBtn.innerHTML =
-                    '<span class="sb-icon-wrap">' + iconSvg + '<span class="sb-dot"></span></span>' +
-                    '<span class="sb-label">' + labelText + '</span>' +
-                    '<span class="sb-badge">' + (detectedCount > 9 ? '9+' : String(detectedCount)) + '</span>';
-                overlayBtn.setAttribute('aria-label', '已嗅探到 ' + detectedCount + ' 个媒体资源，点击播放');
+                if (overlayStateKey !== nextKey) {
+                    overlayStateKey = nextKey;
+                    overlayBtn.className = 'sb-btn sb-detected';
+                    var iconSvg = isAudio
+                        ? '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M12.5 2.5v7.6a2.2 2.2 0 1 1-1.2-1.96V4.9L6 6.2v5.4a2.2 2.2 0 1 1-1.2-1.96V4.6l7.7-2.1z"/></svg>'
+                        : '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4.2 2.4l9.2 5.6-9.2 5.6V2.4z"/></svg>';
+                    var labelText = isAudio ? '音频' : '播放';
+                    overlayBtn.innerHTML =
+                        '<span class="sb-icon-wrap">' + iconSvg + '<span class="sb-dot"></span></span>' +
+                        '<span class="sb-label">' + labelText + '</span>' +
+                        '<span class="sb-badge">' + (detectedCount > 9 ? '9+' : String(detectedCount)) + '</span>';
+                    overlayBtn.setAttribute('aria-label', '已嗅探到 ' + detectedCount + ' 个媒体资源，点击播放');
+                }
+                applyOverlayPosition();
             }
 
             function refreshPersistentOverlay() {
