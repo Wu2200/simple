@@ -72,6 +72,10 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var seekFallbackWorkItem: DispatchWorkItem?
 
     private var autoHideWorkItem: DispatchWorkItem?
+    private var networkSpeedTimer: Timer?
+    private var lastSampledBytesTransferred: Int64 = 0
+    private var lastSpeedSampleTimestamp: TimeInterval = 0
+    private var smoothedBytesPerSecond: Double = 0
     private var currentDuration: TimeInterval = 0
     private var currentTime: TimeInterval = 0
 
@@ -461,6 +465,12 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     // MARK: - Playback Loading
 
     private func teardownPlayer() {
+        networkSpeedTimer?.invalidate()
+        networkSpeedTimer = nil
+        lastSampledBytesTransferred = 0
+        lastSpeedSampleTimestamp = 0
+        smoothedBytesPerSecond = 0
+
         seekFallbackWorkItem?.cancel()
         seekFallbackWorkItem = nil
         pendingSeekTarget = nil
@@ -512,6 +522,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.slider.bufferedValue = 0
         controlsView.currentTimeLabel.text = "00:00"
         controlsView.durationLabel.text = currentItem.isLive ? "直播" : CustomPlayerMediaItem.formatTime(currentItem.duration)
+        controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: currentItem.url.isFileURL)
 
         let itemToLoad = currentItem
         let startPlayback: (String?) -> Void = { [weak self] cookieHeader in
@@ -563,7 +574,76 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         setupPiP()
         bindObservers(player: avPlayer, item: avItem)
+        startNetworkSpeedSampling()
         avPlayer.playImmediately(atRate: currentRate)
+    }
+
+    private func startNetworkSpeedSampling() {
+        networkSpeedTimer?.invalidate()
+        lastSampledBytesTransferred = 0
+        lastSpeedSampleTimestamp = CACurrentMediaTime()
+        smoothedBytesPerSecond = 0
+
+        guard !currentItem.url.isFileURL else {
+            controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: true)
+            return
+        }
+        controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: false)
+
+        let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in
+            self?.sampleNetworkSpeed()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        networkSpeedTimer = timer
+    }
+
+    private func sampleNetworkSpeed() {
+        guard let item = playerItem, !currentItem.url.isFileURL else {
+            controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: true)
+            return
+        }
+
+        let now = CACurrentMediaTime()
+        let elapsed = max(0.1, now - lastSpeedSampleTimestamp)
+        lastSpeedSampleTimestamp = now
+
+        var totalBytes: Int64 = 0
+        var lastObservedBitrate: Double = 0
+        if let events = item.accessLog()?.events {
+            for event in events {
+                if event.numberOfBytesTransferred > 0 {
+                    totalBytes += event.numberOfBytesTransferred
+                }
+            }
+            if let last = events.last, last.observedBitrate.isFinite, last.observedBitrate > 0 {
+                lastObservedBitrate = last.observedBitrate
+            }
+        }
+
+        var instantBytesPerSec: Double = 0
+        if totalBytes > lastSampledBytesTransferred {
+            instantBytesPerSec = Double(totalBytes - lastSampledBytesTransferred) / elapsed
+            lastSampledBytesTransferred = totalBytes
+        } else if totalBytes < lastSampledBytesTransferred {
+            lastSampledBytesTransferred = totalBytes
+        } else if !item.isPlaybackLikelyToKeepUp && lastObservedBitrate > 0 {
+            instantBytesPerSec = lastObservedBitrate / 8.0
+        }
+
+        if instantBytesPerSec > 0 {
+            if smoothedBytesPerSecond <= 0 {
+                smoothedBytesPerSecond = instantBytesPerSec
+            } else {
+                smoothedBytesPerSecond = smoothedBytesPerSecond * 0.35 + instantBytesPerSec * 0.65
+            }
+        } else {
+            smoothedBytesPerSecond *= 0.4
+            if smoothedBytesPerSecond < 1024 {
+                smoothedBytesPerSecond = 0
+            }
+        }
+
+        controlsView.updateNetworkSpeed(bytesPerSecond: smoothedBytesPerSecond, isHidden: false)
     }
 
     private func setupPiP() {
