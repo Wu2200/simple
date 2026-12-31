@@ -1995,4 +1995,42 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(CustomPlayerMediaItem.seekSafetyTimeout, 15.0)
         XCTAssertEqual(CustomPlayerMediaItem.seekLandingTolerance, 0.75)
     }
+
+    func testDebugWebSnapshotDocumentDiagnosticsDecoding() throws {
+        let legacyJSON = Data("{}".utf8)
+        let legacy = try JSONDecoder().decode(DebugWebSnapshot.self, from: legacyJSON)
+        XCTAssertEqual(legacy.headChildCount, 0)
+        XCTAssertEqual(legacy.bodyChildCount, 0)
+        XCTAssertEqual(legacy.bodyHtmlLength, 0)
+        XCTAssertEqual(legacy.bodyChildTags, [])
+        XCTAssertEqual(legacy.documentTransferBytes, 0)
+        XCTAssertEqual(legacy.documentEncodedBytes, 0)
+        XCTAssertEqual(legacy.documentDecodedBytes, 0)
+        XCTAssertNil(legacy.documentResponseStatus)
+        XCTAssertEqual(legacy.totalRemovedNodes, 0)
+
+        let fullJSON = Data("""
+        {
+            "headChildCount": 14,
+            "bodyChildCount": 2,
+            "bodyHtmlLength": 1280,
+            "bodyChildTags": ["div#app", "script"],
+            "documentTransferBytes": 4200,
+            "documentEncodedBytes": 3900,
+            "documentDecodedBytes": 16500,
+            "documentResponseStatus": 200,
+            "totalRemovedNodes": 17
+        }
+        """.utf8)
+        let full = try JSONDecoder().decode(DebugWebSnapshot.self, from: fullJSON)
+        XCTAssertEqual(full.headChildCount, 14)
+        XCTAssertEqual(full.bodyChildCount, 2)
+        XCTAssertEqual(full.bodyHtmlLength, 1280)
+        XCTAssertEqual(full.bodyChildTags, ["div#app", "script"])
+        XCTAssertEqual(full.documentTransferBytes, 4200)
+        XCTAssertEqual(full.documentEncodedBytes, 3900)
+        XCTAssertEqual(full.documentDecodedBytes, 16500)
+        XCTAssertEqual(full.documentResponseStatus, 200)
+        XCTAssertEqual(full.totalRemovedNodes, 17)
+    }
 }
