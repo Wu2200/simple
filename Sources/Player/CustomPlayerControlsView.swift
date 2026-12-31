@@ -49,23 +49,7 @@ final class CustomPlayerSlider: UIControl {
     var previewText: String? {
         didSet {
             previewLabel.text = previewText
-            let show = isScrubbing && (previewText?.isEmpty == false)
-            if show != !previewPill.isHidden {
-                if show {
-                    previewPill.isHidden = false
-                    UIView.animate(withDuration: 0.14) {
-                        self.previewPill.alpha = 1
-                        self.previewPill.transform = .identity
-                    }
-                } else {
-                    UIView.animate(withDuration: 0.14, animations: {
-                        self.previewPill.alpha = 0
-                        self.previewPill.transform = CGAffineTransform(translationX: 0, y: 4).scaledBy(x: 0.94, y: 0.94)
-                    }) { _ in
-                        self.previewPill.isHidden = true
-                    }
-                }
-            }
+            updatePreviewVisibility()
             setNeedsLayout()
         }
     }
@@ -77,8 +61,46 @@ final class CustomPlayerSlider: UIControl {
                     impactGenerator.prepare()
                     impactGenerator.impactOccurred(intensity: 0.65)
                 }
+                updatePreviewVisibility()
                 UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0.4, options: [.beginFromCurrentState, .allowUserInteraction]) {
                     self.layoutTrackFrames()
+                }
+            }
+        }
+    }
+
+    static let previewDragThreshold: CGFloat = 6.0
+    private var touchStartPoint: CGPoint = .zero
+    private var suppressPreviewUntilDrag = false
+
+    private var shouldShowPreviewPill: Bool {
+        isScrubbing && !suppressPreviewUntilDrag && (previewText?.isEmpty == false)
+    }
+
+    static func shouldRevealPreview(currentX: CGFloat, startX: CGFloat) -> Bool {
+        abs(currentX - startX) >= previewDragThreshold
+    }
+
+    private func updatePreviewVisibility() {
+        let show = shouldShowPreviewPill
+        if show {
+            if previewPill.isHidden || previewPill.alpha < 1 {
+                previewPill.layer.removeAllAnimations()
+                previewPill.isHidden = false
+                UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.previewPill.alpha = 1
+                    self.previewPill.transform = .identity
+                }
+            }
+        } else if !previewPill.isHidden {
+            previewPill.layer.removeAllAnimations()
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
+                self.previewPill.alpha = 0
+                self.previewPill.transform = CGAffineTransform(translationX: 0, y: 4).scaledBy(x: 0.94, y: 0.94)
+            }) { [weak self] finished in
+                guard let self = self else { return }
+                if finished && !self.shouldShowPreviewPill {
+                    self.previewPill.isHidden = true
                 }
             }
         }
@@ -189,6 +211,8 @@ final class CustomPlayerSlider: UIControl {
     }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        touchStartPoint = touch.location(in: self)
+        suppressPreviewUntilDrag = true
         isScrubbing = true
         value = value(for: touch)
         onScrubBegan?()
@@ -198,6 +222,11 @@ final class CustomPlayerSlider: UIControl {
 
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         guard isScrubbing else { return false }
+        let currentX = touch.location(in: self).x
+        if suppressPreviewUntilDrag && Self.shouldRevealPreview(currentX: currentX, startX: touchStartPoint.x) {
+            suppressPreviewUntilDrag = false
+            updatePreviewVisibility()
+        }
         value = value(for: touch)
         onScrubChanged?(value)
         return true
@@ -208,6 +237,7 @@ final class CustomPlayerSlider: UIControl {
             value = value(for: touch)
         }
         let finalValue = value
+        suppressPreviewUntilDrag = false
         isScrubbing = false
         previewText = nil
         onScrubEnded?(finalValue)
@@ -215,6 +245,7 @@ final class CustomPlayerSlider: UIControl {
 
     override func cancelTracking(with event: UIEvent?) {
         let finalValue = value
+        suppressPreviewUntilDrag = false
         isScrubbing = false
         previewText = nil
         onScrubEnded?(finalValue)
