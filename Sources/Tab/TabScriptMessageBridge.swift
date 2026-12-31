@@ -86,6 +86,10 @@ extension TabItem: WKScriptMessageHandler {
                 delegate?.tabRequestShowToast("检测到 MSE/加密视频流，暂不支持脱离网页播放")
                 return
             }
+            if playerAction == "noMedia" {
+                delegate?.tabRequestShowToast("当前页面未检测到可播放资源")
+                return
+            }
             if playerAction == "open" {
                 let isManual = (body["manual"] as? Bool) ?? false
                 let mainHost = webView.url?.host ?? url?.host
