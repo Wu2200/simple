@@ -11,6 +11,7 @@ final class TabItem: NSObject {
     var isLoading = false
     var snapshot: UIImage?
     var registeredCommands: [RegisteredMenuCommand] = []
+    var externalFrameMedia = CustomPlayerExternalMediaStore()
 
     var sourceTabID: UUID?
     var failedURL: URL?
@@ -538,6 +539,7 @@ final class TabItem: NSObject {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "DebugBridge")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "PlayerBridge")
         webView.load(URLRequest(url: URL(string: "about:blank")!))
+        externalFrameMedia.clear()
         webView.removeFromSuperview()
         snapshot = nil
     }
@@ -591,6 +593,7 @@ final class TabItem: NSObject {
         needsReloadAfterTermination = false
         isSuspendingToBlank = true
         injectedRuntimeScriptIDs.removeAll()
+        externalFrameMedia.clear()
         hideReloadCover()
         webView.stopLoading()
         webView.load(URLRequest(url: URL(string: "about:blank")!))
