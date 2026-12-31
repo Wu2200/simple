@@ -6,7 +6,7 @@ final class TabGridViewController: UIViewController, UICollectionViewDataSource,
     private var collectionView: UICollectionView?
     private let addButton = TouchButton()
     private let flowLayout = UICollectionViewFlowLayout()
-    private var hasScrolledToBottomInitially = false
+    private var hasScrolledToActiveTabInitially = false
 
     var onSelectTab: ((Int) -> Void)?
     var onCloseTab: ((Int) -> Void)?
@@ -95,17 +95,24 @@ final class TabGridViewController: UIViewController, UICollectionViewDataSource,
         guard isViewLoaded, collectionView != nil else { return }
         updateLayoutInsets()
 
-        if !hasScrolledToBottomInitially && !tabs.isEmpty {
-            hasScrolledToBottomInitially = true
+        if !hasScrolledToActiveTabInitially && !tabs.isEmpty && view.bounds.height > 0 {
+            hasScrolledToActiveTabInitially = true
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.isViewLoaded, let collectionView = self.collectionView, !self.tabs.isEmpty else { return }
-                let maxOffsetY = collectionView.contentSize.height - collectionView.bounds.height + collectionView.adjustedContentInset.bottom
-                if maxOffsetY > 0 {
-                    collectionView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
-                } else if self.tabs.indices.contains(self.activeIndex),
-                          collectionView.numberOfSections > 0,
-                          collectionView.numberOfItems(inSection: 0) > self.activeIndex {
-                    collectionView.scrollToItem(at: IndexPath(item: self.activeIndex, section: 0), at: .bottom, animated: false)
+                guard let self = self,
+                      self.isViewLoaded,
+                      let collectionView = self.collectionView,
+                      !self.tabs.isEmpty else {
+                    return
+                }
+                collectionView.layoutIfNeeded()
+                let targetIndex = min(max(self.activeIndex, 0), self.tabs.count - 1)
+                if collectionView.numberOfSections > 0,
+                   collectionView.numberOfItems(inSection: 0) > targetIndex {
+                    collectionView.scrollToItem(
+                        at: IndexPath(item: targetIndex, section: 0),
+                        at: .centeredVertically,
+                        animated: false
+                    )
                 }
             }
         }
