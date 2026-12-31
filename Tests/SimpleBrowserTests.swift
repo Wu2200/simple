@@ -2402,4 +2402,31 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(playerVC.canReuse(for: tabB, url: videoURL))
         XCTAssertFalse(playerVC.canReuse(for: tabB, url: otherVideoURL))
     }
+
+    func test4KSeekToleranceMemoryCapAndDecoderErrorHelpers() {
+        let uhd = CGSize(width: 3840, height: 2160)
+        let qhd = CGSize(width: 2560, height: 1440)
+        let fhd = CGSize(width: 1920, height: 1080)
+
+        XCTAssertEqual(CustomPlayerMediaItem.preferredSeekToleranceSeconds(isHLS: false, isLocal: false, presentationSize: uhd), 0.5)
+        XCTAssertEqual(CustomPlayerMediaItem.preferredSeekToleranceSeconds(isHLS: true, isLocal: false, presentationSize: uhd), 0.5)
+        XCTAssertEqual(CustomPlayerMediaItem.preferredSeekToleranceSeconds(isHLS: false, isLocal: false, presentationSize: fhd), 0.0)
+        XCTAssertEqual(CustomPlayerMediaItem.preferredSeekToleranceSeconds(isHLS: true, isLocal: false, presentationSize: fhd), 0.2)
+        XCTAssertEqual(CustomPlayerMediaItem.preferredSeekToleranceSeconds(isHLS: false, isLocal: true, presentationSize: uhd), 0.0)
+
+        XCTAssertEqual(CustomPlayerMediaItem.memoryPressureBufferCap(configuredSeconds: 180, presentationSize: uhd), 12.0)
+        XCTAssertEqual(CustomPlayerMediaItem.memoryPressureBufferCap(configuredSeconds: 180, presentationSize: qhd), 18.0)
+        XCTAssertEqual(CustomPlayerMediaItem.memoryPressureBufferCap(configuredSeconds: 180, presentationSize: fhd), 25.0)
+        XCTAssertEqual(CustomPlayerMediaItem.memoryPressureBufferCap(configuredSeconds: 8, presentationSize: uhd), 8.0)
+
+        XCTAssertTrue(CustomPlayerMediaItem.isRecoverableDecoderErrorCode(-11819))
+        XCTAssertTrue(CustomPlayerMediaItem.isRecoverableDecoderErrorCode(-12911))
+        XCTAssertTrue(CustomPlayerMediaItem.isRecoverableDecoderErrorCode(-12902))
+        XCTAssertFalse(CustomPlayerMediaItem.isRecoverableDecoderErrorCode(-11850))
+        XCTAssertFalse(CustomPlayerMediaItem.isRecoverableDecoderErrorCode(-1100))
+
+        XCTAssertEqual(CustomPlayerMediaItem.formatErrorLogHint(statusCode: 403, domain: "CoreMediaErrorDomain"), "HTTP 403")
+        XCTAssertEqual(CustomPlayerMediaItem.formatErrorLogHint(statusCode: 0, domain: "AVFoundationErrorDomain"), "AVFoundationErrorDomain")
+        XCTAssertNil(CustomPlayerMediaItem.formatErrorLogHint(statusCode: 0, domain: nil))
+    }
 }
