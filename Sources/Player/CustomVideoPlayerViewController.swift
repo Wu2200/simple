@@ -784,6 +784,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.currentTimeLabel.text = "00:00"
         controlsView.durationLabel.text = currentItem.isLive ? "直播" : CustomPlayerMediaItem.formatTime(currentItem.duration)
         controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: currentItem.url.isFileURL)
+        controlsView.updateResolution("")
 
         let itemToLoad = currentItem
         let startPlayback: (String?) -> Void = { [weak self] cookieHeader in
@@ -965,7 +966,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             }
         }
 
-        presentationSizeObservation = item.observe(\.presentationSize, options: [.new]) { [weak self] item, _ in
+        presentationSizeObservation = item.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 let size = item.presentationSize
@@ -980,12 +981,13 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                             }
                         }
                     }
-                    let shortEdge = Int(min(size.width, size.height).rounded())
-                    if shortEdge >= 144 {
+                    let resText = CustomPlayerMediaItem.formatResolution(size: size)
+                    self.controlsView.updateResolution(resText)
+                    if !resText.isEmpty {
                         let host = (self.currentItem.pageURL?.host ?? self.currentItem.url.host ?? "").replacingOccurrences(of: "www.", with: "")
                         self.controlsView.subtitleLabel.text = host.isEmpty
-                            ? "\(self.currentItem.formatBadgeText) · \(shortEdge)P"
-                            : "\(self.currentItem.formatBadgeText) · \(shortEdge)P · \(host)"
+                            ? "\(self.currentItem.formatBadgeText) · \(resText)"
+                            : "\(self.currentItem.formatBadgeText) · \(resText) · \(host)"
                     }
                 }
             }
