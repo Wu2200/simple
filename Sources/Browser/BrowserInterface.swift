@@ -224,7 +224,12 @@ extension BrowserViewController {
 
         miniAudioBar.translatesAutoresizingMaskIntoConstraints = false
         miniAudioBar.onTapExpand = { [weak self] in
-            self?.presentCurrentAudioPlayerSheet()
+            guard let self = self,
+                  let ownerID = AudioPlaybackManager.shared.ownerTabID,
+                  self.activeTab.id == ownerID else {
+                return
+            }
+            self.presentCurrentAudioPlayerSheet(sourceTab: self.activeTab)
         }
 
         bottomPanelBottomConstraint = bottomPanel.bottomAnchor.constraint(
