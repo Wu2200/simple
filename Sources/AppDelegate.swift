@@ -24,6 +24,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         configuration.delegateClass = SceneDelegate.self
         return configuration
     }
+
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        return CustomPlayerOrientationManager.supportedOrientations
+    }
 }
 
 class TouchButton: UIButton {
