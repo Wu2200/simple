@@ -193,6 +193,7 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         hasInjectedScriptsForCurrentPage = false
         injectedRuntimeScriptIDs.removeAll()
         registeredCommands.removeAll()
+        externalFrameMedia.clear()
         if let target = activeTarget, isRealWebNavigation {
             if url == nil {
                 url = target
@@ -304,6 +305,9 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
             )
         }
         injectAndRunUserScripts()
+        if !externalFrameMedia.isEmpty {
+            syncExternalFrameMediaToMainFrame()
+        }
         extractHighResFaviconIfNeeded()
 
         if userScrolledDuringLoading {
