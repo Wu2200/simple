@@ -1511,6 +1511,7 @@ final class SimpleBrowserTests: XCTestCase {
         let script = CustomPlayerScript.makeUserScriptSource(interceptFullscreen: true, showFloatingButton: true)
         XCTAssertTrue(script.contains("detectPageTheme"))
         XCTAssertTrue(script.contains("IS_TOP_FRAME"))
+        XCTAssertTrue(script.contains("detectedCount <= 0"))
         XCTAssertTrue(script.contains("sb-detected"))
         XCTAssertTrue(script.contains("sb-badge"))
         XCTAssertTrue(script.contains("noMedia"))
