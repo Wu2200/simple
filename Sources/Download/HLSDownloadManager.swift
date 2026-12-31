@@ -329,7 +329,7 @@ final class HLSDownloadManager: NSObject {
         return FileManager.default.fileExists(atPath: dir.path) ? dir : nil
     }
 
-    private func resolveStorageURL(for record: OfflineHLSAssetRecord) -> URL? {
+    func resolveStorageURL(for record: OfflineHLSAssetRecord) -> URL? {
         Self.resolveAssetURL(bookmarkData: record.bookmarkData, relativePath: record.relativePath)
     }
 
