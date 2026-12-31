@@ -70,6 +70,39 @@ struct CustomPlayerMediaItem: Equatable {
         return true
     }
 
+    static func effectiveBufferedEnd(
+        ranges: [(start: TimeInterval, duration: TimeInterval)],
+        playhead: TimeInterval
+    ) -> TimeInterval? {
+        let valid = ranges.compactMap { entry -> (start: TimeInterval, end: TimeInterval)? in
+            guard entry.start.isFinite, entry.duration.isFinite, entry.duration > 0 else { return nil }
+            let start = max(0, entry.start)
+            let end = start + entry.duration
+            guard end > start else { return nil }
+            return (start, end)
+        }
+        guard !valid.isEmpty else { return nil }
+
+        let target = max(0, playhead)
+        if let containing = valid
+            .filter({ $0.start <= target + 1.0 && $0.end >= target - 0.5 })
+            .max(by: { $0.end < $1.end }) {
+            return containing.end
+        }
+        return nil
+    }
+
+    static func bufferedDurationAhead(
+        ranges: [(start: TimeInterval, duration: TimeInterval)],
+        playhead: TimeInterval
+    ) -> TimeInterval {
+        let target = max(0, playhead)
+        guard let end = effectiveBufferedEnd(ranges: ranges, playhead: target) else {
+            return 0
+        }
+        return max(0, end - target)
+    }
+
     static func isPreviewURL(_ url: URL) -> Bool {
         let host = (url.host ?? "").lowercased()
         if !host.isEmpty {
