@@ -1005,18 +1005,6 @@ enum CustomPlayerOrientationManager {
     }
 }
 
-enum CustomVideoPlayerLifecycle {
-    static let stopForTabNotification = Notification.Name("CustomVideoPlayerStopForTabNotification")
-
-    static func stopIfOwned(by tabID: UUID) {
-        NotificationCenter.default.post(
-            name: stopForTabNotification,
-            object: nil,
-            userInfo: ["tabID": tabID]
-        )
-    }
-}
-
 enum CustomPlayerWindowLayout {
     static let maxWidthFraction: CGFloat = 2.0 / 3.0
     static let rightEdgeMargin: CGFloat = 10
