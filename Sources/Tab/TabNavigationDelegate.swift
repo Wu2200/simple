@@ -244,6 +244,14 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         if isOnHome || isSuspendingToBlank {
             return
         }
+        if Self.shouldIgnoreBlankDocumentCallback(
+            currentWebURL: currentWebURL,
+            tabURL: url,
+            isOnHome: isOnHome,
+            isDisplayingFailurePage: isDisplayingFailurePage
+        ) {
+            return
+        }
         hideReloadCover()
         if !isBlankDoc {
             hasCommittedCurrentPage = true
@@ -288,6 +296,14 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         }
         if isOnHome {
             isLoading = false
+            return
+        }
+        if Self.shouldIgnoreBlankDocumentCallback(
+            currentWebURL: currentWebURL,
+            tabURL: url,
+            isOnHome: isOnHome,
+            isDisplayingFailurePage: isDisplayingFailurePage
+        ) {
             return
         }
         hideReloadCover()
