@@ -117,7 +117,7 @@ jobs:
             2>&1 | tee xcodebuild.log
 
       - name: Upload Build Log
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: SimpleBrowser-Build-Log
@@ -224,7 +224,7 @@ jobs:
             exit 1
           fi
           echo "udid=${SIM_ID}" >> "$GITHUB_OUTPUT"
-          nohup xcrun simctl boot "${SIM_ID}" </dev/null >/dev/null 2>&1 &
+          xcrun simctl boot "${SIM_ID}" || true
 
       - name: Run Unit Tests
         run: |
@@ -246,8 +246,16 @@ jobs:
             2>&1 | tee xcodetest.log
 
       - name: Upload Test Log
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: SimpleBrowser-Test-Log
           path: xcodetest.log
+
+      - name: Stop Simulator On Cancel
+        if: cancelled() && steps.sim.outputs.udid != ''
+        timeout-minutes: 1
+        run: |
+          pkill -9 -x xcodebuild 2>/dev/null || true
+          pkill -9 -x simctl 2>/dev/null || true
+          pkill -9 -x launchd_sim 2>/dev/null || true
