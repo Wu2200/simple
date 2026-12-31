@@ -219,7 +219,13 @@ extension BrowserViewController {
         view.addSubview(failureOverlayView)
         view.addSubview(statusBarBackgroundView)
         view.addSubview(editingDimmingView)
+        view.addSubview(miniAudioBar)
         view.addSubview(bottomPanel)
+
+        miniAudioBar.translatesAutoresizingMaskIntoConstraints = false
+        miniAudioBar.onTapExpand = { [weak self] in
+            self?.presentCurrentAudioPlayerSheet()
+        }
 
         bottomPanelBottomConstraint = bottomPanel.bottomAnchor.constraint(
             equalTo: view.bottomAnchor
@@ -264,6 +270,10 @@ extension BrowserViewController {
             editingDimmingView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             editingDimmingView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             editingDimmingView.bottomAnchor.constraint(equalTo: bottomPanel.topAnchor),
+
+            miniAudioBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            miniAudioBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            miniAudioBar.bottomAnchor.constraint(equalTo: bottomPanel.topAnchor, constant: -8),
 
             bottomPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bottomPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
