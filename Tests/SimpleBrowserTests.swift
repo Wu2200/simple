@@ -1392,6 +1392,7 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(settings.interceptFullscreen)
         XCTAssertTrue(settings.showFloatingButton)
         XCTAssertFalse(settings.autoRotateLandscape)
+        XCTAssertFalse(settings.rememberProgress)
         XCTAssertEqual(settings.skipSeconds, 10)
         XCTAssertEqual(settings.forwardBufferDuration, 30)
         XCTAssertTrue(settings.shouldEnable(forHost: "video.example.com"))
