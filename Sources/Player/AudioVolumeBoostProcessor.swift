@@ -101,6 +101,7 @@ final class AudioVolumeBoostProcessor {
             process: boostTapProcess
         )
 
+        #if compiler(>=6.2)
         var tap: MTAudioProcessingTap?
         let err = MTAudioProcessingTapCreate(
             kCFAllocatorDefault,
@@ -110,6 +111,17 @@ final class AudioVolumeBoostProcessor {
         )
         guard err == noErr, let tap = tap else { return nil }
         return tap
+        #else
+        var unmanagedTap: Unmanaged<MTAudioProcessingTap>?
+        let err = MTAudioProcessingTapCreate(
+            kCFAllocatorDefault,
+            &callbacks,
+            kMTAudioProcessingTapCreationFlag_PreEffects,
+            &unmanagedTap
+        )
+        guard err == noErr, let tap = unmanagedTap?.takeRetainedValue() else { return nil }
+        return tap
+        #endif
     }
 
     func attach(to item: AVPlayerItem) {
