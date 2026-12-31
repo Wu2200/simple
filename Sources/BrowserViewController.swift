@@ -54,6 +54,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     let editingDimmingView = UIView()
 
     let bottomPanel = UIView()
+    let miniAudioBar = CustomMiniAudioBarView()
     let addressContainer = UIView()
     let addressContentView = UIView()
     let lockButton = TouchButton()
