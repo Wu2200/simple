@@ -663,7 +663,7 @@ final class CustomMiniAudioBarView: UIVisualEffectView {
         progressTrack.translatesAutoresizingMaskIntoConstraints = false
         progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.16)
         progressFill.translatesAutoresizingMaskIntoConstraints = false
-        progressFill.backgroundColor = UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0)
+        progressFill.backgroundColor = .white
         progressTrack.addSubview(progressFill)
         progressWidthConstraint = progressFill.widthAnchor.constraint(equalToConstant: 0)
 
@@ -789,7 +789,6 @@ final class CustomAudioPlayerViewController: UIViewController {
 
     private let speedButton = UIButton(type: .system)
     private let sleepButton = UIButton(type: .system)
-    private let routePickerView = AVRoutePickerView()
     private let listButton = UIButton(type: .system)
     private let moreButton = UIButton(type: .system)
 
@@ -1233,7 +1232,7 @@ final class CustomAudioPlayerViewController: UIViewController {
         speedButton.setTitle("1.0×", for: .normal)
         speedButton.setTitleColor(.white, for: .normal)
         speedButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .bold)
-        speedButton.addAction(UIAction { [weak self] _ in self?.presentSpeedPicker() }, for: .touchUpInside)
+        speedButton.showsMenuAsPrimaryAction = true
 
         sleepButton.translatesAutoresizingMaskIntoConstraints = false
         sleepButton.tintColor = .white
@@ -1241,11 +1240,7 @@ final class CustomAudioPlayerViewController: UIViewController {
             UIImage(systemName: "moon.zzz", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
             for: .normal
         )
-        sleepButton.addAction(UIAction { [weak self] _ in self?.presentSleepTimerPicker() }, for: .touchUpInside)
-
-        routePickerView.translatesAutoresizingMaskIntoConstraints = false
-        routePickerView.tintColor = .white
-        routePickerView.activeTintColor = UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0)
+        sleepButton.showsMenuAsPrimaryAction = true
 
         listButton.translatesAutoresizingMaskIntoConstraints = false
         listButton.tintColor = .white
@@ -1253,7 +1248,7 @@ final class CustomAudioPlayerViewController: UIViewController {
             UIImage(systemName: "list.bullet", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
             for: .normal
         )
-        listButton.addAction(UIAction { [weak self] _ in self?.presentTrackList() }, for: .touchUpInside)
+        listButton.showsMenuAsPrimaryAction = true
 
         moreButton.translatesAutoresizingMaskIntoConstraints = false
         moreButton.tintColor = .white
@@ -1261,9 +1256,9 @@ final class CustomAudioPlayerViewController: UIViewController {
             UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
             for: .normal
         )
-        moreButton.addAction(UIAction { [weak self] _ in self?.presentMoreActions() }, for: .touchUpInside)
+        moreButton.showsMenuAsPrimaryAction = true
 
-        let stack = UIStackView(arrangedSubviews: [speedButton, sleepButton, routePickerView, listButton, moreButton])
+        let stack = UIStackView(arrangedSubviews: [speedButton, sleepButton, listButton, moreButton])
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
         stack.distribution = .fillEqually
@@ -1272,16 +1267,15 @@ final class CustomAudioPlayerViewController: UIViewController {
         view.addSubview(bar)
 
         NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
-            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
-            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 28),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28),
+            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -18),
             bar.heightAnchor.constraint(equalToConstant: 52),
 
             stack.topAnchor.constraint(equalTo: bar.contentView.topAnchor),
             stack.bottomAnchor.constraint(equalTo: bar.contentView.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: bar.contentView.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: bar.contentView.trailingAnchor, constant: -8),
-            routePickerView.heightAnchor.constraint(equalToConstant: 36)
+            stack.trailingAnchor.constraint(equalTo: bar.contentView.trailingAnchor, constant: -8)
         ])
     }
 
@@ -1340,9 +1334,11 @@ final class CustomAudioPlayerViewController: UIViewController {
         let rate = mgr.currentRate
         let formatted = abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
         speedButton.setTitle(formatted, for: .normal)
-        speedButton.setTitleColor(abs(rate - 1.0) < 0.01 ? .white : UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0), for: .normal)
+        speedButton.setTitleColor(.white, for: .normal)
 
-        sleepButton.tintColor = (mgr.sleepOption == .off) ? .white : UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0)
+        sleepButton.tintColor = (mgr.sleepOption == .off) ? UIColor.white.withAlphaComponent(0.75) : .white
+
+        rebuildAudioMenus()
 
         if let err = mgr.errorMessage, !err.isEmpty {
             errorLabel.text = err
@@ -1369,55 +1365,44 @@ final class CustomAudioPlayerViewController: UIViewController {
         }
     }
 
-    private func presentSpeedPicker() {
+    private func rebuildAudioMenus() {
         let mgr = AudioPlaybackManager.shared
-        let alert = UIAlertController(title: "播放倍速", message: nil, preferredStyle: .actionSheet)
-        for rate in availableRates {
+
+        let speedActions = availableRates.map { rate -> UIAction in
             let formatted = abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
-            let label = abs(rate - mgr.currentRate) < 0.01 ? "\(formatted)（当前）" : formatted
-            alert.addAction(UIAlertAction(title: label, style: .default) { _ in
+            return UIAction(title: formatted, state: abs(rate - mgr.currentRate) < 0.01 ? .on : .off) { _ in
                 mgr.setRate(rate)
-            })
+            }
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        anchor(alert, to: speedButton)
-        present(alert, animated: true)
-    }
+        speedButton.menu = UIMenu(title: "播放倍速", children: speedActions)
 
-    private func presentSleepTimerPicker() {
-        let mgr = AudioPlaybackManager.shared
-        let alert = UIAlertController(title: "定时关闭", message: nil, preferredStyle: .actionSheet)
-        alert.addAction(UIAlertAction(title: "关闭定时", style: .default) { _ in mgr.setSleepTimer(.off) })
-        alert.addAction(UIAlertAction(title: "15 分钟后停止", style: .default) { _ in mgr.setSleepTimer(.minutes(15)) })
-        alert.addAction(UIAlertAction(title: "30 分钟后停止", style: .default) { _ in mgr.setSleepTimer(.minutes(30)) })
-        alert.addAction(UIAlertAction(title: "60 分钟后停止", style: .default) { _ in mgr.setSleepTimer(.minutes(60)) })
-        alert.addAction(UIAlertAction(title: "播完当前音频后停止", style: .default) { _ in mgr.setSleepTimer(.endOfTrack) })
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        anchor(alert, to: sleepButton)
-        present(alert, animated: true)
-    }
+        let sleepActions = [
+            UIAction(title: "关闭定时", state: mgr.sleepOption == .off ? .on : .off) { _ in mgr.setSleepTimer(.off) },
+            UIAction(title: "15 分钟后停止", state: mgr.sleepOption == .minutes(15) ? .on : .off) { _ in mgr.setSleepTimer(.minutes(15)) },
+            UIAction(title: "30 分钟后停止", state: mgr.sleepOption == .minutes(30) ? .on : .off) { _ in mgr.setSleepTimer(.minutes(30)) },
+            UIAction(title: "60 分钟后停止", state: mgr.sleepOption == .minutes(60) ? .on : .off) { _ in mgr.setSleepTimer(.minutes(60)) },
+            UIAction(title: "播完当前停止", state: mgr.sleepOption == .endOfTrack ? .on : .off) { _ in mgr.setSleepTimer(.endOfTrack) }
+        ]
+        sleepButton.menu = UIMenu(title: "定时关闭", children: sleepActions)
 
-    private func presentTrackList() {
-        let mgr = AudioPlaybackManager.shared
-        let alert = UIAlertController(title: "音频列表", message: nil, preferredStyle: .actionSheet)
-        for (idx, item) in mgr.candidates.enumerated() {
-            let prefix = idx == mgr.currentIndex ? "● " : ""
-            alert.addAction(UIAlertAction(title: "\(prefix)\(item.title)", style: .default) { _ in
-                mgr.selectTrack(at: idx)
-            })
+        if mgr.candidates.count > 1 {
+            let listActions = mgr.candidates.enumerated().map { idx, candidate in
+                UIAction(title: candidate.title, state: idx == mgr.currentIndex ? .on : .off) { _ in
+                    mgr.selectTrack(at: idx)
+                }
+            }
+            listButton.menu = UIMenu(title: "音频列表", children: listActions)
+        } else {
+            listButton.menu = nil
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        anchor(alert, to: listButton)
-        present(alert, animated: true)
-    }
 
-    private func presentMoreActions() {
-        let mgr = AudioPlaybackManager.shared
-        guard let item = mgr.currentItem else { return }
-        let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-
+        guard let item = mgr.currentItem else {
+            moreButton.menu = nil
+            return
+        }
+        var moreActions: [UIAction] = []
         if let switchCB = onSwitchToVideoMode {
-            alert.addAction(UIAlertAction(title: "切换到视频播放器", style: .default) { [weak self] _ in
+            moreActions.append(UIAction(title: "切换到视频播放器", image: UIImage(systemName: "film")) { [weak self] _ in
                 let videoItem = item.withMediaKind(.video).withInitialTime(mgr.currentTime)
                 let list = mgr.candidates.map { $0.url == videoItem.url ? videoItem : $0 }
                 mgr.stop()
@@ -1426,13 +1411,11 @@ final class CustomAudioPlayerViewController: UIViewController {
                 }
             })
         }
-
-        alert.addAction(UIAlertAction(title: "拷贝音频链接", style: .default) { _ in
+        moreActions.append(UIAction(title: "拷贝播放链接", image: UIImage(systemName: "doc.on.doc")) { _ in
             UIPasteboard.general.string = item.url.absoluteString
         })
-
         if !item.isLikelyHLS && item.url.scheme?.lowercased().hasPrefix("http") == true {
-            alert.addAction(UIAlertAction(title: "下载音频文件", style: .default) { _ in
+            moreActions.append(UIAction(title: "下载音频文件", image: UIImage(systemName: "arrow.down.circle")) { _ in
                 let ext = item.url.pathExtension.isEmpty ? "mp3" : item.url.pathExtension
                 let safeTitle = item.title
                     .replacingOccurrences(of: "/", with: "_")
@@ -1442,31 +1425,18 @@ final class CustomAudioPlayerViewController: UIViewController {
                 DownloadCoordinator.shared.startDownload(url: item.url, filename: filename)
             })
         }
-
-        alert.addAction(UIAlertAction(title: "播放器设置", style: .default) { [weak self] _ in
+        moreActions.append(UIAction(title: "播放器设置", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
             let nav = UINavigationController(rootViewController: CustomPlayerSettingsViewController())
             nav.modalPresentationStyle = .pageSheet
             self?.present(nav, animated: true)
         })
-
-        alert.addAction(UIAlertAction(title: "重新加载", style: .default) { _ in
+        moreActions.append(UIAction(title: "重新加载", image: UIImage(systemName: "arrow.clockwise")) { _ in
             mgr.retryCurrentItem()
         })
-
-        alert.addAction(UIAlertAction(title: "停止并关闭", style: .destructive) { [weak self] _ in
+        moreActions.append(UIAction(title: "停止并关闭", image: UIImage(systemName: "xmark.circle"), attributes: .destructive) { [weak self] _ in
             mgr.stop()
             self?.dismiss(animated: true)
         })
-
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        anchor(alert, to: moreButton)
-        present(alert, animated: true)
-    }
-
-    private func anchor(_ alert: UIAlertController, to sourceView: UIView) {
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = sourceView
-            popover.sourceRect = sourceView.bounds
-        }
+        moreButton.menu = UIMenu(children: moreActions)
     }
 }
