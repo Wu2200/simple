@@ -364,7 +364,7 @@ final class AudioPlaybackManager {
         let cmTarget = CMTime(seconds: clamped, preferredTimescale: 600)
         let tolerance: CMTime
         if let media = currentItem {
-            if media.url.isFileURL {
+            if media.isLocalPlaybackURL {
                 tolerance = .zero
             } else if media.isLikelyHLS {
                 tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
@@ -582,7 +582,7 @@ final class AudioPlaybackManager {
             self.startAVPlayer(for: item, cookieHeader: cookieHeader)
         }
 
-        if let provider = cookieHeaderProvider, item.url.scheme?.lowercased() != "file" {
+        if let provider = cookieHeaderProvider, !item.isLocalPlaybackURL {
             provider(item.url) { cookieHeader in
                 DispatchQueue.main.async {
                     startPlayback(cookieHeader)
@@ -594,7 +594,9 @@ final class AudioPlaybackManager {
     }
 
     func fetchCookieHeader(for url: URL, completion: @escaping (String?) -> Void) {
-        if let provider = cookieHeaderProvider, url.scheme?.lowercased() != "file" {
+        let host = url.host?.lowercased() ?? ""
+        let isLocal = url.isFileURL || host == "127.0.0.1" || host == "localhost"
+        if let provider = cookieHeaderProvider, !isLocal {
             provider(url) { cookieHeader in
                 DispatchQueue.main.async {
                     completion(cookieHeader)
@@ -609,7 +611,7 @@ final class AudioPlaybackManager {
         let headers = item.buildRequestHeaders(cookieHeader: cookieHeader)
 
         let asset: AVURLAsset
-        if item.url.isFileURL || headers.isEmpty {
+        if item.isLocalPlaybackURL || headers.isEmpty {
             asset = AVURLAsset(url: item.url)
         } else {
             asset = AVURLAsset(url: item.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
