@@ -90,6 +90,13 @@ extension TabItem: WKScriptMessageHandler {
                 delegate?.tabRequestShowToast("当前页面未检测到可播放资源")
                 return
             }
+            if playerAction == "saveButtonPos" {
+                if let x = (body["x"] as? NSNumber)?.doubleValue,
+                   let y = (body["y"] as? NSNumber)?.doubleValue {
+                    CustomPlayerSettings.shared.saveFloatingButtonPosition(x: x, y: y)
+                }
+                return
+            }
             if playerAction == "open" {
                 let isManual = (body["manual"] as? Bool) ?? false
                 let mainHost = webView.url?.host ?? url?.host
