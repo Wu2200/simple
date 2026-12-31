@@ -49,6 +49,8 @@ final class AudioPlaybackManager {
     private(set) var isPlaying: Bool = false
     private(set) var isBuffering: Bool = false
     private(set) var currentRate: Float = CustomPlayerSettings.shared.defaultRate
+    private let volumeBoostStorageKey = "simple_audio_volume_boost_v1"
+    private(set) var volumeBoostMultiplier: Float = 1.0
     private(set) var artworkImage: UIImage?
     private(set) var errorMessage: String?
     private(set) var sleepOption: SleepTimerOption = .off
@@ -75,6 +77,10 @@ final class AudioPlaybackManager {
     private var artworkTask: URLSessionDataTask?
 
     private init() {
+        if let stored = UserDefaults.standard.object(forKey: volumeBoostStorageKey) as? NSNumber {
+            volumeBoostMultiplier = AudioVolumeBoostProcessor.clampedMultiplier(stored.floatValue)
+        }
+        AudioVolumeBoostProcessor.shared.boostMultiplier = volumeBoostMultiplier
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handlePlaybackDidEnd(_:)),
@@ -181,6 +187,14 @@ final class AudioPlaybackManager {
             player?.rate = rate
         }
         updateNowPlayingInfo()
+        notifyState()
+    }
+
+    func setVolumeBoostMultiplier(_ multiplier: Float) {
+        let clamped = AudioVolumeBoostProcessor.clampedMultiplier(multiplier)
+        volumeBoostMultiplier = clamped
+        UserDefaults.standard.set(clamped, forKey: volumeBoostStorageKey)
+        AudioVolumeBoostProcessor.shared.boostMultiplier = clamped
         notifyState()
     }
 
@@ -437,6 +451,8 @@ final class AudioPlaybackManager {
 
         let avItem = AVPlayerItem(asset: asset)
         avItem.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
+        AudioVolumeBoostProcessor.shared.boostMultiplier = volumeBoostMultiplier
+        AudioVolumeBoostProcessor.shared.attach(to: avItem)
         let avPlayer = AVPlayer(playerItem: avItem)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
 
@@ -983,6 +999,7 @@ final class CustomAudioPlayerViewController: UIViewController {
 
     private let utilityBar = PlayerGlassCapsuleView()
     private let speedButton = UIButton(type: .system)
+    private let volumeBoostButton = UIButton(type: .system)
     private let sleepButton = UIButton(type: .system)
     private let listButton = UIButton(type: .system)
     private let moreButton = UIButton(type: .system)
@@ -1435,6 +1452,18 @@ final class CustomAudioPlayerViewController: UIViewController {
         speedButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .bold)
         speedButton.showsMenuAsPrimaryAction = true
 
+        volumeBoostButton.translatesAutoresizingMaskIntoConstraints = false
+        volumeBoostButton.setTitle("1×", for: .normal)
+        volumeBoostButton.setTitleColor(.white, for: .normal)
+        volumeBoostButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .bold)
+        volumeBoostButton.setImage(
+            UIImage(systemName: "speaker.wave.2.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)),
+            for: .normal
+        )
+        volumeBoostButton.semanticContentAttribute = .forceLeftToRight
+        volumeBoostButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
+        volumeBoostButton.showsMenuAsPrimaryAction = true
+
         sleepButton.translatesAutoresizingMaskIntoConstraints = false
         sleepButton.tintColor = .white
         sleepButton.setImage(
@@ -1459,7 +1488,7 @@ final class CustomAudioPlayerViewController: UIViewController {
         )
         moreButton.showsMenuAsPrimaryAction = true
 
-        let stack = UIStackView(arrangedSubviews: [speedButton, sleepButton, listButton, moreButton])
+        let stack = UIStackView(arrangedSubviews: [speedButton, volumeBoostButton, sleepButton, listButton, moreButton])
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
         stack.distribution = .fillEqually
@@ -1576,9 +1605,29 @@ final class CustomAudioPlayerViewController: UIViewController {
         }
 
         speedButton.setTitleColor(primaryInk, for: .normal)
+        applyVolumeBoostButtonAppearance(primaryInk: primaryInk)
         listButton.tintColor = primaryInk
         moreButton.tintColor = primaryInk
         sleepButton.tintColor = (AudioPlaybackManager.shared.sleepOption == .off) ? secondaryInk : primaryInk
+    }
+
+    private func applyVolumeBoostButtonAppearance(primaryInk: UIColor) {
+        let mult = AudioPlaybackManager.shared.volumeBoostMultiplier
+        volumeBoostButton.setTitle(AudioVolumeBoostProcessor.formatMultiplier(mult), for: .normal)
+        let accent: UIColor
+        if mult >= 6.0 {
+            accent = .systemPurple
+        } else if mult >= 3.8 {
+            accent = .systemRed
+        } else if mult >= 2.8 {
+            accent = .systemOrange
+        } else if mult >= 1.8 {
+            accent = .systemBlue
+        } else {
+            accent = primaryInk
+        }
+        volumeBoostButton.tintColor = accent
+        volumeBoostButton.setTitleColor(accent, for: .normal)
     }
 
     @objc private func syncState() {
@@ -1643,6 +1692,7 @@ final class CustomAudioPlayerViewController: UIViewController {
         let formatted = abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
         speedButton.setTitle(formatted, for: .normal)
         speedButton.setTitleColor(primaryInk, for: .normal)
+        applyVolumeBoostButtonAppearance(primaryInk: primaryInk)
 
         sleepButton.tintColor = (mgr.sleepOption == .off) ? secondaryInk : primaryInk
 
@@ -1683,6 +1733,20 @@ final class CustomAudioPlayerViewController: UIViewController {
             }
         }
         speedButton.menu = UIMenu(title: "播放倍速", children: speedActions)
+
+        let boostActions = AudioVolumeBoostProcessor.presetMultipliers.map { mult -> UIAction in
+            let title = "\(AudioVolumeBoostProcessor.formatMultiplier(mult)) \(mult <= 1.0 ? "原声" : "放大")"
+            let subtitle = AudioVolumeBoostProcessor.decibelString(for: mult)
+            return UIAction(
+                title: title,
+                subtitle: subtitle,
+                state: abs(mult - mgr.volumeBoostMultiplier) < 0.05 ? .on : .off
+            ) { _ in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.5)
+                mgr.setVolumeBoostMultiplier(mult)
+            }
+        }
+        volumeBoostButton.menu = UIMenu(title: "音量突破放大", children: boostActions)
 
         let sleepActions = [
             UIAction(title: "关闭定时", state: mgr.sleepOption == .off ? .on : .off) { _ in mgr.setSleepTimer(.off) },
