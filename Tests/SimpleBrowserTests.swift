@@ -1457,4 +1457,37 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertFalse(switched.isAudioOnly)
         XCTAssertEqual(switched.withInitialTime(95).initialTime, 95)
     }
+
+    func testCustomPlayerSliderPreviewDragThresholdAndAudioTabOwnership() {
+        // Quick tap (< 6pt) must not reveal floating preview pill; drag (>= 6pt) reveals it
+        XCTAssertFalse(CustomPlayerSlider.shouldRevealPreview(currentX: 50, startX: 50))
+        XCTAssertFalse(CustomPlayerSlider.shouldRevealPreview(currentX: 54, startX: 50))
+        XCTAssertTrue(CustomPlayerSlider.shouldRevealPreview(currentX: 56, startX: 50))
+        XCTAssertTrue(CustomPlayerSlider.shouldRevealPreview(currentX: 43, startX: 50))
+
+        // Mini audio bar is scoped strictly to the owning tab
+        let ownerTabID = UUID()
+        let otherTabID = UUID()
+        let mgr = AudioPlaybackManager.shared
+        mgr.stop()
+        let item = CustomPlayerMediaItem.parse(
+            from: ["url": "https://cdn.example.com/podcast.mp3", "title": "Test"],
+            fallbackPageURL: URL(string: "https://example.com")
+        )!
+        mgr.play(item: item, ownerTabID: ownerTabID)
+        XCTAssertEqual(mgr.ownerTabID, ownerTabID)
+
+        let miniBar = CustomMiniAudioBarView()
+        miniBar.setActiveTabID(otherTabID)
+        XCTAssertTrue(miniBar.isHidden)
+        miniBar.setActiveTabID(ownerTabID)
+        XCTAssertFalse(miniBar.isHidden)
+
+        // Closing another tab must not stop owner's audio; closing owner clears it
+        mgr.stopIfOwned(by: otherTabID)
+        XCTAssertEqual(mgr.ownerTabID, ownerTabID)
+        mgr.stopIfOwned(by: ownerTabID)
+        XCTAssertNil(mgr.ownerTabID)
+        XCTAssertTrue(miniBar.isHidden)
+    }
 }
