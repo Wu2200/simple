@@ -609,6 +609,7 @@ final class AudioPlaybackManager {
 final class CustomMiniAudioBarView: UIVisualEffectView, UIGestureRecognizerDelegate {
     var onTapExpand: (() -> Void)?
     var onTapClose: (() -> Void)?
+    var onDragStateChanged: ((UIPanGestureRecognizer) -> Void)?
 
     private let artworkView = UIImageView()
     private let titleLabel = UILabel()
@@ -786,6 +787,12 @@ final class CustomMiniAudioBarView: UIVisualEffectView, UIGestureRecognizerDeleg
         tap.delegate = self
         contentView.addGestureRecognizer(tap)
 
+        let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleBarPan(_:)))
+        dragPan.maximumNumberOfTouches = 1
+        dragPan.delegate = self
+        addGestureRecognizer(dragPan)
+        tap.require(toFail: dragPan)
+
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 84),
 
@@ -831,6 +838,10 @@ final class CustomMiniAudioBarView: UIVisualEffectView, UIGestureRecognizerDeleg
 
     @objc private func handleBarTap() {
         onTapExpand?()
+    }
+
+    @objc private func handleBarPan(_ gesture: UIPanGestureRecognizer) {
+        onDragStateChanged?(gesture)
     }
 
     @objc private func syncState() {
