@@ -330,7 +330,7 @@ final class CustomPlayerSettings {
         static let skipSeconds = "simple_custom_player_skip_seconds_v1"
         static let defaultRate = "simple_custom_player_default_rate_v1"
         static let longPressRate = "simple_custom_player_long_press_rate_v1"
-        static let rememberProgress = "simple_custom_player_remember_progress_v1"
+        static let rememberProgress = "simple_custom_player_remember_progress_v2"
         static let autoRotateLandscape = "simple_custom_player_auto_rotate_landscape_v2"
         static let syncProgressBack = "simple_custom_player_sync_progress_back_v1"
         static let forwardBufferDuration = "simple_custom_player_forward_buffer_duration_v1"
@@ -421,7 +421,7 @@ final class CustomPlayerSettings {
     }
 
     var rememberProgress: Bool {
-        get { defaults.object(forKey: Keys.rememberProgress) as? Bool ?? true }
+        get { defaults.object(forKey: Keys.rememberProgress) as? Bool ?? false }
         set {
             defaults.set(newValue, forKey: Keys.rememberProgress)
             notifyChanged()
@@ -813,7 +813,7 @@ enum CustomPlayerScript {
                 if (!raw || typeof raw !== 'string') return null;
                 var s = raw.trim().toLowerCase();
                 if (!s || s === 'transparent' || s === 'none') return null;
-                var rgb = s.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s\/]+([\d.]+))?\s*\)$/);
+                var rgb = s.match(/^rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)(?:[,\\s/]+([\\d.]+))?\\s*\\)$/);
                 if (rgb) {
                     return {
                         r: parseFloat(rgb[1]),
