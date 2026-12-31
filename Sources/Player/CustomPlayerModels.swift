@@ -531,10 +531,10 @@ struct CustomPlayerMediaItem: Equatable {
         let shortEdge = Int(min(size.width, size.height).rounded())
         let longEdge = Int(max(size.width, size.height).rounded())
         guard shortEdge >= 144 else { return "" }
-        if shortEdge >= 2100 || longEdge >= 3800 { return "4K" }
-        if shortEdge >= 1400 || longEdge >= 2500 { return "2K" }
-        if shortEdge >= 1000 || longEdge >= 1900 { return "1080P" }
-        if shortEdge >= 700 || longEdge >= 1260 { return "720P" }
+        if shortEdge >= 2100 || (longEdge >= 3800 && shortEdge >= 1550) { return "4K" }
+        if shortEdge >= 1400 || (longEdge >= 2500 && shortEdge >= 1150) { return "2K" }
+        if shortEdge >= 1000 || (longEdge >= 1900 && shortEdge >= 780) { return "1080P" }
+        if shortEdge >= 700 || (longEdge >= 1260 && shortEdge >= 520) { return "720P" }
         return "\(shortEdge)P"
     }
 }
@@ -1019,8 +1019,8 @@ enum CustomPlayerWindowLayout {
     static let safeBottomMargin: CGFloat = 8
     static let verticalCenterFraction: CGFloat = 0.34
     static let dragEdgeOutset: CGFloat = 0
-    static let dragHorizontalInset: CGFloat = 22
-    static let dragVerticalInset: CGFloat = 18
+    static let dragHorizontalInset: CGFloat = 44
+    static let dragVerticalInset: CGFloat = 36
 
     static func cardSize(
         containerSize: CGSize,
