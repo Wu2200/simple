@@ -94,6 +94,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     var isShowingLongPressMenu = false
     weak var activeCalloutOverlay: UIView?
     weak var currentToastView: UIView?
+    var activeVideoPlayerVC: CustomVideoPlayerViewController?
 
     var gentleToolbarIconColor: UIColor {
         UIColor { trait in
@@ -106,15 +107,32 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     }
 
     override var prefersStatusBarHidden: Bool {
-        isFullscreen && fullscreenMode == .full
+        if activeVideoPlayerVC?.isPlayerFullscreen == true {
+            return true
+        }
+        return isFullscreen && fullscreenMode == .full
     }
 
     override var prefersHomeIndicatorAutoHidden: Bool {
-        isFullscreen
+        if activeVideoPlayerVC?.isPlayerFullscreen == true {
+            return true
+        }
+        return isFullscreen
+    }
+
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+        if activeVideoPlayerVC?.isPlayerFullscreen == true {
+            return .bottom
+        }
+        return []
+    }
+
+    override var shouldAutorotate: Bool {
+        true
     }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        .portrait
+        CustomPlayerOrientationManager.supportedOrientations
     }
 
     override func viewDidLoad() {
