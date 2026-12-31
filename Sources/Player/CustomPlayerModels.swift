@@ -7,6 +7,16 @@ enum CustomPlayerMediaKind: String, Equatable {
     case audio
 }
 
+enum CustomPlayerPageTheme: String, Equatable {
+    case light
+    case dark
+
+    static func resolve(from raw: String?) -> CustomPlayerPageTheme {
+        let lower = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return lower == "dark" ? .dark : .light
+    }
+}
+
 struct CustomPlayerMediaItem: Equatable {
     let url: URL
     let title: String
@@ -25,6 +35,11 @@ struct CustomPlayerMediaItem: Equatable {
     let mediaKind: CustomPlayerMediaKind
     let artist: String?
     let album: String?
+    let pageTheme: CustomPlayerPageTheme
+
+    var prefersDarkAudioTheme: Bool {
+        pageTheme == .dark
+    }
 
     static let audioExtensions: Set<String> = [
         "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "oga", "weba", "caf", "aiff", "aif"
@@ -214,6 +229,7 @@ struct CustomPlayerMediaItem: Equatable {
         let artist = (rawArtist?.isEmpty == false) ? rawArtist : nil
         let rawAlbum = (dict["album"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let album = (rawAlbum?.isEmpty == false) ? rawAlbum : nil
+        let pageTheme = CustomPlayerPageTheme.resolve(from: dict["pageTheme"] as? String)
 
         var headers: [String: String] = [:]
         if let rawHeaders = dict["headers"] as? [String: Any] {
@@ -239,7 +255,8 @@ struct CustomPlayerMediaItem: Equatable {
             customHeaders: headers,
             mediaKind: mediaKind,
             artist: artist,
-            album: album
+            album: album,
+            pageTheme: pageTheme
         )
     }
 
@@ -261,7 +278,8 @@ struct CustomPlayerMediaItem: Equatable {
             customHeaders: customHeaders,
             mediaKind: kind,
             artist: artist,
-            album: album
+            album: album,
+            pageTheme: pageTheme
         )
     }
 
@@ -283,7 +301,8 @@ struct CustomPlayerMediaItem: Equatable {
             customHeaders: customHeaders,
             mediaKind: mediaKind,
             artist: artist,
-            album: album
+            album: album,
+            pageTheme: pageTheme
         )
     }
 
@@ -440,6 +459,7 @@ final class CustomPlayerSettings {
 
     func presentForwardBufferDurationPrompt(
         from viewController: UIViewController,
+        userInterfaceStyle: UIUserInterfaceStyle? = nil,
         onSaved: ((Double) -> Void)? = nil,
         onInvalid: (() -> Void)? = nil,
         onCancel: (() -> Void)? = nil
@@ -454,6 +474,9 @@ final class CustomPlayerSettings {
             message: "预缓冲时长范围为 \(minVal)–\(maxVal) 秒（默认 \(defaultVal) 秒），保存后会立即生效。",
             preferredStyle: .alert
         )
+        if let style = userInterfaceStyle {
+            alert.overrideUserInterfaceStyle = style
+        }
         alert.addTextField { textField in
             textField.text = "\(current)"
             textField.placeholder = "输入秒数（\(minVal)–\(maxVal)）"
@@ -773,13 +796,77 @@ enum CustomPlayerScript {
                 }
             };
 
+            var IS_TOP_FRAME = (function() {
+                try { return window.top === window; } catch(e) { return false; }
+            })();
+
             var activeMedia = null;
             var trackedMedia = null;
             var overlayHost = null;
             var overlayBtn = null;
-            var hideTimer = null;
+            var overlayStateKey = '';
             var updateRaf = null;
+            var pollTimer = null;
             var lastAutoOpenTime = 0;
+
+            function parseCSSColor(raw) {
+                if (!raw || typeof raw !== 'string') return null;
+                var s = raw.trim().toLowerCase();
+                if (!s || s === 'transparent' || s === 'none') return null;
+                var rgb = s.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s\/]+([\d.]+))?\s*\)$/);
+                if (rgb) {
+                    return {
+                        r: parseFloat(rgb[1]),
+                        g: parseFloat(rgb[2]),
+                        b: parseFloat(rgb[3]),
+                        a: rgb[4] !== undefined ? parseFloat(rgb[4]) : 1
+                    };
+                }
+                var hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+                if (hex) {
+                    var h = hex[1];
+                    if (h.length === 3) {
+                        h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+                    }
+                    return {
+                        r: parseInt(h.slice(0, 2), 16),
+                        g: parseInt(h.slice(2, 4), 16),
+                        b: parseInt(h.slice(4, 6), 16),
+                        a: 1
+                    };
+                }
+                return null;
+            }
+
+            function detectPageTheme() {
+                try {
+                    var candidates = [];
+                    if (document.body && window.getComputedStyle) {
+                        candidates.push(window.getComputedStyle(document.body).backgroundColor);
+                    }
+                    if (document.documentElement && window.getComputedStyle) {
+                        candidates.push(window.getComputedStyle(document.documentElement).backgroundColor);
+                    }
+                    var themeMeta = document.querySelector && document.querySelector('meta[name="theme-color"]');
+                    if (themeMeta) {
+                        candidates.push(themeMeta.getAttribute('content'));
+                    }
+                    for (var i = 0; i < candidates.length; i++) {
+                        var c = parseCSSColor(candidates[i]);
+                        if (c && c.a > 0.15) {
+                            var lum = (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255;
+                            return lum < 0.42 ? 'dark' : 'light';
+                        }
+                    }
+                    if (document.documentElement && window.getComputedStyle) {
+                        var scheme = (window.getComputedStyle(document.documentElement).colorScheme || '').toLowerCase();
+                        if (scheme.indexOf('dark') !== -1 && scheme.indexOf('light') === -1) {
+                            return 'dark';
+                        }
+                    }
+                } catch(e) {}
+                return 'light';
+            }
 
             function postBridge(payload) {
                 try {
@@ -946,6 +1033,7 @@ enum CustomPlayerScript {
                     tagName: el ? el.tagName : '',
                     mimeType: mimeType,
                     mediaKind: kind,
+                    pageTheme: detectPageTheme(),
                     index: index || 0
                 };
             }
@@ -1023,7 +1111,6 @@ enum CustomPlayerScript {
                     }
                 } catch(e) {}
 
-                hideOverlay();
                 return postBridge({
                     action: 'open',
                     item: item,
@@ -1104,42 +1191,60 @@ enum CustomPlayerScript {
                 return best;
             }
 
-            function ensureOverlay(isAudio) {
+            function ensureOverlay() {
+                if (!IS_TOP_FRAME) return null;
                 if (overlayHost && overlayHost.isConnected) {
-                    if (overlayBtn) {
-                        overlayBtn.innerHTML = isAudio
-                            ? '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M12.5 2.5v7.6a2.2 2.2 0 1 1-1.2-1.96V4.9L6 6.2v5.4a2.2 2.2 0 1 1-1.2-1.96V4.6l7.7-2.1z"/></svg><span>音频</span>'
-                            : '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4 2.5l9 5.5-9 5.5V2.5z"/></svg><span>播放器</span>';
-                    }
                     return overlayHost;
                 }
                 if (!document.documentElement) return null;
                 overlayHost = document.createElement('div');
                 overlayHost.setAttribute('data-simple-player-host', '1');
-                overlayHost.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;display:none;left:14px;bottom:20px;width:auto;height:auto;';
+                overlayHost.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;display:block;left:16px;bottom:24px;width:auto;height:auto;';
                 var shadow = overlayHost.attachShadow ? overlayHost.attachShadow({ mode: 'open' }) : overlayHost;
                 var style = document.createElement('style');
                 style.textContent =
-                    '.sb-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:5px;' +
-                    'padding:7px 12px;border-radius:999px;border:0.5px solid rgba(255,255,255,0.32);' +
-                    'background:rgba(18,18,22,0.68);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);' +
-                    'color:#fff;font:600 12px/1 -apple-system,BlinkMacSystemFont,sans-serif;' +
-                    'box-shadow:0 6px 20px rgba(0,0,0,0.35);cursor:pointer;white-space:nowrap;' +
-                    '-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;}' +
-                    '.sb-pill:active{transform:scale(0.94);background:rgba(30,30,36,0.88);}' +
-                    '.sb-icon{width:12px;height:12px;display:block;fill:currentColor;}';
+                    '.sb-btn{pointer-events:auto;position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;' +
+                    'min-width:46px;height:46px;padding:0;border-radius:999px;' +
+                    'border:1px solid rgba(255,255,255,0.22);' +
+                    'background:rgba(20,22,28,0.52);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);' +
+                    'color:rgba(255,255,255,0.72);font:600 13.5px/1 -apple-system,BlinkMacSystemFont,sans-serif;' +
+                    'box-shadow:0 8px 24px rgba(0,0,0,0.28);cursor:pointer;white-space:nowrap;' +
+                    'transition:all 0.22s ease;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;}' +
+                    '.sb-btn.sb-detected{padding:0 12px 0 13px;background:rgba(16,18,24,0.88);' +
+                    'border:1px solid rgba(255,255,255,0.48);color:#fff;' +
+                    'box-shadow:0 10px 28px rgba(0,0,0,0.42),0 0 0 1px rgba(52,199,89,0.22);}' +
+                    '.sb-btn:active{transform:scale(0.93);}' +
+                    '.sb-icon-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;}' +
+                    '.sb-icon{width:17px;height:17px;display:block;fill:currentColor;}' +
+                    '.sb-dot{position:absolute;top:-2px;right:-3px;width:8px;height:8px;border-radius:50%;' +
+                    'background:#34C759;box-shadow:0 0 0 2px rgba(16,18,24,0.9),0 0 8px rgba(52,199,89,0.9);display:none;}' +
+                    '.sb-btn.sb-detected .sb-dot{display:block;}' +
+                    '.sb-label{display:none;letter-spacing:0.2px;}' +
+                    '.sb-btn.sb-detected .sb-label{display:inline;}' +
+                    '.sb-badge{display:none;min-width:20px;height:20px;padding:0 6px;box-sizing:border-box;border-radius:999px;' +
+                    'background:#fff;color:#111318;font:700 11.5px/20px -apple-system,BlinkMacSystemFont,sans-serif;text-align:center;}' +
+                    '.sb-btn.sb-detected .sb-badge{display:inline-block;}';
                 var btn = document.createElement('button');
                 btn.type = 'button';
-                btn.className = 'sb-pill';
-                btn.setAttribute('aria-label', '使用浏览器播放器播放');
-                btn.innerHTML = isAudio
-                    ? '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M12.5 2.5v7.6a2.2 2.2 0 1 1-1.2-1.96V4.9L6 6.2v5.4a2.2 2.2 0 1 1-1.2-1.96V4.6l7.7-2.1z"/></svg><span>音频</span>'
-                    : '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4 2.5l9 5.5-9 5.5V2.5z"/></svg><span>播放器</span>';
+                btn.className = 'sb-btn';
+                btn.setAttribute('aria-label', '浏览器媒体播放器');
+                btn.innerHTML =
+                    '<span class="sb-icon-wrap">' +
+                        '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4.2 2.4l9.2 5.6-9.2 5.6V2.4z"/></svg>' +
+                        '<span class="sb-dot"></span>' +
+                    '</span>' +
+                    '<span class="sb-label">播放</span>' +
+                    '<span class="sb-badge">0</span>';
                 btn.addEventListener('click', function(e) {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (trackedMedia) {
-                        openCustomPlayerForMedia(trackedMedia, true);
+                    var liveTarget = (trackedMedia && trackedMedia.isConnected) ? trackedMedia : findBestVisibleMedia();
+                    if (liveTarget && openCustomPlayerForMedia(liveTarget, true)) {
+                        return;
+                    }
+                    var result = window.__simple_player_manual_scan__();
+                    if (result === 'none') {
+                        postBridge({ action: 'noMedia', pageUrl: window.location.href || '' });
                     }
                 }, true);
                 btn.addEventListener('touchend', function(e) {
@@ -1148,58 +1253,98 @@ enum CustomPlayerScript {
                 shadow.appendChild(style);
                 shadow.appendChild(btn);
                 overlayBtn = btn;
+                overlayStateKey = '';
                 document.documentElement.appendChild(overlayHost);
                 return overlayHost;
             }
 
             function hideOverlay() {
-                if (hideTimer) {
-                    clearTimeout(hideTimer);
-                    hideTimer = null;
-                }
                 if (overlayHost) {
                     overlayHost.style.display = 'none';
                 }
             }
 
-            function positionOverlayForMedia(el) {
-                if (!config.showFloatingButton || !el) {
+            function renderOverlayState(detectedCount, isAudio, mediaEl) {
+                if (!IS_TOP_FRAME || !config.showFloatingButton) {
                     hideOverlay();
                     return;
                 }
-                var srcInfo = extractSourceInfo(el);
-                var perfFallback = srcInfo ? null : findPerformanceMediaFallback();
-                if (!srcInfo && !perfFallback) {
-                    hideOverlay();
-                    return;
-                }
-                var isAudio = detectKind(el, srcInfo ? srcInfo.url : perfFallback.url, srcInfo ? srcInfo.mimeType : '', perfFallback ? perfFallback.kind : '') === 'audio';
-                var host = ensureOverlay(isAudio);
-                if (!host) return;
-                trackedMedia = el;
+                var host = ensureOverlay();
+                if (!host || !overlayBtn) return;
+                trackedMedia = mediaEl || null;
                 host.style.display = 'block';
-                host.style.left = '14px';
+                host.style.left = '16px';
                 host.style.top = 'auto';
-                host.style.bottom = '20px';
-                if (hideTimer) clearTimeout(hideTimer);
-                hideTimer = setTimeout(function() {
-                    if (trackedMedia && trackedMedia.paused) {
-                        hideOverlay();
+                host.style.bottom = '24px';
+
+                var nextKey = detectedCount + ':' + (isAudio ? 'a' : 'v');
+                if (overlayStateKey === nextKey) return;
+                overlayStateKey = nextKey;
+
+                if (detectedCount > 0) {
+                    overlayBtn.className = 'sb-btn sb-detected';
+                    var iconSvg = isAudio
+                        ? '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M12.5 2.5v7.6a2.2 2.2 0 1 1-1.2-1.96V4.9L6 6.2v5.4a2.2 2.2 0 1 1-1.2-1.96V4.6l7.7-2.1z"/></svg>'
+                        : '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4.2 2.4l9.2 5.6-9.2 5.6V2.4z"/></svg>';
+                    var labelText = isAudio ? '音频' : '播放';
+                    overlayBtn.innerHTML =
+                        '<span class="sb-icon-wrap">' + iconSvg + '<span class="sb-dot"></span></span>' +
+                        '<span class="sb-label">' + labelText + '</span>' +
+                        '<span class="sb-badge">' + (detectedCount > 9 ? '9+' : String(detectedCount)) + '</span>';
+                    overlayBtn.setAttribute('aria-label', '已嗅探到 ' + detectedCount + ' 个媒体资源，点击播放');
+                } else {
+                    overlayBtn.className = 'sb-btn';
+                    overlayBtn.innerHTML =
+                        '<span class="sb-icon-wrap">' +
+                            '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4.2 2.4l9.2 5.6-9.2 5.6V2.4z"/></svg>' +
+                            '<span class="sb-dot"></span>' +
+                        '</span>' +
+                        '<span class="sb-label">播放</span>' +
+                        '<span class="sb-badge">0</span>';
+                    overlayBtn.setAttribute('aria-label', '未检测到媒体资源，点击扫描');
+                }
+            }
+
+            function refreshPersistentOverlay() {
+                if (!IS_TOP_FRAME) return;
+                if (!config.showFloatingButton) {
+                    hideOverlay();
+                    return;
+                }
+                var all = collectAllMedia();
+                var count = all.length;
+                var best = findBestVisibleMedia();
+                var isAudio = false;
+                if (count > 0) {
+                    var bestInfo = best ? extractSourceInfo(best) : null;
+                    if (bestInfo) {
+                        isAudio = detectKind(best, bestInfo.url, bestInfo.mimeType, '') === 'audio';
+                    } else {
+                        isAudio = all[0].mediaKind === 'audio';
                     }
-                }, 5500);
+                } else {
+                    var perfFallback = findPerformanceMediaFallback();
+                    if (perfFallback) {
+                        count = 1;
+                        isAudio = perfFallback.kind === 'audio';
+                    }
+                }
+                renderOverlayState(count, isAudio, best);
+            }
+
+            function positionOverlayForMedia(el) {
+                refreshPersistentOverlay();
+                if (el && !trackedMedia) {
+                    trackedMedia = el;
+                }
             }
 
             function scheduleUpdateOverlay() {
-                if (!config.showFloatingButton) return;
+                if (!IS_TOP_FRAME || !config.showFloatingButton) return;
                 if (updateRaf) return;
                 updateRaf = setTimeout(function() {
                     updateRaf = null;
-                    var best = findBestVisibleMedia();
-                    if (best) {
-                        positionOverlayForMedia(best);
-                    } else {
-                        hideOverlay();
-                    }
+                    refreshPersistentOverlay();
                 }, 120);
             }
 
@@ -1319,6 +1464,13 @@ enum CustomPlayerScript {
                 window.addEventListener('resize', scheduleUpdateOverlay, { passive: true });
                 document.addEventListener('DOMContentLoaded', scheduleUpdateOverlay, { once: true });
                 window.addEventListener('load', scheduleUpdateOverlay, { once: true });
+                if (IS_TOP_FRAME && !pollTimer) {
+                    pollTimer = setInterval(function() {
+                        if (!document.hidden && config.showFloatingButton) {
+                            refreshPersistentOverlay();
+                        }
+                    }, 1500);
+                }
             }
 
             bindMediaEvents();
