@@ -109,6 +109,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
         modalTransitionStyle = .crossDissolve
+        overrideUserInterfaceStyle = .dark
     }
 
     required init?(coder: NSCoder) { nil }
@@ -120,6 +121,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
+        controlsView.overrideUserInterfaceStyle = .dark
         view.backgroundColor = .black
         setupLayout()
         setupCallbacks()
@@ -810,6 +813,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.cancelAutoHide()
             CustomPlayerSettings.shared.presentForwardBufferDurationPrompt(
                 from: self,
+                userInterfaceStyle: .dark,
                 onSaved: { [weak self] seconds in
                     guard let self = self else { return }
                     self.playerItem?.preferredForwardBufferDuration = seconds
@@ -847,6 +851,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             guard let self = self else { return }
             let settingsVC = CustomPlayerSettingsViewController()
             let nav = UINavigationController(rootViewController: settingsVC)
+            nav.overrideUserInterfaceStyle = .dark
             nav.modalPresentationStyle = .pageSheet
             self.present(nav, animated: true)
         })
