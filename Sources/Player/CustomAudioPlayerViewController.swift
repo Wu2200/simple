@@ -1798,8 +1798,8 @@ final class CustomAudioPlayerViewController: UIViewController {
                 DownloadCoordinator.shared.startDownload(url: item.url, filename: filename)
             })
         }
-        let bufferSeconds = Int(CustomPlayerSettings.shared.forwardBufferDuration.rounded())
-        moreActions.append(UIAction(title: "缓存时间（\(bufferSeconds) 秒）", image: UIImage(systemName: "timer")) { [weak self] _ in
+        let bufferText = CustomPlayerSettings.formatForwardBufferMinutes(CustomPlayerSettings.shared.forwardBufferDuration)
+        moreActions.append(UIAction(title: "预载时间（\(bufferText)）", image: UIImage(systemName: "timer")) { [weak self] _ in
             guard let self = self else { return }
             CustomPlayerSettings.shared.presentForwardBufferDurationPrompt(
                 from: self,
@@ -1807,9 +1807,7 @@ final class CustomAudioPlayerViewController: UIViewController {
                     self?.rebuildAudioMenus()
                 },
                 onInvalid: { [weak self] in
-                    let minVal = Int(CustomPlayerSettings.minForwardBufferDuration.rounded())
-                    let maxVal = Int(CustomPlayerSettings.maxForwardBufferDuration.rounded())
-                    let tip = UIAlertController(title: "无效输入", message: "请输入 \(minVal)–\(maxVal) 之间的秒数。", preferredStyle: .alert)
+                    let tip = UIAlertController(title: "无效输入", message: "请输入 0.1–30 之间的分钟数。", preferredStyle: .alert)
                     tip.addAction(UIAlertAction(title: "好", style: .default))
                     self?.present(tip, animated: true)
                 }
