@@ -93,6 +93,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var userRequestedPiP = false
     private var isWaitingForManualPiP = false
     private var pipStartTimeoutWorkItem: DispatchWorkItem?
+    private var pipPendingStartWorkItem: DispatchWorkItem?
+    private var pipStartRetryCount = 0
     private var pathMonitor: NWPathMonitor?
     private var clockTimer: Timer?
     private var previousBatteryMonitoringEnabled = false
@@ -108,6 +110,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var pendingAutoSwitchToAudio = false
     private var isTransitioningOut = false
     private var didAutoRotateForCurrentItem = false
+    private var hasKnownPresentationSize = false
 
     // Zero-snap-back seek state
     private var pendingSeekTarget: TimeInterval?
@@ -322,6 +325,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         autoHideWorkItem?.cancel()
         seekFallbackWorkItem?.cancel()
         pipStartTimeoutWorkItem?.cancel()
+        pipPendingStartWorkItem?.cancel()
         stopStatusStripMonitoring()
         teardownPlayer()
     }
@@ -444,8 +448,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         if fullscreen {
             NSLayoutConstraint.deactivate(windowConstraints)
             NSLayoutConstraint.activate(fullscreenConstraints)
+            let isLandscape = currentItem.isLandscapePreferred || (!currentItem.isAudioOnly && hasKnownPresentationSize && currentVideoAspectRatio >= 1.0)
             let preferredMask: UIInterfaceOrientationMask? =
-                (CustomPlayerSettings.shared.autoRotateLandscape && currentItem.isLandscapePreferred && !didAutoRotateForCurrentItem)
+                (CustomPlayerSettings.shared.autoRotateLandscape && isLandscape && !didAutoRotateForCurrentItem)
                 ? .landscapeRight
                 : nil
             if preferredMask != nil {
@@ -470,10 +475,19 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.updateVideoShadowPath()
         }
 
+        let finish: (Bool) -> Void = { [weak self] _ in
+            guard let self = self, !self.isTransitioningOut else { return }
+            if fullscreen && self.isFullscreen {
+                // Re-notify UIKit after transition settles so physical rotation is never stuck on first entry.
+                CustomPlayerOrientationManager.notifyOrientationUpdate(in: self)
+            }
+        }
+
         if animated {
-            UIView.animate(withDuration: 0.30, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.25, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+            UIView.animate(withDuration: 0.30, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.25, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply, completion: finish)
         } else {
             apply()
+            finish(true)
         }
 
         refreshSystemChromeAppearance()
@@ -741,6 +755,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     @objc private func handleAppDidBecomeActive() {
         isAppInBackground = false
         updateNetworkSpeedSamplingState()
+        if !isTransitioningOut, playerItem?.status == .readyToPlay {
+            ensurePiPControllerPrepared()
+        }
     }
 
     @objc private func handleSettingsUpdated() {
@@ -810,6 +827,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         hasAppliedInitialSeek = false
         hasAutoSwitchedToAudio = false
         pendingAutoSwitchToAudio = false
+        didAutoRotateForCurrentItem = false
+        hasKnownPresentationSize = false
         currentDuration = currentItem.duration
         currentTime = 0
         currentRate = CustomPlayerSettings.shared.defaultRate
@@ -996,17 +1015,76 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func setupPiP() {
-        // Keep PiP controller torn down until the user explicitly taps the PiP button
-        // so returning to the Home screen (even in fullscreen) can never auto-start PiP.
         destroyPiPController()
         controlsView.pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
         controlsView.pipButton.isEnabled = true
         controlsView.pipButton.alpha = 1.0
     }
 
+    @discardableResult
+    private func ensurePiPControllerPrepared() -> AVPictureInPictureController? {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
+        guard !isAppInBackground, !isTransitioningOut else { return pipController }
+        if let existing = pipController {
+            return existing
+        }
+        guard let pip = AVPictureInPictureController(playerLayer: renderView.playerLayer) else {
+            return nil
+        }
+        pip.delegate = self
+        // Always disabled so swiping Home (even in fullscreen) can never auto-start PiP.
+        pip.canStartPictureInPictureAutomaticallyFromInline = false
+        pipController = pip
+        pipPossibleObservation?.invalidate()
+        pipPossibleObservation = pip.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.isWaitingForManualPiP, self.userRequestedPiP else { return }
+                if controller.isPictureInPicturePossible {
+                    self.scheduleManualPiPStart(on: controller, delay: 0.08)
+                }
+            }
+        }
+        return pip
+    }
+
+    private func scheduleManualPiPStart(on controller: AVPictureInPictureController, delay: TimeInterval) {
+        pipPendingStartWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self, weak controller] in
+            guard let self = self, let controller = controller,
+                  self.isWaitingForManualPiP, self.userRequestedPiP, !self.isTransitioningOut,
+                  controller === self.pipController,
+                  controller.isPictureInPicturePossible else { return }
+            self.isWaitingForManualPiP = false
+            self.pipStartTimeoutWorkItem?.cancel()
+            self.pipStartTimeoutWorkItem = nil
+            self.pipPendingStartWorkItem = nil
+            controller.startPictureInPicture()
+        }
+        pipPendingStartWorkItem = work
+        if delay <= 0 {
+            DispatchQueue.main.async(execute: work)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func schedulePiPStartTimeout() {
+        pipStartTimeoutWorkItem?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isWaitingForManualPiP else { return }
+            self.destroyPiPController()
+            self.controlsView.showHUD(iconName: "pip.enter", text: "当前暂不支持画中画", progress: nil, autoHideAfter: 1.2)
+        }
+        pipStartTimeoutWorkItem = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: timeout)
+    }
+
     private func destroyPiPController() {
         pipStartTimeoutWorkItem?.cancel()
         pipStartTimeoutWorkItem = nil
+        pipPendingStartWorkItem?.cancel()
+        pipPendingStartWorkItem = nil
+        pipStartRetryCount = 0
         isWaitingForManualPiP = false
         pipPossibleObservation?.invalidate()
         pipPossibleObservation = nil
@@ -1042,6 +1120,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                         return
                     }
                     self.applyInitialResumeSeekIfNeeded()
+                    self.ensurePiPControllerPrepared()
                     self.controlsView.updatePlayingState(isPlaying: player.rate > 0, isBuffering: false)
                     self.scheduleAutoHide()
                 case .failed:
@@ -1058,6 +1137,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 guard let self = self else { return }
                 let size = item.presentationSize
                 if size.width > 0 && size.height > 0 {
+                    self.hasKnownPresentationSize = true
                     let ratio = min(max(size.width / size.height, 0.56), 2.1)
                     if abs(ratio - self.currentVideoAspectRatio) > 0.08 {
                         self.currentVideoAspectRatio = ratio
@@ -1314,43 +1394,22 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             return
         }
 
+        let wasCold = (pipController == nil)
         userRequestedPiP = true
         isWaitingForManualPiP = true
-        if pipController == nil {
-            guard let pip = AVPictureInPictureController(playerLayer: renderView.playerLayer) else {
-                userRequestedPiP = false
-                isWaitingForManualPiP = false
-                return
-            }
-            pip.delegate = self
-            pip.canStartPictureInPictureAutomaticallyFromInline = false
-            pipController = pip
-            pipPossibleObservation?.invalidate()
-            pipPossibleObservation = pip.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
-                DispatchQueue.main.async {
-                    guard let self = self, self.isWaitingForManualPiP, self.userRequestedPiP else { return }
-                    if controller.isPictureInPicturePossible {
-                        self.isWaitingForManualPiP = false
-                        self.pipStartTimeoutWorkItem?.cancel()
-                        self.pipStartTimeoutWorkItem = nil
-                        controller.startPictureInPicture()
-                    }
-                }
-            }
-        } else if let pip = pipController, pip.isPictureInPicturePossible {
+        pipStartRetryCount = 0
+        guard let pip = ensurePiPControllerPrepared() else {
+            userRequestedPiP = false
             isWaitingForManualPiP = false
-            pip.startPictureInPicture()
             return
         }
 
-        pipStartTimeoutWorkItem?.cancel()
-        let timeout = DispatchWorkItem { [weak self] in
-            guard let self = self, self.isWaitingForManualPiP else { return }
-            self.destroyPiPController()
-            self.controlsView.showHUD(iconName: "pip.enter", text: "当前暂不支持画中画", progress: nil, autoHideAfter: 1.2)
+        if pip.isPictureInPicturePossible {
+            scheduleManualPiPStart(on: pip, delay: wasCold ? 0.08 : 0)
+            return
         }
-        pipStartTimeoutWorkItem = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: timeout)
+
+        schedulePiPStartTimeout()
     }
 
     private func dismissMenusAndPresented(completion: @escaping () -> Void) {
@@ -1944,10 +2003,42 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        pipStartTimeoutWorkItem?.cancel()
+        pipStartTimeoutWorkItem = nil
+        pipPendingStartWorkItem?.cancel()
+        pipPendingStartWorkItem = nil
+        pipStartRetryCount = 0
+        isWaitingForManualPiP = false
         controlsView.updatePiPIcon(isActive: true)
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: Error
+    ) {
+        pipPendingStartWorkItem?.cancel()
+        pipPendingStartWorkItem = nil
+        guard pictureInPictureController === pipController else { return }
+        if userRequestedPiP && !isAppInBackground && !isTransitioningOut && pipStartRetryCount < 1 {
+            pipStartRetryCount += 1
+            isWaitingForManualPiP = true
+            if pictureInPictureController.isPictureInPicturePossible {
+                scheduleManualPiPStart(on: pictureInPictureController, delay: 0.25)
+            } else {
+                schedulePiPStartTimeout()
+            }
+            return
+        }
+        destroyPiPController()
+        controlsView.showHUD(iconName: "pip.enter", text: "画中画启动失败，请重试", progress: nil, autoHideAfter: 1.2)
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         destroyPiPController()
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isAppInBackground, !self.isTransitioningOut,
+                  self.playerItem?.status == .readyToPlay else { return }
+            self.ensurePiPControllerPrepared()
+        }
     }
 }
