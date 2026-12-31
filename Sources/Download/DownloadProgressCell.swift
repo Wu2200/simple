@@ -124,9 +124,13 @@ final class DownloadProgressCell: UITableViewCell {
             retryButton.isHidden = true
 
             let percent = Int(item.progress * 100)
-            let writtenStr = ByteCountFormatter.string(fromByteCount: item.writtenBytes, countStyle: .file)
-            let totalStr = item.totalBytes > 0 ? ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file) : ""
-            detailLabel.text = totalStr.isEmpty ? "\(writtenStr) • \(percent)%" : "\(writtenStr)/\(totalStr) • \(percent)%"
+            if let statusText = item.statusText, !statusText.isEmpty, item.totalBytes == 0 && item.writtenBytes == 0 {
+                detailLabel.text = statusText
+            } else {
+                let writtenStr = ByteCountFormatter.string(fromByteCount: item.writtenBytes, countStyle: .file)
+                let totalStr = item.totalBytes > 0 ? ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file) : ""
+                detailLabel.text = totalStr.isEmpty ? "\(writtenStr) • \(percent)%" : "\(writtenStr)/\(totalStr) • \(percent)%"
+            }
         }
     }
 }
