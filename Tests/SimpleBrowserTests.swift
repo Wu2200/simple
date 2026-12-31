@@ -2253,4 +2253,109 @@ final class SimpleBrowserTests: XCTestCase {
         let formattedGeneric = HLSDownloadManager.formatNetworkError(genericErr)
         XCTAssertTrue(formattedGeneric.localizedDescription.contains("-11800"))
     }
+
+    func testHLSTSDemuxerAndMuxHelpers() {
+        // Test Annex-B NALU splitting (both 4-byte and 3-byte start codes)
+        let sps = Data([0x67, 0x42, 0x00, 0x1E])
+        let pps = Data([0x68, 0xCE, 0x38, 0x80])
+        let idr = Data([0x65, 0x88, 0x84, 0x21])
+        var annexB = Data([0x00, 0x00, 0x00, 0x01])
+        annexB.append(sps)
+        annexB.append(contentsOf: [0x00, 0x00, 0x01])
+        annexB.append(pps)
+        annexB.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+        annexB.append(idr)
+
+        let nalus = HLSTSDemuxer.splitAnnexBNALUs(annexB)
+        XCTAssertEqual(nalus.count, 3)
+        XCTAssertEqual(nalus[0], sps)
+        XCTAssertEqual(nalus[1], pps)
+        XCTAssertEqual(nalus[2], idr)
+
+        // Test ADTS AAC frame parsing (7-byte header + 4-byte payload = 11 bytes, 44100Hz, stereo, AAC-LC)
+        let rawAAC = Data([0x21, 0x10, 0x04, 0x60])
+        let adtsFrame = Data([
+            0xFF, 0xF1, 0x50, 0x80, 0x01, 0x7F, 0xFC
+        ]) + rawAAC
+        let adtsParsed = HLSTSDemuxer.parseADTSFrames(adtsFrame)
+        XCTAssertEqual(adtsParsed.count, 1)
+        XCTAssertEqual(adtsParsed[0].sampleRate, 44100)
+        XCTAssertEqual(adtsParsed[0].channelCount, 2)
+        XCTAssertEqual(adtsParsed[0].audioObjectType, 2)
+        XCTAssertEqual(adtsParsed[0].payload, rawAAC)
+
+        // Test ESDS magic cookie structure (27 bytes total for 2-byte ASC)
+        let cookie = HLSTSDemuxer.buildESDSMagicCookie(audioObjectType: 2, sampleRateIndex: 4, channelConfig: 2)
+        XCTAssertEqual(cookie.count, 27)
+        XCTAssertEqual(cookie[0], 0x03)
+        XCTAssertEqual(cookie[1], 0x19)
+        XCTAssertEqual(cookie[5], 0x04)
+        XCTAssertEqual(cookie[6], 0x11)
+        XCTAssertEqual(cookie[20], 0x05)
+        XCTAssertEqual(cookie[21], 0x02)
+        XCTAssertEqual(cookie[22], 0x12)
+        XCTAssertEqual(cookie[23], 0x10)
+        XCTAssertEqual(cookie[24], 0x06)
+
+        // Helper to wrap payload in a 188-byte MPEG-TS packet
+        func makeTSPacket(pid: UInt16, pusi: Bool, payload: Data) -> Data {
+            var pkt = Data([
+                0x47,
+                UInt8((pusi ? 0x40 : 0x00) | Int((pid >> 8) & 0x1F)),
+                UInt8(pid & 0xFF),
+                0x10
+            ])
+            pkt.append(payload)
+            if pkt.count < 188 {
+                pkt.append(Data(repeating: 0xFF, count: 188 - pkt.count))
+            }
+            return pkt.prefix(188)
+        }
+
+        func makePES(streamID: UInt8, pts90k: Int64, payload: Data) -> Data {
+            let p0 = UInt8(0x21 | (((pts90k >> 30) & 0x07) << 1))
+            let p1 = UInt8((pts90k >> 22) & 0xFF)
+            let p2 = UInt8(0x01 | (((pts90k >> 15) & 0x7F) << 1))
+            let p3 = UInt8((pts90k >> 7) & 0xFF)
+            let p4 = UInt8(0x01 | ((pts90k & 0x7F) << 1))
+            var pes = Data([0x00, 0x00, 0x01, streamID, 0x00, 0x00, 0x80, 0x80, 0x05, p0, p1, p2, p3, p4])
+            pes.append(payload)
+            return pes
+        }
+
+        var tsStream = Data()
+        // PAT -> PMT PID 0x1000
+        tsStream.append(makeTSPacket(pid: 0x0000, pusi: true, payload: Data([
+            0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
+            0x00, 0x01, 0xF0, 0x00,
+            0x00, 0x00, 0x00, 0x00
+        ])))
+        // PMT -> H.264 video PID 0x0100, AAC audio PID 0x0101
+        tsStream.append(makeTSPacket(pid: 0x1000, pusi: true, payload: Data([
+            0x00, 0x02, 0xB0, 0x17, 0x00, 0x01, 0xC1, 0x00, 0x00,
+            0xE1, 0x00, 0xF0, 0x00,
+            0x1B, 0xE1, 0x00, 0xF0, 0x00,
+            0x0F, 0xE1, 0x01, 0xF0, 0x00,
+            0x00, 0x00, 0x00, 0x00
+        ])))
+        tsStream.append(makeTSPacket(pid: 0x0100, pusi: true, payload: makePES(streamID: 0xE0, pts90k: 90_000, payload: annexB)))
+        tsStream.append(makeTSPacket(pid: 0x0101, pusi: true, payload: makePES(streamID: 0xC0, pts90k: 90_000, payload: adtsFrame)))
+
+        let demux = HLSTSDemuxer()
+        _ = demux.feedSegment(tsStream)
+        let flushed = demux.flush()
+        XCTAssertEqual(demux.pmtPID, 0x1000)
+        XCTAssertEqual(demux.videoPID, 0x0100)
+        XCTAssertEqual(demux.audioPID, 0x0101)
+        XCTAssertEqual(demux.videoCodec, .h264)
+        XCTAssertEqual(demux.h264SPS, sps)
+        XCTAssertEqual(demux.h264PPS, pps)
+        XCTAssertEqual(flushed.video.count, 1)
+        XCTAssertTrue(flushed.video[0].isKeyframe)
+        XCTAssertEqual(flushed.video[0].pts90k, 90_000)
+        XCTAssertEqual(flushed.video[0].payload, Data([0x00, 0x00, 0x00, 0x04]) + idr)
+        XCTAssertEqual(flushed.audio.count, 1)
+        XCTAssertEqual(flushed.audio[0].pts90k, 90_000)
+        XCTAssertEqual(flushed.audio[0].payload, rawAAC)
+    }
 }
