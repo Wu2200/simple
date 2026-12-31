@@ -352,13 +352,41 @@ final class CustomPlayerSettings {
         static let miniAudioBarPosY = "simple_custom_player_mini_audio_pos_y_v1"
     }
 
-    static let defaultForwardBufferDuration: Double = 30
-    static let minForwardBufferDuration: Double = 1
-    static let maxForwardBufferDuration: Double = 600
+    static let defaultForwardBufferDuration: Double = 60
+    static let minForwardBufferMinutes: Double = 0.1
+    static let maxForwardBufferMinutes: Double = 30
+    static let minForwardBufferDuration: Double = minForwardBufferMinutes * 60
+    static let maxForwardBufferDuration: Double = maxForwardBufferMinutes * 60
 
     static func sanitizedForwardBufferDuration(_ value: Double) -> Double {
         guard value.isFinite, value > 0 else { return defaultForwardBufferDuration }
         return min(max(value.rounded(), minForwardBufferDuration), maxForwardBufferDuration)
+    }
+
+    static func formatForwardBufferMinutesNumber(_ seconds: Double) -> String {
+        let mins = sanitizedForwardBufferDuration(seconds) / 60.0
+        if abs(mins - mins.rounded()) < 0.05 {
+            return String(format: "%.0f", mins.rounded())
+        }
+        return String(format: "%.1f", mins)
+    }
+
+    static func formatForwardBufferMinutes(_ seconds: Double) -> String {
+        "\(formatForwardBufferMinutesNumber(seconds)) 分钟"
+    }
+
+    static func parseForwardBufferMinutes(_ raw: String?) -> Double? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "，", with: ".")
+                .replacingOccurrences(of: ",", with: "."),
+              !trimmed.isEmpty,
+              let parsed = Double(trimmed),
+              parsed.isFinite,
+              parsed >= minForwardBufferMinutes,
+              parsed <= maxForwardBufferMinutes else {
+            return nil
+        }
+        return (parsed * 60.0).rounded()
     }
 
     static func parseForwardBufferDuration(_ raw: String?) -> Double? {
@@ -514,37 +542,37 @@ final class CustomPlayerSettings {
         onInvalid: (() -> Void)? = nil,
         onCancel: (() -> Void)? = nil
     ) {
-        let current = Int(forwardBufferDuration.rounded())
-        let defaultVal = Int(Self.defaultForwardBufferDuration.rounded())
-        let minVal = Int(Self.minForwardBufferDuration.rounded())
-        let maxVal = Int(Self.maxForwardBufferDuration.rounded())
+        let currentText = Self.formatForwardBufferMinutesNumber(forwardBufferDuration)
+        let defaultText = Self.formatForwardBufferMinutes(Self.defaultForwardBufferDuration)
+        let minText = "0.1"
+        let maxText = "30"
 
         let alert = UIAlertController(
-            title: "设置缓存时间",
-            message: "预缓冲时长范围为 \(minVal)–\(maxVal) 秒（默认 \(defaultVal) 秒），保存后会立即生效。",
+            title: "设置预载时间",
+            message: "预载时长范围为 \(minText)–\(maxText) 分钟（默认 \(defaultText)），保存后会立即生效。",
             preferredStyle: .alert
         )
         if let style = userInterfaceStyle {
             alert.overrideUserInterfaceStyle = style
         }
         alert.addTextField { textField in
-            textField.text = "\(current)"
-            textField.placeholder = "输入秒数（\(minVal)–\(maxVal)）"
-            textField.keyboardType = .numberPad
+            textField.text = currentText
+            textField.placeholder = "输入分钟数（\(minText)–\(maxText)）"
+            textField.keyboardType = .decimalPad
             textField.clearButtonMode = .whileEditing
         }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
             onCancel?()
         })
-        if current != defaultVal {
-            alert.addAction(UIAlertAction(title: "恢复默认（\(defaultVal) 秒）", style: .default) { [weak self] _ in
+        if abs(forwardBufferDuration - Self.defaultForwardBufferDuration) >= 1 {
+            alert.addAction(UIAlertAction(title: "恢复默认（\(defaultText)）", style: .default) { [weak self] _ in
                 self?.forwardBufferDuration = Self.defaultForwardBufferDuration
                 onSaved?(Self.defaultForwardBufferDuration)
             })
         }
         alert.addAction(UIAlertAction(title: "确定", style: .default) { [weak self, weak alert] _ in
             let raw = alert?.textFields?.first?.text
-            guard let parsed = Self.parseForwardBufferDuration(raw) else {
+            guard let parsed = Self.parseForwardBufferMinutes(raw) else {
                 onInvalid?()
                 return
             }
