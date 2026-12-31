@@ -1989,4 +1989,10 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertNil(CustomPlayerMediaItem.effectiveBufferedEnd(ranges: invalid, playhead: 0))
         XCTAssertEqual(CustomPlayerMediaItem.bufferedDurationAhead(ranges: invalid, playhead: 0), 0)
     }
+
+    func testSeekSafetyTimeoutAndToleranceConstants() {
+        XCTAssertGreaterThanOrEqual(CustomPlayerMediaItem.seekSafetyTimeout, 12.0)
+        XCTAssertEqual(CustomPlayerMediaItem.seekSafetyTimeout, 15.0)
+        XCTAssertEqual(CustomPlayerMediaItem.seekLandingTolerance, 0.75)
+    }
 }
