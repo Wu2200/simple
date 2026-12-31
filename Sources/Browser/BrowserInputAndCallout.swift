@@ -205,6 +205,9 @@ extension BrowserViewController {
             if PerformanceDebugManager.shared.isTouchInDebugUI(touch) {
                 return false
             }
+            if let videoVC = activeVideoPlayerVC, touch.view?.isDescendant(of: videoVC.view) == true {
+                return false
+            }
             guard addressField.isFirstResponder || homeSearchField.isFirstResponder else {
                 return false
             }
