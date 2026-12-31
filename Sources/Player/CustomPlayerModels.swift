@@ -55,6 +55,21 @@ struct CustomPlayerMediaItem: Equatable {
 
     static let minSniffedVideoShortEdge: CGFloat = 481
 
+    static func isSameActivePlayback(
+        existingTabID: UUID?,
+        existingURL: URL?,
+        existingFailed: Bool,
+        requestedTabID: UUID,
+        requestedURL: URL
+    ) -> Bool {
+        guard !existingFailed,
+              existingTabID == requestedTabID,
+              existingURL == requestedURL else {
+            return false
+        }
+        return true
+    }
+
     static func isPreviewURL(_ url: URL) -> Bool {
         let host = (url.host ?? "").lowercased()
         if !host.isEmpty {
