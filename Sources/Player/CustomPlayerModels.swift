@@ -312,7 +312,7 @@ final class CustomPlayerSettings {
         static let defaultRate = "simple_custom_player_default_rate_v1"
         static let longPressRate = "simple_custom_player_long_press_rate_v1"
         static let rememberProgress = "simple_custom_player_remember_progress_v1"
-        static let autoRotateLandscape = "simple_custom_player_auto_rotate_landscape_v1"
+        static let autoRotateLandscape = "simple_custom_player_auto_rotate_landscape_v2"
         static let syncProgressBack = "simple_custom_player_sync_progress_back_v1"
     }
 
@@ -388,7 +388,7 @@ final class CustomPlayerSettings {
     }
 
     var autoRotateLandscape: Bool {
-        get { defaults.object(forKey: Keys.autoRotateLandscape) as? Bool ?? true }
+        get { defaults.object(forKey: Keys.autoRotateLandscape) as? Bool ?? false }
         set {
             defaults.set(newValue, forKey: Keys.autoRotateLandscape)
             notifyChanged()
@@ -1038,7 +1038,7 @@ enum CustomPlayerScript {
                 if (!document.documentElement) return null;
                 overlayHost = document.createElement('div');
                 overlayHost.setAttribute('data-simple-player-host', '1');
-                overlayHost.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;display:none;top:0;left:0;width:0;height:0;';
+                overlayHost.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;display:none;left:14px;bottom:20px;width:auto;height:auto;';
                 var shadow = overlayHost.attachShadow ? overlayHost.attachShadow({ mode: 'open' }) : overlayHost;
                 var style = document.createElement('style');
                 style.textContent =
@@ -1096,38 +1096,19 @@ enum CustomPlayerScript {
                     return;
                 }
                 var isAudio = detectKind(el, srcInfo ? srcInfo.url : perfFallback.url, srcInfo ? srcInfo.mimeType : '', perfFallback ? perfFallback.kind : '') === 'audio';
-                var vw = window.innerWidth || document.documentElement.clientWidth || 390;
-                var vh = window.innerHeight || document.documentElement.clientHeight || 844;
-                var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0, top: 0, bottom: 0, right: vw };
-
-                var leftPos = vw - 86;
-                var topPos = vh - 110;
-                if (!isAudio) {
-                    if (rect.width < 140 || rect.height < 80 || rect.bottom < 40 || rect.top > vh - 40) {
-                        hideOverlay();
-                        return;
-                    }
-                    var rightEdge = Math.min(rect.right, vw);
-                    var topEdge = Math.max(rect.top, 8);
-                    leftPos = Math.max(8, rightEdge - 88);
-                    topPos = Math.min(vh - 44, topEdge + 10);
-                } else if (rect.width >= 100 && rect.height >= 28 && rect.bottom > 20 && rect.top < vh - 20) {
-                    leftPos = Math.max(8, Math.min(rect.right, vw) - 78);
-                    topPos = Math.max(12, Math.min(vh - 48, rect.top + 8));
-                }
-
                 var host = ensureOverlay(isAudio);
                 if (!host) return;
                 trackedMedia = el;
                 host.style.display = 'block';
-                host.style.left = Math.round(leftPos) + 'px';
-                host.style.top = Math.round(topPos) + 'px';
+                host.style.left = '14px';
+                host.style.top = 'auto';
+                host.style.bottom = '20px';
                 if (hideTimer) clearTimeout(hideTimer);
                 hideTimer = setTimeout(function() {
                     if (trackedMedia && trackedMedia.paused) {
                         hideOverlay();
                     }
-                }, 4800);
+                }, 5500);
             }
 
             function scheduleUpdateOverlay() {
