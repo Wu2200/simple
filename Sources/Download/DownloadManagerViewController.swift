@@ -8,6 +8,7 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         let dateString: String
         let date: Date
         let isDirectory: Bool
+        let offlineHLSRecord: OfflineHLSAssetRecord?
     }
 
     private var currentDirectory: URL
@@ -43,6 +44,7 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         NotificationCenter.default.addObserver(self, selector: #selector(handleTasksChanged), name: NSNotification.Name("DownloadFinishedNotification"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleTasksChanged), name: NSNotification.Name("DownloadFailedNotification"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleTasksChanged), name: NSNotification.Name("ActiveDownloadTasksChangedNotification"), object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleTasksChanged), name: HLSDownloadManager.offlineAssetsChangedNotification, object: nil)
 
         loadDownloadedFiles()
     }
@@ -113,7 +115,27 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
                     sizeString: sizeStr,
                     dateString: dateStr,
                     date: date,
-                    isDirectory: isDir
+                    isDirectory: isDir,
+                    offlineHLSRecord: nil
+                ))
+            }
+        }
+
+        if currentDirectory == DownloadCoordinator.getDownloadsDirectory() {
+            for record in DownloadCoordinator.shared.offlineHLSAssets {
+                guard let resolvedURL = DownloadCoordinator.shared.resolveOfflineHLSAssetURL(record) else { continue }
+                let sizeStr = record.sizeBytes > 0
+                    ? ByteCountFormatter.string(fromByteCount: record.sizeBytes, countStyle: .file)
+                    : ""
+                let label = record.isAudioOnly ? "HLS 离线音频" : "HLS 离线视频"
+                list.append(DownloadedItem(
+                    name: record.title,
+                    url: resolvedURL,
+                    sizeString: sizeStr.isEmpty ? label : "\(label) • \(sizeStr)",
+                    dateString: df.string(from: record.createdAt),
+                    date: record.createdAt,
+                    isDirectory: false,
+                    offlineHLSRecord: record
                 ))
             }
         }
@@ -125,13 +147,20 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
 
     @objc private func handleClearAll() {
         guard !files.isEmpty else { return }
-        let alert = UIAlertController(title: "清空下载文件", message: "确定要删除当前目录下的所有文件及解压文件夹吗？", preferredStyle: .alert)
+        let isRoot = (currentDirectory == DownloadCoordinator.getDownloadsDirectory())
+        let message = isRoot
+            ? "确定要删除当前目录下的所有文件、解压文件夹及离线视频吗？"
+            : "确定要删除当前目录下的所有文件及解压文件夹吗？"
+        let alert = UIAlertController(title: "清空下载文件", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
             let fm = FileManager.default
-            for f in self.files {
+            for f in self.files where f.offlineHLSRecord == nil {
                 try? fm.removeItem(at: f.url)
+            }
+            if isRoot {
+                DownloadCoordinator.shared.clearAllOfflineHLSAssets()
             }
             self.loadDownloadedFiles()
         })
@@ -191,7 +220,10 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         content.text = item.name
         content.secondaryText = "\(item.sizeString) • \(item.dateString)"
 
-        if item.isDirectory {
+        if let hlsRecord = item.offlineHLSRecord {
+            content.image = UIImage(systemName: hlsRecord.isAudioOnly ? "headphones" : "film.fill")
+            content.imageProperties.tintColor = .systemIndigo
+        } else if item.isDirectory {
             content.image = UIImage(systemName: "folder.fill")
             content.imageProperties.tintColor = .systemYellow
         } else if isArchive {
@@ -219,6 +251,11 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         guard indexPath.row < files.count else { return }
         let item = files[indexPath.row]
 
+        if item.offlineHLSRecord != nil {
+            playDownloadedMedia(item)
+            return
+        }
+
         if item.isDirectory {
             let subVC = DownloadManagerViewController(directoryURL: item.url)
             navigationController?.pushViewController(subVC, animated: true)
@@ -244,6 +281,32 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
 
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             var actions: [UIAction] = []
+
+            if file.offlineHLSRecord != nil {
+                actions.append(UIAction(
+                    title: "播放",
+                    image: UIImage(systemName: "play.fill")
+                ) { _ in
+                    self?.playDownloadedMedia(file)
+                })
+                actions.append(UIAction(
+                    title: "删除",
+                    image: UIImage(systemName: "trash"),
+                    attributes: .destructive
+                ) { _ in
+                    self?.deleteFile(file)
+                })
+                return UIMenu(title: file.name, children: actions)
+            }
+
+            if !file.isDirectory && CustomPlayerMediaItem.isPlayableLocalMedia(url: file.url) {
+                actions.append(UIAction(
+                    title: "使用内置播放器播放",
+                    image: UIImage(systemName: "play.circle")
+                ) { _ in
+                    self?.playDownloadedMedia(file)
+                })
+            }
 
             if isArchive {
                 let unzipAction = UIAction(
@@ -290,6 +353,12 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         let sheet = UIAlertController(title: file.name, message: nil, preferredStyle: .actionSheet)
         let ext = file.url.pathExtension.lowercased()
         let isArchive = (ext == "zip" || ext == "gz")
+
+        if !file.isDirectory && CustomPlayerMediaItem.isPlayableLocalMedia(url: file.url) {
+            sheet.addAction(UIAlertAction(title: "使用内置播放器播放", style: .default) { [weak self] _ in
+                self?.playDownloadedMedia(file)
+            })
+        }
 
         if isArchive {
             sheet.addAction(UIAlertAction(title: "解压", style: .default) { [weak self] _ in
@@ -436,8 +505,65 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         }
     }
 
+    private func playDownloadedMedia(_ file: DownloadedItem) {
+        let mediaItem: CustomPlayerMediaItem
+        if let record = file.offlineHLSRecord {
+            guard let resolvedURL = DownloadCoordinator.shared.resolveOfflineHLSAssetURL(record) else {
+                showToastNotice("未找到离线缓存文件")
+                loadDownloadedFiles()
+                return
+            }
+            mediaItem = record.makeMediaItem(resolvedURL: resolvedURL)
+        } else {
+            let ext = file.url.pathExtension.lowercased()
+            let isAudio = CustomPlayerMediaItem.audioExtensions.contains(ext)
+            mediaItem = CustomPlayerMediaItem(
+                url: file.url,
+                title: file.url.deletingPathExtension().lastPathComponent,
+                pageURL: nil,
+                referer: nil,
+                origin: nil,
+                posterURL: nil,
+                initialTime: 0,
+                duration: 0,
+                width: 0,
+                height: 0,
+                sourceIndex: 0,
+                isLive: false,
+                userAgent: nil,
+                customHeaders: [:],
+                mediaKind: isAudio ? .audio : .video,
+                artist: nil,
+                album: nil,
+                pageTheme: .light
+            )
+        }
+
+        let presenter = navigationController?.presentingViewController ?? presentingViewController
+        if let browserVC = presenter as? BrowserViewController {
+            dismiss(animated: true) {
+                browserVC.presentDownloadedMedia(item: mediaItem)
+            }
+            return
+        }
+
+        if mediaItem.isAudioOnly {
+            AudioPlaybackManager.shared.play(item: mediaItem, candidates: [mediaItem], ownerTabID: UUID())
+            let audioVC = CustomAudioPlayerViewController()
+            present(audioVC, animated: true)
+        } else {
+            let playerVC = CustomVideoPlayerViewController(item: mediaItem, candidates: [mediaItem], ownerTabID: UUID())
+            playerVC.modalPresentationStyle = .fullScreen
+            present(playerVC, animated: true)
+        }
+    }
+
     private func deleteFile(_ file: DownloadedItem) {
-        try? FileManager.default.removeItem(at: file.url)
+        if let record = file.offlineHLSRecord {
+            DownloadCoordinator.shared.deleteOfflineHLSAsset(id: record.id)
+        } else {
+            try? FileManager.default.removeItem(at: file.url)
+        }
         loadDownloadedFiles()
     }
 
@@ -469,6 +595,16 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
             completion(true)
         }
         contextualActions.append(deleteAction)
+
+        if file.offlineHLSRecord != nil {
+            let playAction = UIContextualAction(style: .normal, title: "播放") { [weak self] _, _, completion in
+                self?.playDownloadedMedia(file)
+                completion(true)
+            }
+            playAction.backgroundColor = .systemIndigo
+            contextualActions.append(playAction)
+            return UISwipeActionsConfiguration(actions: contextualActions)
+        }
 
         let shareAction = UIContextualAction(style: .normal, title: "分享") { [weak self] _, _, completion in
             let cell = self?.tableView.cellForRow(at: indexPath) ?? self?.view ?? UIView()
