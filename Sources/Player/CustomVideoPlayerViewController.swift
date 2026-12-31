@@ -27,7 +27,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private let cookieHeaderProvider: ((URL, @escaping (String?) -> Void) -> Void)?
     var onCloseSyncTime: ((TimeInterval) -> Void)?
-    var onSwitchToAudioMode: ((CustomPlayerMediaItem, [CustomPlayerMediaItem]) -> Void)?
+    var onSwitchToAudioMode: ((CustomPlayerMediaItem, [CustomPlayerMediaItem]) -> Void)? {
+        didSet {
+            if isViewLoaded { rebuildMenus() }
+        }
+    }
 
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
@@ -125,9 +129,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         _ = volumeSlider
 
         controlsView.updateSpeedTitle(currentRate)
-        controlsView.updateSkipIcons(seconds: CustomPlayerSettings.shared.skipSeconds)
         controlsView.updateSourceListVisibility(count: candidates.count)
         controlsView.setControlsVisible(true, animated: false)
+        rebuildMenus()
 
         loadCurrentItem()
     }
@@ -195,16 +199,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.onTogglePlay = { [weak self] in
             self?.togglePlayPause()
         }
-        controlsView.onSeekBackward = { [weak self] in
-            guard let self = self else { return }
-            let skip = CustomPlayerSettings.shared.skipSeconds
-            self.seekBy(seconds: -skip, showRipple: true)
-        }
-        controlsView.onSeekForward = { [weak self] in
-            guard let self = self else { return }
-            let skip = CustomPlayerSettings.shared.skipSeconds
-            self.seekBy(seconds: skip, showRipple: true)
-        }
         controlsView.onToggleAspect = { [weak self] in
             self?.toggleAspectMode()
         }
@@ -213,15 +207,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
         controlsView.onTogglePiP = { [weak self] in
             self?.togglePiP()
-        }
-        controlsView.onSelectSpeed = { [weak self] in
-            self?.presentSpeedPicker()
-        }
-        controlsView.onSelectSourceList = { [weak self] in
-            self?.presentSourcePicker()
-        }
-        controlsView.onMoreActions = { [weak self] sourceView in
-            self?.presentMoreActions(from: sourceView)
         }
         controlsView.onToggleLock = { [weak self] in
             guard let self = self else { return }
@@ -318,7 +303,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     @objc private func handleSettingsUpdated() {
-        controlsView.updateSkipIcons(seconds: CustomPlayerSettings.shared.skipSeconds)
+        rebuildMenus()
     }
 
     @objc private func handlePlaybackDidEnd(_ notification: Notification) {
@@ -377,6 +362,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.updateSourceListVisibility(count: candidates.count)
         controlsView.setAudioModeSuggestionVisible(false)
         controlsView.hideError()
+        rebuildMenus()
         controlsView.loadingIndicator.startAnimating()
         controlsView.updatePlayingState(isPlaying: false, isBuffering: true)
         controlsView.slider.value = 0
@@ -766,40 +752,110 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
-    // MARK: - Pickers & Menus
+    // MARK: - Native Pull-Down Menus
 
-    private func presentSpeedPicker() {
-        cancelAutoHide()
-        let alert = UIAlertController(title: "播放倍速", message: nil, preferredStyle: .actionSheet)
-        for rate in availableRates {
+    private func rebuildMenus() {
+        rebuildMoreMenu()
+        rebuildSpeedMenu()
+        rebuildSourceMenu()
+    }
+
+    private func rebuildMoreMenu() {
+        var actions: [UIAction] = []
+
+        if onSwitchToAudioMode != nil {
+            actions.append(UIAction(
+                title: "以纯音频模式播放",
+                image: UIImage(systemName: "headphones")
+            ) { [weak self] _ in
+                self?.switchToAudioPlayer()
+            })
+        }
+
+        actions.append(UIAction(
+            title: "拷贝播放链接",
+            image: UIImage(systemName: "doc.on.doc")
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            UIPasteboard.general.string = self.currentItem.url.absoluteString
+            self.controlsView.showHUD(iconName: "doc.on.doc", text: "已拷贝链接", progress: nil, autoHideAfter: 1.0)
+            self.scheduleAutoHide()
+        })
+
+        if !currentItem.isLikelyHLS && currentItem.url.scheme?.lowercased().hasPrefix("http") == true {
+            actions.append(UIAction(
+                title: "下载视频文件",
+                image: UIImage(systemName: "arrow.down.circle")
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                let ext = self.currentItem.url.pathExtension.isEmpty ? "mp4" : self.currentItem.url.pathExtension
+                let safeTitle = self.currentItem.title
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: ":", with: "_")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let filename = safeTitle.isEmpty ? "video.\(ext)" : (safeTitle.lowercased().hasSuffix(".\(ext.lowercased())") ? safeTitle : "\(safeTitle).\(ext)")
+                DownloadCoordinator.shared.startDownload(url: self.currentItem.url, filename: filename)
+                self.controlsView.showHUD(iconName: "arrow.down.circle", text: "已加入下载", progress: nil, autoHideAfter: 1.1)
+                self.scheduleAutoHide()
+            })
+        }
+
+        actions.append(UIAction(
+            title: "播放器设置",
+            image: UIImage(systemName: "slider.horizontal.3")
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            let settingsVC = CustomPlayerSettingsViewController()
+            let nav = UINavigationController(rootViewController: settingsVC)
+            nav.modalPresentationStyle = .pageSheet
+            self.present(nav, animated: true)
+        })
+
+        actions.append(UIAction(
+            title: "返回原网页继续播放",
+            image: UIImage(systemName: "safari")
+        ) { [weak self] _ in
+            self?.closePlayer()
+        })
+
+        controlsView.moreButton.menu = UIMenu(children: actions)
+    }
+
+    private func rebuildSpeedMenu() {
+        let actions = availableRates.map { rate -> UIAction in
             let formatted = abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
-            let title = abs(rate - currentRate) < 0.01 ? "\(formatted)（当前）" : formatted
-            alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+            let isSelected = abs(rate - currentRate) < 0.01
+            return UIAction(
+                title: formatted,
+                state: isSelected ? .on : .off
+            ) { [weak self] _ in
                 guard let self = self else { return }
                 self.currentRate = rate
                 self.controlsView.updateSpeedTitle(rate)
                 if self.isPlaying {
                     self.player?.rate = rate
                 }
+                self.rebuildSpeedMenu()
                 self.scheduleAutoHide()
-            })
+            }
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
-            self?.scheduleAutoHide()
-        })
-        anchorPopover(alert, to: controlsView.speedButton)
-        present(alert, animated: true)
+        controlsView.speedButton.menu = UIMenu(title: "播放倍速", children: actions)
     }
 
-    private func presentSourcePicker() {
-        cancelAutoHide()
-        let alert = UIAlertController(title: "页面检测到的媒体", message: nil, preferredStyle: .actionSheet)
-        for (idx, candidate) in candidates.enumerated() {
+    private func rebuildSourceMenu() {
+        guard candidates.count > 1 else {
+            controlsView.sourceListButton.menu = nil
+            return
+        }
+        let actions = candidates.enumerated().map { idx, candidate -> UIAction in
             let kindText = candidate.isAudioOnly ? "音频" : "视频"
             let durText = candidate.isLive ? "直播" : (candidate.duration > 0 ? CustomPlayerMediaItem.formatTime(candidate.duration) : "")
-            let prefix = idx == currentIndex ? "● " : ""
-            let label = durText.isEmpty ? "\(prefix)\(kindText) \(idx + 1)" : "\(prefix)\(kindText) \(idx + 1)（\(durText)）"
-            alert.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
+            let label = durText.isEmpty ? "\(kindText) \(idx + 1)" : "\(kindText) \(idx + 1)（\(durText)）"
+            return UIAction(
+                title: label,
+                image: UIImage(systemName: candidate.isAudioOnly ? "waveform" : "film"),
+                state: idx == currentIndex ? .on : .off
+            ) { [weak self] _ in
                 guard let self = self, idx != self.currentIndex else { return }
                 if candidate.isAudioOnly, let callback = self.onSwitchToAudioMode {
                     self.saveCurrentProgress()
@@ -815,72 +871,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 self.saveCurrentProgress()
                 self.currentIndex = idx
                 self.loadCurrentItem()
-            })
+            }
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
-            self?.scheduleAutoHide()
-        })
-        anchorPopover(alert, to: controlsView.sourceListButton)
-        present(alert, animated: true)
-    }
-
-    private func presentMoreActions(from sourceView: UIView) {
-        cancelAutoHide()
-        let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-
-        if onSwitchToAudioMode != nil {
-            alert.addAction(UIAlertAction(title: "以纯音频模式播放", style: .default) { [weak self] _ in
-                self?.switchToAudioPlayer()
-            })
-        }
-
-        alert.addAction(UIAlertAction(title: "拷贝视频链接", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            UIPasteboard.general.string = self.currentItem.url.absoluteString
-            self.controlsView.showHUD(iconName: "doc.on.doc", text: "已拷贝链接", progress: nil, autoHideAfter: 1.0)
-            self.scheduleAutoHide()
-        })
-
-        if !currentItem.isLikelyHLS && currentItem.url.scheme?.lowercased().hasPrefix("http") == true {
-            alert.addAction(UIAlertAction(title: "下载视频文件", style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                let ext = self.currentItem.url.pathExtension.isEmpty ? "mp4" : self.currentItem.url.pathExtension
-                let safeTitle = self.currentItem.title
-                    .replacingOccurrences(of: "/", with: "_")
-                    .replacingOccurrences(of: ":", with: "_")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let filename = safeTitle.isEmpty ? "video.\(ext)" : (safeTitle.lowercased().hasSuffix(".\(ext.lowercased())") ? safeTitle : "\(safeTitle).\(ext)")
-                DownloadCoordinator.shared.startDownload(url: self.currentItem.url, filename: filename)
-                self.controlsView.showHUD(iconName: "arrow.down.circle", text: "已加入下载", progress: nil, autoHideAfter: 1.1)
-                self.scheduleAutoHide()
-            })
-        }
-
-        alert.addAction(UIAlertAction(title: "播放器设置", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            let settingsVC = CustomPlayerSettingsViewController()
-            let nav = UINavigationController(rootViewController: settingsVC)
-            nav.modalPresentationStyle = .pageSheet
-            self.present(nav, animated: true)
-        })
-
-        alert.addAction(UIAlertAction(title: "返回原网页继续播放", style: .default) { [weak self] _ in
-            self?.closePlayer()
-        })
-
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
-            self?.scheduleAutoHide()
-        })
-
-        anchorPopover(alert, to: sourceView)
-        present(alert, animated: true)
-    }
-
-    private func anchorPopover(_ alert: UIAlertController, to sourceView: UIView) {
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = sourceView
-            popover.sourceRect = sourceView.bounds
-        }
+        controlsView.sourceListButton.menu = UIMenu(title: "切换媒体", children: actions)
     }
 
     // MARK: - Auto Hide
