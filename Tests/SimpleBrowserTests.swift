@@ -1839,4 +1839,51 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertLessThan(boostedNeg, -0.95)
         XCTAssertGreaterThanOrEqual(boostedNeg, -1.0)
     }
+
+    func testReloadLivenessStateAndTimeout() {
+        XCTAssertEqual(TabItem.reloadLivenessTimeout, 2.0)
+
+        let baseline = TabItem.ReloadLivenessState(hasValidTargetURL: true)
+        XCTAssertTrue(baseline.shouldRebuild)
+
+        var probeAlive = baseline
+        probeAlive.probeResponded = true
+        XCTAssertFalse(probeAlive.shouldRebuild)
+
+        var navStarted = baseline
+        navStarted.navigationStarted = true
+        XCTAssertFalse(navStarted.shouldRebuild)
+
+        var cancelled = baseline
+        cancelled.cancelled = true
+        XCTAssertFalse(cancelled.shouldRebuild)
+
+        var adBlockLoading = baseline
+        adBlockLoading.isAdBlockBlocking = true
+        XCTAssertFalse(adBlockLoading.shouldRebuild)
+
+        var coldStart = baseline
+        coldStart.isWithinColdStartWindow = true
+        XCTAssertFalse(coldStart.shouldRebuild)
+
+        var onHome = baseline
+        onHome.isOnHome = true
+        XCTAssertFalse(onHome.shouldRebuild)
+
+        var destroyed = baseline
+        destroyed.isDestroyed = true
+        XCTAssertFalse(destroyed.shouldRebuild)
+
+        var suspending = baseline
+        suspending.isSuspendingToBlank = true
+        XCTAssertFalse(suspending.shouldRebuild)
+
+        var backgrounded = baseline
+        backgrounded.isAppActive = false
+        XCTAssertFalse(backgrounded.shouldRebuild)
+
+        var noTarget = baseline
+        noTarget.hasValidTargetURL = false
+        XCTAssertFalse(noTarget.shouldRebuild)
+    }
 }
