@@ -291,12 +291,10 @@ final class CustomPlayerControlsView: UIView {
     // Callbacks
     var onClose: (() -> Void)?
     var onTogglePlay: (() -> Void)?
-    var onToggleAspect: (() -> Void)?
-    var onToggleRotate: (() -> Void)?
     var onTogglePiP: (() -> Void)?
-    var onToggleLock: (() -> Void)?
     var onRetry: (() -> Void)?
-    var onSwitchToAudioMode: (() -> Void)?
+    var onSelectRate: ((Float) -> Void)?
+    var onToggleSpeedPicker: ((Bool) -> Void)?
 
     // Chrome containers
     private let topGradientLayer = CAGradientLayer()
@@ -304,21 +302,16 @@ final class CustomPlayerControlsView: UIView {
     let topBar = UIView()
     let bottomBar = UIView()
 
-    // Top bar items (generous spacing, NO AirPlay button)
+    // Top bar items (generous spacing, NO AirPlay button, aspect moved into more menu)
     private let closeGlass = PlayerGlassCapsuleView()
     let closeButton = UIButton(type: .system)
     let titleLabel = UILabel()
     let subtitleLabel = UILabel()
     private let topActionsGlass = PlayerGlassCapsuleView()
     let pipButton = UIButton(type: .system)
-    let aspectButton = UIButton(type: .system)
     let moreButton = UIButton(type: .system)
 
-    // Optional pure-audio switch chip
-    private let audioModeChipGlass = PlayerGlassCapsuleView()
-    private let audioModeChipButton = UIButton(type: .system)
-
-    // Bottom bar items (NO skip buttons; times flank lower scrubber)
+    // Bottom bar items (NO skip/lock/rotate buttons; times flank lower scrubber)
     let slider = CustomPlayerSlider()
     let currentTimeLabel = UILabel()
     let durationLabel = UILabel()
@@ -328,12 +321,13 @@ final class CustomPlayerControlsView: UIView {
     let speedButton = UIButton(type: .system)
     private let sourceGlass = PlayerGlassCapsuleView()
     let sourceListButton = UIButton(type: .system)
-    private let rotateGlass = PlayerGlassCapsuleView()
-    let rotateButton = UIButton(type: .system)
 
-    // Lock pill
-    let lockButton = UIButton(type: .system)
-    private let lockGlass = PlayerGlassCapsuleView()
+    // Floating horizontal speed picker (never covers speedButton in landscape or portrait)
+    let speedPickerGlass = PlayerGlassCapsuleView()
+    private let speedPickerStack = UIStackView()
+    private var speedOptionButtons: [(rate: Float, button: UIButton)] = []
+    private(set) var isSpeedPickerVisible = false
+    private let speedRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
 
     // Center & loading
     let loadingIndicator = UIActivityIndicatorView(style: .large)
@@ -366,7 +360,6 @@ final class CustomPlayerControlsView: UIView {
     private let errorRetryButton = UIButton(type: .system)
 
     private(set) var areControlsVisible = true
-    private(set) var isLocked = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -374,9 +367,9 @@ final class CustomPlayerControlsView: UIView {
         setupGradients()
         setupTopBar()
         setupBottomBar()
+        setupSpeedPicker()
         setupCenterAndHUD()
         setupRipples()
-        setupLockButton()
         setupSpeedBoostPill()
         setupErrorView()
     }
@@ -454,36 +447,19 @@ final class CustomPlayerControlsView: UIView {
         pipButton.addAction(UIAction { [weak self] _ in self?.onTogglePiP?() }, for: .touchUpInside)
         pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
 
-        styleIconButton(aspectButton, symbolName: "arrow.up.left.and.arrow.down.right", pointSize: 14)
-        aspectButton.addAction(UIAction { [weak self] _ in self?.onToggleAspect?() }, for: .touchUpInside)
-
         styleIconButton(moreButton, symbolName: "ellipsis", pointSize: 16)
         moreButton.showsMenuAsPrimaryAction = true
 
-        let rightStack = UIStackView(arrangedSubviews: [pipButton, aspectButton, moreButton])
+        let rightStack = UIStackView(arrangedSubviews: [pipButton, moreButton])
         rightStack.translatesAutoresizingMaskIntoConstraints = false
         rightStack.axis = .horizontal
         rightStack.alignment = .center
         rightStack.spacing = 4
         topActionsGlass.contentView.addSubview(rightStack)
 
-        audioModeChipGlass.translatesAutoresizingMaskIntoConstraints = false
-        audioModeChipGlass.isHidden = true
-        audioModeChipButton.translatesAutoresizingMaskIntoConstraints = false
-        audioModeChipButton.setTitle("切换音频模式", for: .normal)
-        audioModeChipButton.setImage(UIImage(systemName: "headphones", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
-        audioModeChipButton.tintColor = .white
-        audioModeChipButton.setTitleColor(.white, for: .normal)
-        audioModeChipButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        audioModeChipButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 12)
-        audioModeChipButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -4, bottom: 0, right: 4)
-        audioModeChipButton.addAction(UIAction { [weak self] _ in self?.onSwitchToAudioMode?() }, for: .touchUpInside)
-        audioModeChipGlass.contentView.addSubview(audioModeChipButton)
-
         topBar.addSubview(closeGlass)
         topBar.addSubview(titleStack)
         topBar.addSubview(topActionsGlass)
-        topBar.addSubview(audioModeChipGlass)
 
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: topAnchor),
@@ -492,6 +468,7 @@ final class CustomPlayerControlsView: UIView {
 
             closeGlass.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
             closeGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 16),
+            closeGlass.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -14),
             closeGlass.widthAnchor.constraint(equalToConstant: 38),
             closeGlass.heightAnchor.constraint(equalToConstant: 38),
 
@@ -515,19 +492,8 @@ final class CustomPlayerControlsView: UIView {
 
             pipButton.widthAnchor.constraint(equalToConstant: 34),
             pipButton.heightAnchor.constraint(equalToConstant: 34),
-            aspectButton.widthAnchor.constraint(equalToConstant: 34),
-            aspectButton.heightAnchor.constraint(equalToConstant: 34),
             moreButton.widthAnchor.constraint(equalToConstant: 34),
-            moreButton.heightAnchor.constraint(equalToConstant: 34),
-
-            audioModeChipGlass.topAnchor.constraint(equalTo: closeGlass.bottomAnchor, constant: 12),
-            audioModeChipGlass.centerXAnchor.constraint(equalTo: centerXAnchor),
-            audioModeChipGlass.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -12),
-
-            audioModeChipButton.topAnchor.constraint(equalTo: audioModeChipGlass.contentView.topAnchor),
-            audioModeChipButton.bottomAnchor.constraint(equalTo: audioModeChipGlass.contentView.bottomAnchor),
-            audioModeChipButton.leadingAnchor.constraint(equalTo: audioModeChipGlass.contentView.leadingAnchor),
-            audioModeChipButton.trailingAnchor.constraint(equalTo: audioModeChipGlass.contentView.trailingAnchor)
+            moreButton.heightAnchor.constraint(equalToConstant: 34)
         ])
     }
 
@@ -546,7 +512,11 @@ final class CustomPlayerControlsView: UIView {
         speedButton.setTitleColor(.white, for: .normal)
         speedButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
         speedButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 13, bottom: 0, right: 13)
-        speedButton.showsMenuAsPrimaryAction = true
+        speedButton.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.setSpeedPickerVisible(!self.isSpeedPickerVisible, animated: true)
+            self.onToggleSpeedPicker?(self.isSpeedPickerVisible)
+        }, for: .touchUpInside)
         speedGlass.contentView.addSubview(speedButton)
 
         sourceGlass.translatesAutoresizingMaskIntoConstraints = false
@@ -559,12 +529,7 @@ final class CustomPlayerControlsView: UIView {
         sourceListButton.showsMenuAsPrimaryAction = true
         sourceGlass.contentView.addSubview(sourceListButton)
 
-        rotateGlass.translatesAutoresizingMaskIntoConstraints = false
-        styleIconButton(rotateButton, symbolName: "rotate.right", pointSize: 15, weight: .semibold)
-        rotateButton.addAction(UIAction { [weak self] _ in self?.onToggleRotate?() }, for: .touchUpInside)
-        rotateGlass.contentView.addSubview(rotateButton)
-
-        let rightStack = UIStackView(arrangedSubviews: [sourceGlass, speedGlass, rotateGlass])
+        let rightStack = UIStackView(arrangedSubviews: [sourceGlass, speedGlass])
         rightStack.axis = .horizontal
         rightStack.alignment = .center
         rightStack.spacing = 10
@@ -607,14 +572,14 @@ final class CustomPlayerControlsView: UIView {
             bottomBar.trailingAnchor.constraint(equalTo: trailingAnchor),
             bottomBar.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            progressRow.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 24),
+            progressRow.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 16),
             progressRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
             progressRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
 
-            controlsRow.topAnchor.constraint(equalTo: progressRow.bottomAnchor, constant: 14),
+            controlsRow.topAnchor.constraint(equalTo: progressRow.bottomAnchor, constant: 4),
             controlsRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
             controlsRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
-            controlsRow.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -14),
+            controlsRow.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -2),
 
             slider.heightAnchor.constraint(equalToConstant: 24),
             currentTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
@@ -637,15 +602,97 @@ final class CustomPlayerControlsView: UIView {
             speedButton.topAnchor.constraint(equalTo: speedGlass.contentView.topAnchor),
             speedButton.bottomAnchor.constraint(equalTo: speedGlass.contentView.bottomAnchor),
             speedButton.leadingAnchor.constraint(equalTo: speedGlass.contentView.leadingAnchor),
-            speedButton.trailingAnchor.constraint(equalTo: speedGlass.contentView.trailingAnchor),
-
-            rotateGlass.widthAnchor.constraint(equalToConstant: 36),
-            rotateGlass.heightAnchor.constraint(equalToConstant: 36),
-            rotateButton.topAnchor.constraint(equalTo: rotateGlass.contentView.topAnchor),
-            rotateButton.bottomAnchor.constraint(equalTo: rotateGlass.contentView.bottomAnchor),
-            rotateButton.leadingAnchor.constraint(equalTo: rotateGlass.contentView.leadingAnchor),
-            rotateButton.trailingAnchor.constraint(equalTo: rotateGlass.contentView.trailingAnchor)
+            speedButton.trailingAnchor.constraint(equalTo: speedGlass.contentView.trailingAnchor)
         ])
+    }
+
+    private func setupSpeedPicker() {
+        speedPickerGlass.translatesAutoresizingMaskIntoConstraints = false
+        speedPickerGlass.alpha = 0
+        speedPickerGlass.isHidden = true
+        speedPickerGlass.isUserInteractionEnabled = false
+
+        speedPickerStack.translatesAutoresizingMaskIntoConstraints = false
+        speedPickerStack.axis = .horizontal
+        speedPickerStack.alignment = .center
+        speedPickerStack.spacing = 2
+        speedPickerStack.distribution = .fill
+
+        speedOptionButtons.removeAll()
+        for rate in speedRates {
+            let btn = UIButton(type: .system)
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            btn.setTitle(Self.formatRateText(rate), for: .normal)
+            btn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 7, bottom: 0, right: 7)
+            btn.setContentHuggingPriority(.required, for: .horizontal)
+            btn.setContentCompressionResistancePriority(.required, for: .horizontal)
+            btn.layer.cornerRadius = 15
+            btn.layer.cornerCurve = .continuous
+            btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            btn.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.5)
+                self.setSpeedPickerVisible(false, animated: true)
+                self.onSelectRate?(rate)
+            }, for: .touchUpInside)
+            speedPickerStack.addArrangedSubview(btn)
+            speedOptionButtons.append((rate: rate, button: btn))
+        }
+
+        speedPickerGlass.contentView.addSubview(speedPickerStack)
+        addSubview(speedPickerGlass)
+
+        NSLayoutConstraint.activate([
+            speedPickerGlass.bottomAnchor.constraint(equalTo: speedGlass.topAnchor, constant: -10),
+            speedPickerGlass.trailingAnchor.constraint(equalTo: speedGlass.trailingAnchor),
+            speedPickerGlass.leadingAnchor.constraint(greaterThanOrEqualTo: safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            speedPickerGlass.heightAnchor.constraint(equalToConstant: 40),
+
+            speedPickerStack.leadingAnchor.constraint(equalTo: speedPickerGlass.contentView.leadingAnchor, constant: 5),
+            speedPickerStack.trailingAnchor.constraint(equalTo: speedPickerGlass.contentView.trailingAnchor, constant: -5),
+            speedPickerStack.centerYAnchor.constraint(equalTo: speedPickerGlass.contentView.centerYAnchor)
+        ])
+    }
+
+    private static func formatRateText(_ rate: Float) -> String {
+        abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
+    }
+
+    func setSpeedPickerVisible(_ visible: Bool, animated: Bool = true) {
+        isSpeedPickerVisible = visible
+        speedPickerGlass.layer.removeAllAnimations()
+        if visible {
+            speedPickerGlass.isHidden = false
+            speedPickerGlass.isUserInteractionEnabled = true
+            if animated {
+                speedPickerGlass.alpha = 0
+                speedPickerGlass.transform = CGAffineTransform(translationX: 0, y: 6).scaledBy(x: 0.94, y: 0.94)
+                UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.3, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.speedPickerGlass.alpha = 1
+                    self.speedPickerGlass.transform = .identity
+                }
+            } else {
+                speedPickerGlass.alpha = 1
+                speedPickerGlass.transform = .identity
+            }
+        } else {
+            speedPickerGlass.isUserInteractionEnabled = false
+            if animated {
+                UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
+                    self.speedPickerGlass.alpha = 0
+                    self.speedPickerGlass.transform = CGAffineTransform(translationX: 0, y: 6).scaledBy(x: 0.94, y: 0.94)
+                }) { [weak self] finished in
+                    guard let self = self else { return }
+                    if finished && !self.isSpeedPickerVisible {
+                        self.speedPickerGlass.isHidden = true
+                    }
+                }
+            } else {
+                speedPickerGlass.alpha = 0
+                speedPickerGlass.isHidden = true
+            }
+        }
     }
 
     private func setupCenterAndHUD() {
@@ -745,28 +792,8 @@ final class CustomPlayerControlsView: UIView {
             ])
         }
         NSLayoutConstraint.activate([
-            leftRippleView.centerXAnchor.constraint(equalTo: leadingAnchor, constant: 92),
-            rightRippleView.centerXAnchor.constraint(equalTo: trailingAnchor, constant: -92)
-        ])
-    }
-
-    private func setupLockButton() {
-        lockGlass.translatesAutoresizingMaskIntoConstraints = false
-        styleIconButton(lockButton, symbolName: "lock.open", pointSize: 14, weight: .semibold)
-        lockButton.addAction(UIAction { [weak self] _ in self?.onToggleLock?() }, for: .touchUpInside)
-        lockGlass.contentView.addSubview(lockButton)
-        addSubview(lockGlass)
-
-        NSLayoutConstraint.activate([
-            lockGlass.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            lockGlass.centerYAnchor.constraint(equalTo: centerYAnchor),
-            lockGlass.widthAnchor.constraint(equalToConstant: 38),
-            lockGlass.heightAnchor.constraint(equalToConstant: 38),
-
-            lockButton.topAnchor.constraint(equalTo: lockGlass.contentView.topAnchor),
-            lockButton.bottomAnchor.constraint(equalTo: lockGlass.contentView.bottomAnchor),
-            lockButton.leadingAnchor.constraint(equalTo: lockGlass.contentView.leadingAnchor),
-            lockButton.trailingAnchor.constraint(equalTo: lockGlass.contentView.trailingAnchor)
+            NSLayoutConstraint(item: leftRippleView, attribute: .centerX, relatedBy: .equal, toItem: self, attribute: .centerX, multiplier: 0.65, constant: 0),
+            NSLayoutConstraint(item: rightRippleView, attribute: .centerX, relatedBy: .equal, toItem: self, attribute: .centerX, multiplier: 1.35, constant: 0)
         ])
     }
 
@@ -852,23 +879,23 @@ final class CustomPlayerControlsView: UIView {
 
     func setControlsVisible(_ visible: Bool, animated: Bool = true) {
         areControlsVisible = visible
-        let targetAlpha: CGFloat = (visible && !isLocked) ? 1.0 : 0.0
-        let lockAlpha: CGFloat = visible ? 1.0 : 0.0
+        let targetAlpha: CGFloat = visible ? 1.0 : 0.0
+        if !visible && isSpeedPickerVisible {
+            setSpeedPickerVisible(false, animated: animated)
+        }
 
         let apply = {
             self.topBar.alpha = targetAlpha
             self.bottomBar.alpha = targetAlpha
-            self.lockGlass.alpha = lockAlpha
-            if !visible || self.isLocked {
+            if !visible {
                 self.centerPlayGlass.alpha = 0
             } else {
                 self.centerPlayGlass.alpha = self.centerPlayGlass.isHidden ? 0 : 1
             }
         }
         let finish: (Bool) -> Void = { _ in
-            self.topBar.isUserInteractionEnabled = visible && !self.isLocked
-            self.bottomBar.isUserInteractionEnabled = visible && !self.isLocked
-            self.lockGlass.isUserInteractionEnabled = visible
+            self.topBar.isUserInteractionEnabled = visible
+            self.bottomBar.isUserInteractionEnabled = visible
         }
 
         if animated {
@@ -879,16 +906,6 @@ final class CustomPlayerControlsView: UIView {
         }
     }
 
-    func setLocked(_ locked: Bool) {
-        isLocked = locked
-        let iconName = locked ? "lock.fill" : "lock.open"
-        let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        lockButton.setImage(UIImage(systemName: iconName, withConfiguration: cfg), for: .normal)
-        lockButton.tintColor = locked ? .white : UIColor.white.withAlphaComponent(0.92)
-        lockGlass.contentView.backgroundColor = locked ? UIColor.white.withAlphaComponent(0.24) : .clear
-        setControlsVisible(true, animated: true)
-    }
-
     func updateSourceListVisibility(count: Int) {
         sourceGlass.isHidden = count <= 1
         if count > 1 {
@@ -896,28 +913,24 @@ final class CustomPlayerControlsView: UIView {
         }
     }
 
-    func setAudioModeSuggestionVisible(_ visible: Bool) {
-        audioModeChipGlass.isHidden = !visible
-    }
-
     func updatePlayingState(isPlaying: Bool, isBuffering: Bool) {
         let iconName = isPlaying ? "pause.fill" : "play.fill"
         let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .bold)
         playPauseButton.setImage(UIImage(systemName: iconName, withConfiguration: cfg), for: .normal)
         centerPlayGlass.isHidden = isPlaying || isBuffering || !errorContainer.isHidden
-        centerPlayGlass.alpha = (!centerPlayGlass.isHidden && areControlsVisible && !isLocked) ? 1 : 0
+        centerPlayGlass.alpha = (!centerPlayGlass.isHidden && areControlsVisible) ? 1 : 0
     }
 
     func updateSpeedTitle(_ rate: Float) {
-        let formatted = abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
+        let formatted = Self.formatRateText(rate)
         speedButton.setTitle(formatted, for: .normal)
         speedButton.setTitleColor(.white, for: .normal)
-    }
-
-    func updateAspectIcon(isFill: Bool) {
-        let name = isFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-        let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        aspectButton.setImage(UIImage(systemName: name, withConfiguration: cfg), for: .normal)
+        let darkInk = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+        for entry in speedOptionButtons {
+            let isSelected = abs(entry.rate - rate) < 0.01
+            entry.button.backgroundColor = isSelected ? .white : .clear
+            entry.button.setTitleColor(isSelected ? darkInk : UIColor.white.withAlphaComponent(0.88), for: .normal)
+        }
     }
 
     func updatePiPIcon(isActive: Bool) {
