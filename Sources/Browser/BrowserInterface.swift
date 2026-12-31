@@ -231,6 +231,16 @@ extension BrowserViewController {
             }
             self.presentCurrentAudioPlayerSheet(sourceTab: self.activeTab)
         }
+        miniAudioBar.onDragStateChanged = { [weak self] gesture in
+            self?.handleMiniAudioBarDrag(gesture)
+        }
+
+        let miniLeading = miniAudioBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12)
+        let miniTop = miniAudioBar.topAnchor.constraint(equalTo: view.topAnchor, constant: 520)
+        let miniWidth = miniAudioBar.widthAnchor.constraint(equalToConstant: 366)
+        miniAudioBarLeadingConstraint = miniLeading
+        miniAudioBarTopConstraint = miniTop
+        miniAudioBarWidthConstraint = miniWidth
 
         bottomPanelBottomConstraint = bottomPanel.bottomAnchor.constraint(
             equalTo: view.bottomAnchor
@@ -276,9 +286,9 @@ extension BrowserViewController {
             editingDimmingView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             editingDimmingView.bottomAnchor.constraint(equalTo: bottomPanel.topAnchor),
 
-            miniAudioBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            miniAudioBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            miniAudioBar.bottomAnchor.constraint(equalTo: bottomPanel.topAnchor, constant: -8),
+            miniLeading,
+            miniTop,
+            miniWidth,
 
             bottomPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bottomPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
