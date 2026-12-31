@@ -65,6 +65,16 @@ final class AudioPlaybackManager {
             name: UIApplication.willResignActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSettingsUpdated),
+            name: CustomPlayerSettings.didUpdateNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleSettingsUpdated() {
+        playerItem?.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
     }
 
     func play(
@@ -373,7 +383,7 @@ final class AudioPlaybackManager {
         }
 
         let avItem = AVPlayerItem(asset: asset)
-        avItem.preferredForwardBufferDuration = 12
+        avItem.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
         let avPlayer = AVPlayer(playerItem: avItem)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
 
@@ -835,7 +845,17 @@ final class CustomAudioPlayerViewController: UIViewController {
             name: AudioPlaybackManager.didUpdateProgressNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSettingsUpdated),
+            name: CustomPlayerSettings.didUpdateNotification,
+            object: nil
+        )
         syncState()
+    }
+
+    @objc private func handleSettingsUpdated() {
+        rebuildAudioMenus()
     }
 
     deinit {
@@ -1425,6 +1445,23 @@ final class CustomAudioPlayerViewController: UIViewController {
                 DownloadCoordinator.shared.startDownload(url: item.url, filename: filename)
             })
         }
+        let bufferSeconds = Int(CustomPlayerSettings.shared.forwardBufferDuration.rounded())
+        moreActions.append(UIAction(title: "缓存时间（\(bufferSeconds) 秒）", image: UIImage(systemName: "timer")) { [weak self] _ in
+            guard let self = self else { return }
+            CustomPlayerSettings.shared.presentForwardBufferDurationPrompt(
+                from: self,
+                onSaved: { [weak self] _ in
+                    self?.rebuildAudioMenus()
+                },
+                onInvalid: { [weak self] in
+                    let minVal = Int(CustomPlayerSettings.minForwardBufferDuration.rounded())
+                    let maxVal = Int(CustomPlayerSettings.maxForwardBufferDuration.rounded())
+                    let tip = UIAlertController(title: "无效输入", message: "请输入 \(minVal)–\(maxVal) 之间的秒数。", preferredStyle: .alert)
+                    tip.addAction(UIAlertAction(title: "好", style: .default))
+                    self?.present(tip, animated: true)
+                }
+            )
+        })
         moreActions.append(UIAction(title: "播放器设置", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
             let nav = UINavigationController(rootViewController: CustomPlayerSettingsViewController())
             nav.modalPresentationStyle = .pageSheet
