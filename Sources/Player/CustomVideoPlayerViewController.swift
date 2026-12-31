@@ -890,7 +890,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.slider.bufferedValue = 0
         controlsView.currentTimeLabel.text = "00:00"
         controlsView.durationLabel.text = currentItem.isLive ? "直播" : CustomPlayerMediaItem.formatTime(currentItem.duration)
-        controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: currentItem.url.isFileURL)
+        controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: currentItem.isLocalPlaybackURL)
         controlsView.updateResolution("")
 
         let itemToLoad = currentItem
@@ -899,7 +899,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.startAVPlayer(for: itemToLoad, cookieHeader: cookieHeader)
         }
 
-        if let provider = cookieHeaderProvider, itemToLoad.url.scheme?.lowercased() != "file" {
+        if let provider = cookieHeaderProvider, !itemToLoad.isLocalPlaybackURL {
             provider(itemToLoad.url) { cookieHeader in
                 DispatchQueue.main.async {
                     startPlayback(cookieHeader)
@@ -914,7 +914,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let headers = item.buildRequestHeaders(cookieHeader: cookieHeader)
 
         let asset: AVURLAsset
-        if item.url.isFileURL || headers.isEmpty {
+        if item.isLocalPlaybackURL || headers.isEmpty {
             asset = AVURLAsset(url: item.url)
         } else {
             asset = AVURLAsset(url: item.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
@@ -942,7 +942,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         lastSampledBytesTransferred = 0
         lastSpeedSampleTimestamp = CACurrentMediaTime()
         smoothedBytesPerSecond = 0
-        guard !currentItem.url.isFileURL else {
+        guard !currentItem.isLocalPlaybackURL else {
             controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: true)
             return
         }
@@ -954,7 +954,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let shouldRun = playerItem != nil
             && !isTransitioningOut
             && !isAppInBackground
-            && !currentItem.url.isFileURL
+            && !currentItem.isLocalPlaybackURL
             && controlsView.areControlsVisible
             && (isPlaying || isBuffering)
 
@@ -1000,7 +1000,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func sampleNetworkSpeed() {
-        guard let item = playerItem, !currentItem.url.isFileURL else {
+        guard let item = playerItem, !currentItem.isLocalPlaybackURL else {
             controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: true)
             return
         }
