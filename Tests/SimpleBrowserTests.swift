@@ -1635,10 +1635,12 @@ final class SimpleBrowserTests: XCTestCase {
         let merged = store.mergedCandidates(with: [mainVideo, videoItem])
         XCTAssertEqual(merged.map(\.url), [mainVideo.url, videoItem.url, audioItem.url])
 
-        // Summary JSON round-trips cleanly
+        // Summary JSON round-trips cleanly (JSONSerialization escapes "/" as "\/", so decode before comparing URLs)
         let json = store.summaryJSONString()
-        XCTAssertTrue(json.contains(audioItem.url.absoluteString))
-        XCTAssertTrue(json.contains(videoItem.url.absoluteString))
+        let jsonData = try! XCTUnwrap(json.data(using: .utf8))
+        let decoded = try! XCTUnwrap(try! JSONSerialization.jsonObject(with: jsonData) as? [[String: Any]])
+        XCTAssertEqual(decoded.compactMap { $0["url"] as? String }, [audioItem.url.absoluteString, videoItem.url.absoluteString])
+        XCTAssertEqual(decoded.compactMap { $0["isPlaying"] as? Bool }, [true, false])
 
         // Clearing a single frame removes only its entries
         XCTAssertTrue(store.update(frameKey: "a", entries: []))
