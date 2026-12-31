@@ -48,6 +48,7 @@ extension PerformanceDebugManager {
             mutationLastFlushTs: 0,
             totalMutationBatches: 0,
             totalAddedNodes: 0,
+            totalRemovedNodes: 0,
             activeFetchCount: 0,
             activeXhrCount: 0,
             activeEventSourceCount: 0,
@@ -459,6 +460,7 @@ extension PerformanceDebugManager {
                         state.mutationSecCounter += len;
                         for (var i = 0; i < len; i++) {
                             state.totalAddedNodes += mutations[i].addedNodes.length;
+                            state.totalRemovedNodes += mutations[i].removedNodes.length;
                         }
                     });
                     state.mutationObserver.observe(targetNode, { childList: true, subtree: true });
@@ -568,6 +570,10 @@ extension PerformanceDebugManager {
             } catch (e) {}
 
             var navTiming = {};
+            var docTransferBytes = 0;
+            var docEncodedBytes = 0;
+            var docDecodedBytes = 0;
+            var docResponseStatus = null;
             try {
                 var navEntries = performance.getEntriesByType('navigation');
                 if (navEntries && navEntries.length > 0) {
@@ -579,6 +585,12 @@ extension PerformanceDebugManager {
                     navTiming.domInteractive = Math.round(n.domInteractive * 10) / 10;
                     navTiming.domContentLoaded = Math.round(n.domContentLoadedEventEnd * 10) / 10;
                     navTiming.loadEventEnd = Math.round(n.loadEventEnd * 10) / 10;
+                    docTransferBytes = Math.round(n.transferSize || 0);
+                    docEncodedBytes = Math.round(n.encodedBodySize || 0);
+                    docDecodedBytes = Math.round(n.decodedBodySize || 0);
+                    if (typeof n.responseStatus === 'number') {
+                        docResponseStatus = n.responseStatus;
+                    }
                 }
                 var paints = performance.getEntriesByType('paint');
                 for (var p = 0; p < paints.length; p++) {
@@ -613,8 +625,28 @@ extension PerformanceDebugManager {
             } catch (e) {}
 
             var textLen = 0;
+            var headChildCount = 0;
+            var bodyChildCount = 0;
+            var bodyHtmlLength = 0;
+            var bodyChildTags = [];
             try {
                 textLen = document.body && document.body.textContent ? document.body.textContent.length : 0;
+                headChildCount = document.head && document.head.children ? document.head.children.length : 0;
+                if (document.body) {
+                    bodyHtmlLength = document.body.innerHTML ? document.body.innerHTML.length : 0;
+                    var bChildren = document.body.children;
+                    bodyChildCount = bChildren ? bChildren.length : 0;
+                    if (bChildren) {
+                        for (var bi = 0; bi < bChildren.length && bi < 16; bi++) {
+                            var bc = bChildren[bi];
+                            var bLabel = (bc.tagName || '').toLowerCase();
+                            if (bc.id) {
+                                bLabel += '#' + String(bc.id).slice(0, 32);
+                            }
+                            if (bLabel) bodyChildTags.push(bLabel);
+                        }
+                    }
+                }
             } catch (e) {}
 
             var hasSW = false;
@@ -659,6 +691,14 @@ extension PerformanceDebugManager {
                 domNodeCount: domCount,
                 maxDomDepthSampled: maxDepth,
                 textCharCount: textLen,
+                headChildCount: headChildCount,
+                bodyChildCount: bodyChildCount,
+                bodyHtmlLength: bodyHtmlLength,
+                bodyChildTags: bodyChildTags,
+                documentTransferBytes: docTransferBytes,
+                documentEncodedBytes: docEncodedBytes,
+                documentDecodedBytes: docDecodedBytes,
+                documentResponseStatus: docResponseStatus,
                 iframeCount: document.getElementsByTagName('iframe').length,
                 canvasCount: document.getElementsByTagName('canvas').length,
                 svgCount: document.getElementsByTagName('svg').length,
@@ -680,6 +720,7 @@ extension PerformanceDebugManager {
                 peakMutationRatePerSec: state.peakMutationRatePerSec,
                 totalMutationBatches: state.totalMutationBatches,
                 totalAddedNodes: state.totalAddedNodes,
+                totalRemovedNodes: state.totalRemovedNodes,
                 hasServiceWorkerController: hasSW,
                 activeFetchCount: state.activeFetchCount,
                 activeXhrCount: state.activeXhrCount,
@@ -726,6 +767,7 @@ extension PerformanceDebugManager {
                 state.peakMutationRatePerSec = 0;
                 state.totalMutationBatches = 0;
                 state.totalAddedNodes = 0;
+                state.totalRemovedNodes = 0;
                 state.recentNetworkErrors = [];
                 state.recentWebErrors = [];
             },
