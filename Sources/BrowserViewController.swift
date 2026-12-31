@@ -77,6 +77,8 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     var miniAudioBarWidthConstraint: NSLayoutConstraint?
     var miniAudioBarDragStartOrigin: CGPoint = .zero
     var miniAudioBarCurrentOrigin: CGPoint = .zero
+    var isDraggingMiniAudioBar = false
+    var lastSentFloatingButtonBottomInset: Int = -1
     var webTopSafeConstraint: NSLayoutConstraint?
     var webTopFullscreenConstraint: NSLayoutConstraint?
     var webBottomPanelConstraint: NSLayoutConstraint?
@@ -174,6 +176,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     }
 
     func updateMiniAudioBarLayout() {
+        guard !isDraggingMiniAudioBar else { return }
         let boundsSize = view.bounds.size
         guard boundsSize.width > 0, boundsSize.height > 0 else { return }
         let safe = view.safeAreaInsets
@@ -206,6 +209,33 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         miniAudioBarCurrentOrigin = targetOrigin
         miniAudioBarLeadingConstraint?.constant = targetOrigin.x
         miniAudioBarTopConstraint?.constant = targetOrigin.y
+        syncFloatingPlayerButtonInset()
+    }
+
+    func syncFloatingPlayerButtonInset(force: Bool = false) {
+        guard !tabs.isEmpty, tabs.indices.contains(activeTabIndex) else { return }
+        let inset: Int
+        if miniAudioBar.isHidden || miniAudioBar.alpha <= 0.01 {
+            inset = 24
+        } else {
+            let barTop = miniAudioBarCurrentOrigin.y > 0 ? miniAudioBarCurrentOrigin.y : miniAudioBar.frame.minY
+            let webBottom = webContainer.frame.maxY
+            if webBottom > 0 && barTop < webBottom {
+                let barBottom = barTop + 84
+                // Only lift the button when the mini bar is near the bottom area of the web view
+                if barBottom >= webBottom - 160 {
+                    inset = max(24, Int(round(webBottom - barTop + 8)))
+                } else {
+                    inset = 24
+                }
+            } else {
+                inset = 24
+            }
+        }
+        if !force && inset == lastSentFloatingButtonBottomInset { return }
+        lastSentFloatingButtonBottomInset = inset
+        let js = "(function(){if(typeof window.__simple_player_set_bottom_inset__==='function'){window.__simple_player_set_bottom_inset__(\(inset));}})();"
+        activeTab.webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func handleMiniAudioBarDrag(_ gesture: UIPanGestureRecognizer) {
@@ -221,7 +251,9 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
 
         switch gesture.state {
         case .began:
-            miniAudioBarDragStartOrigin = miniAudioBarCurrentOrigin
+            isDraggingMiniAudioBar = true
+            miniAudioBarDragStartOrigin = miniAudioBar.frame.origin
+            miniAudioBarCurrentOrigin = miniAudioBarDragStartOrigin
         case .changed:
             let nextX = miniAudioBarDragStartOrigin.x + translation.x
             let nextY = miniAudioBarDragStartOrigin.y + translation.y
@@ -232,9 +264,11 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
             miniAudioBarTopConstraint?.constant = miniAudioBarCurrentOrigin.y
             view.layoutIfNeeded()
         case .ended, .cancelled, .failed:
+            isDraggingMiniAudioBar = false
             let normX = (maxX > minX) ? Double((miniAudioBarCurrentOrigin.x - minX) / (maxX - minX)) : 0.5
             let normY = (maxY > minY) ? Double((miniAudioBarCurrentOrigin.y - minY) / (maxY - minY)) : 1.0
             CustomPlayerSettings.shared.saveMiniAudioBarPosition(x: normX, y: normY)
+            syncFloatingPlayerButtonInset()
         default:
             break
         }
