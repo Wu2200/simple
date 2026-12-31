@@ -287,6 +287,343 @@ final class CustomPlayerSlider: UIControl {
     }
 }
 
+final class FloatingSeekProgressView: UIView {
+    private let headerRow = UIStackView()
+    private let currentLabel = UILabel()
+    private let separatorLabel = UILabel()
+    private let durationLabel = UILabel()
+    private let deltaPill = UIView()
+    private let deltaLabel = UILabel()
+
+    private let trackContainer = UIView()
+    private let trackBgView = UIView()
+    private let bufferedView = UIView()
+    private let deltaBridgeView = UIView()
+    private let playedContainer = UIView()
+    private let playedGradient = CAGradientLayer()
+    private let originTickView = UIView()
+    private let thumbHaloView = UIView()
+    private let thumbView = UIView()
+
+    private var startProgress: Float = 0
+    private var currentProgress: Float = 0
+    private var bufferedProgress: Float = 0
+    private var hasKnownDuration = true
+    private var isForward = true
+    private var isCompactMode = false
+    private var hideWorkItem: DispatchWorkItem?
+    private var isShowing = false
+
+    private let forwardColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
+    private let backwardColor = UIColor(red: 0.98, green: 0.57, blue: 0.24, alpha: 1.0)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        alpha = 0
+        isHidden = true
+
+        currentLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .bold)
+        currentLabel.textColor = .white
+        currentLabel.layer.shadowColor = UIColor.black.cgColor
+        currentLabel.layer.shadowOpacity = 0.85
+        currentLabel.layer.shadowRadius = 4
+        currentLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+
+        separatorLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        separatorLabel.textColor = UIColor.white.withAlphaComponent(0.55)
+        separatorLabel.text = "/"
+        separatorLabel.layer.shadowColor = UIColor.black.cgColor
+        separatorLabel.layer.shadowOpacity = 0.75
+        separatorLabel.layer.shadowRadius = 3
+        separatorLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+
+        durationLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        durationLabel.textColor = UIColor.white.withAlphaComponent(0.75)
+        durationLabel.layer.shadowColor = UIColor.black.cgColor
+        durationLabel.layer.shadowOpacity = 0.75
+        durationLabel.layer.shadowRadius = 3
+        durationLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+
+        deltaPill.layer.cornerCurve = .continuous
+        deltaPill.layer.borderWidth = 0.8
+        deltaPill.layer.shadowRadius = 6
+        deltaPill.layer.shadowOpacity = 0.45
+        deltaPill.layer.shadowOffset = .zero
+
+        deltaLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+        deltaLabel.textAlignment = .center
+        deltaLabel.translatesAutoresizingMaskIntoConstraints = false
+        deltaPill.addSubview(deltaLabel)
+
+        let timeStack = UIStackView(arrangedSubviews: [currentLabel, separatorLabel, durationLabel])
+        timeStack.axis = .horizontal
+        timeStack.alignment = .firstBaseline
+        timeStack.spacing = 4
+
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.axis = .horizontal
+        headerRow.alignment = .center
+        headerRow.spacing = 10
+        headerRow.addArrangedSubview(timeStack)
+        headerRow.addArrangedSubview(deltaPill)
+        addSubview(headerRow)
+
+        trackContainer.translatesAutoresizingMaskIntoConstraints = false
+        trackContainer.clipsToBounds = false
+        addSubview(trackContainer)
+
+        trackBgView.backgroundColor = UIColor.black.withAlphaComponent(0.38)
+        trackBgView.layer.borderWidth = 0.6
+        trackBgView.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        trackBgView.layer.shadowColor = UIColor.black.cgColor
+        trackBgView.layer.shadowOpacity = 0.5
+        trackBgView.layer.shadowRadius = 6
+        trackBgView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        trackContainer.addSubview(trackBgView)
+
+        bufferedView.backgroundColor = UIColor.white.withAlphaComponent(0.28)
+        trackContainer.addSubview(bufferedView)
+
+        deltaBridgeView.alpha = 0.34
+        trackContainer.addSubview(deltaBridgeView)
+
+        playedContainer.clipsToBounds = false
+        playedContainer.layer.shadowRadius = 8
+        playedContainer.layer.shadowOpacity = 0.82
+        playedContainer.layer.shadowOffset = .zero
+        playedGradient.startPoint = CGPoint(x: 0, y: 0.5)
+        playedGradient.endPoint = CGPoint(x: 1, y: 0.5)
+        playedGradient.masksToBounds = true
+        playedContainer.layer.addSublayer(playedGradient)
+        trackContainer.addSubview(playedContainer)
+
+        originTickView.backgroundColor = UIColor.white.withAlphaComponent(0.92)
+        originTickView.layer.shadowColor = UIColor.black.cgColor
+        originTickView.layer.shadowOpacity = 0.65
+        originTickView.layer.shadowRadius = 2
+        originTickView.layer.shadowOffset = .zero
+        trackContainer.addSubview(originTickView)
+
+        thumbHaloView.backgroundColor = forwardColor.withAlphaComponent(0.36)
+        trackContainer.addSubview(thumbHaloView)
+
+        thumbView.backgroundColor = .white
+        thumbView.layer.shadowColor = forwardColor.cgColor
+        thumbView.layer.shadowOpacity = 0.85
+        thumbView.layer.shadowRadius = 6
+        thumbView.layer.shadowOffset = .zero
+        trackContainer.addSubview(thumbView)
+
+        NSLayoutConstraint.activate([
+            deltaLabel.topAnchor.constraint(equalTo: deltaPill.topAnchor, constant: 3),
+            deltaLabel.bottomAnchor.constraint(equalTo: deltaPill.bottomAnchor, constant: -3),
+            deltaLabel.leadingAnchor.constraint(equalTo: deltaPill.leadingAnchor, constant: 8),
+            deltaLabel.trailingAnchor.constraint(equalTo: deltaPill.trailingAnchor, constant: -8),
+
+            headerRow.topAnchor.constraint(equalTo: topAnchor),
+            headerRow.centerXAnchor.constraint(equalTo: centerXAnchor),
+
+            trackContainer.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 10),
+            trackContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            trackContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
+            trackContainer.heightAnchor.constraint(equalToConstant: 20),
+            trackContainer.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func applyCompactMode(_ compact: Bool) {
+        isCompactMode = compact
+        currentLabel.font = .monospacedDigitSystemFont(ofSize: compact ? 11.5 : 16, weight: .bold)
+        separatorLabel.font = .monospacedDigitSystemFont(ofSize: compact ? 9.5 : 13, weight: .medium)
+        durationLabel.font = .monospacedDigitSystemFont(ofSize: compact ? 9.5 : 13, weight: .medium)
+        deltaLabel.font = .monospacedDigitSystemFont(ofSize: compact ? 9.5 : 12, weight: .bold)
+        headerRow.spacing = compact ? 6 : 10
+        setNeedsLayout()
+    }
+
+    func update(
+        targetTime: TimeInterval,
+        startTime: TimeInterval,
+        duration: TimeInterval,
+        bufferedProgress: Float
+    ) {
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+
+        hasKnownDuration = duration > 0
+        self.bufferedProgress = min(max(bufferedProgress, 0), 1)
+
+        if hasKnownDuration {
+            startProgress = Float(min(max(startTime / duration, 0), 1))
+            currentProgress = Float(min(max(targetTime / duration, 0), 1))
+        } else {
+            startProgress = 0
+            currentProgress = 0
+        }
+
+        let diff = targetTime - startTime
+        let roundedDiff = Int(diff.rounded())
+        isForward = diff >= 0
+
+        currentLabel.text = CustomPlayerMediaItem.formatTime(targetTime)
+        if hasKnownDuration {
+            separatorLabel.isHidden = false
+            durationLabel.isHidden = false
+            durationLabel.text = CustomPlayerMediaItem.formatTime(duration)
+        } else {
+            separatorLabel.isHidden = true
+            durationLabel.isHidden = true
+        }
+
+        let accent = isForward ? forwardColor : backwardColor
+        let neutral = abs(roundedDiff) == 0
+
+        if neutral {
+            deltaLabel.text = "0s"
+            deltaLabel.textColor = UIColor.white.withAlphaComponent(0.9)
+            deltaPill.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+            deltaPill.layer.borderColor = UIColor.white.withAlphaComponent(0.32).cgColor
+            deltaPill.layer.shadowColor = UIColor.clear.cgColor
+        } else {
+            deltaLabel.text = isForward ? "+\(roundedDiff)s »" : "« \(roundedDiff)s"
+            deltaLabel.textColor = isForward
+                ? UIColor(red: 0.80, green: 0.95, blue: 1.0, alpha: 1.0)
+                : UIColor(red: 1.0, green: 0.90, blue: 0.80, alpha: 1.0)
+            deltaPill.backgroundColor = accent.withAlphaComponent(0.24)
+            deltaPill.layer.borderColor = accent.withAlphaComponent(0.75).cgColor
+            deltaPill.layer.shadowColor = accent.cgColor
+        }
+
+        playedContainer.layer.shadowColor = accent.cgColor
+        deltaBridgeView.backgroundColor = accent
+        thumbHaloView.backgroundColor = accent.withAlphaComponent(0.38)
+        thumbView.layer.shadowColor = accent.cgColor
+        playedGradient.colors = isForward
+            ? [
+                UIColor(red: 0.14, green: 0.60, blue: 0.95, alpha: 1.0).cgColor,
+                forwardColor.cgColor,
+                UIColor.white.cgColor
+            ]
+            : [
+                UIColor(red: 0.92, green: 0.42, blue: 0.16, alpha: 1.0).cgColor,
+                backwardColor.cgColor,
+                UIColor(red: 1.0, green: 0.94, blue: 0.86, alpha: 1.0).cgColor
+            ]
+
+        trackContainer.isHidden = !hasKnownDuration
+        setNeedsLayout()
+        layoutIfNeeded()
+
+        if !isShowing || isHidden || alpha < 0.99 {
+            isShowing = true
+            layer.removeAllAnimations()
+            isHidden = false
+            transform = CGAffineTransform(translationX: 0, y: 10).scaledBy(x: 0.94, y: 0.94)
+            UIView.animate(
+                withDuration: 0.20,
+                delay: 0,
+                usingSpringWithDamping: 0.82,
+                initialSpringVelocity: 0.35,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.alpha = 1
+                self.transform = .identity
+            }
+        }
+    }
+
+    func hide(after delay: TimeInterval = 0, animated: Bool = true) {
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+
+        let performHide = { [weak self] in
+            guard let self = self else { return }
+            self.isShowing = false
+            guard animated else {
+                self.layer.removeAllAnimations()
+                self.alpha = 0
+                self.transform = .identity
+                self.isHidden = true
+                return
+            }
+            self.layer.removeAllAnimations()
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                options: [.beginFromCurrentState, .curveEaseIn, .allowUserInteraction],
+                animations: {
+                    self.alpha = 0
+                    self.transform = CGAffineTransform(translationX: 0, y: 6).scaledBy(x: 0.96, y: 0.96)
+                },
+                completion: { finished in
+                    if finished && !self.isShowing {
+                        self.isHidden = true
+                        self.transform = .identity
+                    }
+                }
+            )
+        }
+
+        if delay > 0 && animated {
+            let item = DispatchWorkItem(block: performHide)
+            hideWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        } else {
+            performHide()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        deltaPill.layer.cornerRadius = deltaPill.bounds.height / 2
+
+        let trackH: CGFloat = isCompactMode ? 4.5 : 6.5
+        let inset: CGFloat = 8
+        let usableW = max(1, trackContainer.bounds.width - inset * 2)
+        let centerY = trackContainer.bounds.height / 2
+
+        trackBgView.frame = CGRect(x: inset, y: centerY - trackH / 2, width: usableW, height: trackH)
+        trackBgView.layer.cornerRadius = trackH / 2
+
+        bufferedView.frame = CGRect(x: inset, y: centerY - trackH / 2, width: usableW * CGFloat(bufferedProgress), height: trackH)
+        bufferedView.layer.cornerRadius = trackH / 2
+
+        let minP = CGFloat(min(startProgress, currentProgress))
+        let maxP = CGFloat(max(startProgress, currentProgress))
+        let bridgeW = usableW * (maxP - minP)
+        deltaBridgeView.isHidden = bridgeW < 2
+        deltaBridgeView.frame = CGRect(x: inset + usableW * minP, y: centerY - (trackH + 4) / 2, width: bridgeW, height: trackH + 4)
+        deltaBridgeView.layer.cornerRadius = (trackH + 4) / 2
+
+        let playedW = max(0, usableW * CGFloat(currentProgress))
+        playedContainer.frame = CGRect(x: inset, y: centerY - trackH / 2, width: playedW, height: trackH)
+        playedGradient.frame = playedContainer.bounds
+        playedGradient.cornerRadius = trackH / 2
+
+        let tickH: CGFloat = isCompactMode ? 10 : 13
+        let tickX = inset + usableW * CGFloat(startProgress)
+        originTickView.frame = CGRect(x: tickX - 1, y: centerY - tickH / 2, width: 2, height: tickH)
+        originTickView.layer.cornerRadius = 1
+        originTickView.isHidden = abs(currentProgress - startProgress) < 0.008
+
+        let thumbX = inset + usableW * CGFloat(currentProgress)
+        let thumbSize: CGFloat = isCompactMode ? 11 : 14
+        let haloSize: CGFloat = isCompactMode ? 19 : 24
+        thumbHaloView.frame = CGRect(x: thumbX - haloSize / 2, y: centerY - haloSize / 2, width: haloSize, height: haloSize)
+        thumbHaloView.layer.cornerRadius = haloSize / 2
+        thumbView.frame = CGRect(x: thumbX - thumbSize / 2, y: centerY - thumbSize / 2, width: thumbSize, height: thumbSize)
+        thumbView.layer.cornerRadius = thumbSize / 2
+
+        CATransaction.commit()
+    }
+}
+
 final class CustomPlayerControlsView: UIView {
     // Callbacks
     var onClose: (() -> Void)?
@@ -310,19 +647,15 @@ final class CustomPlayerControlsView: UIView {
     private let batteryPercentLabel = UILabel()
     private let batteryIconView = UIImageView()
 
-    // Top bar items (matching screenshot: back arrow, truncated title, PiP, more menu)
-    private let closeGlass = PlayerGlassCapsuleView()
+    // Top bar items (bare icon buttons without background capsules)
     let closeButton = UIButton(type: .system)
     let titleLabel = UILabel()
     let subtitleLabel = UILabel()
-    private let topActionsGlass = PlayerGlassCapsuleView()
     let pipButton = UIButton(type: .system)
     let moreButton = UIButton(type: .system)
 
-    // Compact small-window chrome (top-left speed, top-right close X, bottom-right fullscreen)
-    private let miniSpeedGlass = PlayerGlassCapsuleView()
+    // Compact small-window chrome (top-left speed readout, top-right bare close X, bottom-right bare fullscreen)
     private let miniSpeedLabel = UILabel()
-    private let miniCloseGlass = PlayerGlassCapsuleView()
     let miniCloseButton = UIButton(type: .system)
     private var isNetworkSpeedHidden = false
 
@@ -331,12 +664,15 @@ final class CustomPlayerControlsView: UIView {
     let slider = CustomPlayerSlider()
     let currentTimeLabel = UILabel()
     let durationLabel = UILabel()
-    private let playGlass = PlayerGlassCapsuleView()
     let playPauseButton = UIButton(type: .system)
-    private let sourceGlass = PlayerGlassCapsuleView()
     let sourceListButton = UIButton(type: .system)
-    private let fullscreenGlass = PlayerGlassCapsuleView()
     let fullscreenButton = UIButton(type: .system)
+
+    // Special floating seek progress bar shown when swiping while menus are hidden
+    private let floatingSeekView = FloatingSeekProgressView()
+    private var floatingSeekBottomConstraint: NSLayoutConstraint?
+    private var floatingSeekWidthConstraint: NSLayoutConstraint?
+    private var floatingSeekMaxWidthConstraint: NSLayoutConstraint?
 
     // Dynamic layout constraints
     private var hudTopConstraint: NSLayoutConstraint?
@@ -345,10 +681,8 @@ final class CustomPlayerControlsView: UIView {
     private var errorTrailingConstraint: NSLayoutConstraint?
     private var isCompactWindowMode = true
 
-    // Center & loading
+    // Loading indicator (no center pause/play button)
     let loadingIndicator = UIActivityIndicatorView(style: .large)
-    private let centerPlayGlass = PlayerGlassCapsuleView()
-    let centerPlayButton = UIButton(type: .system)
 
     // Double-tap seek ripples
     private let leftRippleView = PlayerGlassCapsuleView()
@@ -389,6 +723,7 @@ final class CustomPlayerControlsView: UIView {
         setupMiniSpeedBadge()
         setupBottomBar()
         setupCenterAndHUD()
+        setupFloatingSeekView()
         setupRipples()
         setupSpeedBoostPill()
         setupErrorView()
@@ -398,8 +733,11 @@ final class CustomPlayerControlsView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         topGradientLayer.frame = topBar.bounds
         bottomGradientLayer.frame = bottomBar.bounds
+        CATransaction.commit()
     }
 
     private func setupGradients() {
@@ -426,11 +764,20 @@ final class CustomPlayerControlsView: UIView {
         bottomBar.layer.insertSublayer(bottomGradientLayer, at: 0)
     }
 
-    private func styleIconButton(_ button: UIButton, symbolName: String, pointSize: CGFloat = 16, weight: UIImage.SymbolWeight = .semibold) {
+    private func applyControlShadow(to view: UIView, opacity: Float = 0.72, radius: CGFloat = 3.5) {
+        view.layer.shadowColor = UIColor.black.cgColor
+        view.layer.shadowOpacity = opacity
+        view.layer.shadowRadius = radius
+        view.layer.shadowOffset = CGSize(width: 0, height: 1)
+    }
+
+    private func styleIconButton(_ button: UIButton, symbolName: String, pointSize: CGFloat = 17, weight: UIImage.SymbolWeight = .semibold) {
         button.translatesAutoresizingMaskIntoConstraints = false
+        button.backgroundColor = .clear
         button.tintColor = .white
         let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
         button.setImage(UIImage(systemName: symbolName, withConfiguration: cfg), for: .normal)
+        applyControlShadow(to: button)
     }
 
     private func setupTopBar() {
@@ -489,10 +836,8 @@ final class CustomPlayerControlsView: UIView {
         statusStripView.addSubview(clockLabel)
         statusStripView.addSubview(rightStatusStack)
 
-        closeGlass.translatesAutoresizingMaskIntoConstraints = false
-        styleIconButton(closeButton, symbolName: "chevron.left", pointSize: 16, weight: .bold)
+        styleIconButton(closeButton, symbolName: "chevron.left", pointSize: 19, weight: .semibold)
         closeButton.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
-        closeGlass.contentView.addSubview(closeButton)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.font = .systemFont(ofSize: 15.5, weight: .semibold)
@@ -501,29 +846,27 @@ final class CustomPlayerControlsView: UIView {
         titleLabel.numberOfLines = 1
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.text = "视频播放"
+        applyControlShadow(to: titleLabel, opacity: 0.65, radius: 3)
 
         subtitleLabel.isHidden = true
 
-        topActionsGlass.translatesAutoresizingMaskIntoConstraints = false
-
-        styleIconButton(pipButton, symbolName: "pip.enter", pointSize: 15)
+        styleIconButton(pipButton, symbolName: "pip.enter", pointSize: 17, weight: .medium)
         pipButton.addAction(UIAction { [weak self] _ in self?.onTogglePiP?() }, for: .touchUpInside)
         pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
 
-        styleIconButton(moreButton, symbolName: "ellipsis", pointSize: 16)
+        styleIconButton(moreButton, symbolName: "ellipsis", pointSize: 18, weight: .semibold)
         moreButton.showsMenuAsPrimaryAction = true
 
         let rightStack = UIStackView(arrangedSubviews: [pipButton, moreButton])
         rightStack.translatesAutoresizingMaskIntoConstraints = false
         rightStack.axis = .horizontal
         rightStack.alignment = .center
-        rightStack.spacing = 4
-        topActionsGlass.contentView.addSubview(rightStack)
+        rightStack.spacing = 8
 
         topBar.addSubview(statusStripView)
-        topBar.addSubview(closeGlass)
+        topBar.addSubview(closeButton)
         topBar.addSubview(titleLabel)
-        topBar.addSubview(topActionsGlass)
+        topBar.addSubview(rightStack)
 
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: topAnchor),
@@ -548,50 +891,37 @@ final class CustomPlayerControlsView: UIView {
             batteryIconView.widthAnchor.constraint(equalToConstant: 20),
             batteryIconView.heightAnchor.constraint(equalToConstant: 14),
 
-            closeGlass.topAnchor.constraint(equalTo: statusStripView.bottomAnchor, constant: 8),
-            closeGlass.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 20),
-            closeGlass.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -12),
-            closeGlass.widthAnchor.constraint(equalToConstant: 36),
-            closeGlass.heightAnchor.constraint(equalToConstant: 36),
+            closeButton.topAnchor.constraint(equalTo: statusStripView.bottomAnchor, constant: 6),
+            closeButton.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            closeButton.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -10),
+            closeButton.widthAnchor.constraint(equalToConstant: 36),
+            closeButton.heightAnchor.constraint(equalToConstant: 36),
 
-            closeButton.topAnchor.constraint(equalTo: closeGlass.contentView.topAnchor),
-            closeButton.bottomAnchor.constraint(equalTo: closeGlass.contentView.bottomAnchor),
-            closeButton.leadingAnchor.constraint(equalTo: closeGlass.contentView.leadingAnchor),
-            closeButton.trailingAnchor.constraint(equalTo: closeGlass.contentView.trailingAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 6),
+            titleLabel.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -12),
 
-            titleLabel.leadingAnchor.constraint(equalTo: closeGlass.trailingAnchor, constant: 10),
-            titleLabel.centerYAnchor.constraint(equalTo: closeGlass.centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: topActionsGlass.leadingAnchor, constant: -12),
+            rightStack.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            rightStack.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
 
-            topActionsGlass.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -20),
-            topActionsGlass.centerYAnchor.constraint(equalTo: closeGlass.centerYAnchor),
-            topActionsGlass.heightAnchor.constraint(equalToConstant: 36),
-
-            rightStack.leadingAnchor.constraint(equalTo: topActionsGlass.contentView.leadingAnchor, constant: 5),
-            rightStack.trailingAnchor.constraint(equalTo: topActionsGlass.contentView.trailingAnchor, constant: -5),
-            rightStack.topAnchor.constraint(equalTo: topActionsGlass.contentView.topAnchor),
-            rightStack.bottomAnchor.constraint(equalTo: topActionsGlass.contentView.bottomAnchor),
-
-            pipButton.widthAnchor.constraint(equalToConstant: 32),
-            pipButton.heightAnchor.constraint(equalToConstant: 32),
-            moreButton.widthAnchor.constraint(equalToConstant: 32),
-            moreButton.heightAnchor.constraint(equalToConstant: 32)
+            pipButton.widthAnchor.constraint(equalToConstant: 36),
+            pipButton.heightAnchor.constraint(equalToConstant: 36),
+            moreButton.widthAnchor.constraint(equalToConstant: 36),
+            moreButton.heightAnchor.constraint(equalToConstant: 36)
         ])
     }
 
     private func setupMiniSpeedBadge() {
-        miniSpeedGlass.translatesAutoresizingMaskIntoConstraints = false
-        miniSpeedGlass.isUserInteractionEnabled = false
         miniSpeedLabel.translatesAutoresizingMaskIntoConstraints = false
-        miniSpeedLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        miniSpeedLabel.isUserInteractionEnabled = false
+        miniSpeedLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
         miniSpeedLabel.textColor = UIColor.white.withAlphaComponent(0.95)
         miniSpeedLabel.text = "0.00 MB/s"
-        miniSpeedLabel.textAlignment = .center
-        miniSpeedGlass.contentView.addSubview(miniSpeedLabel)
-        addSubview(miniSpeedGlass)
+        miniSpeedLabel.textAlignment = .left
+        applyControlShadow(to: miniSpeedLabel, opacity: 0.85, radius: 3)
+        addSubview(miniSpeedLabel)
 
-        miniCloseGlass.translatesAutoresizingMaskIntoConstraints = false
-        styleIconButton(miniCloseButton, symbolName: "xmark", pointSize: 10.5, weight: .bold)
+        styleIconButton(miniCloseButton, symbolName: "xmark", pointSize: 12.5, weight: .bold)
         miniCloseButton.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             if let closeWin = self.onCloseWindow {
@@ -600,27 +930,17 @@ final class CustomPlayerControlsView: UIView {
                 self.onClose?()
             }
         }, for: .touchUpInside)
-        miniCloseGlass.contentView.addSubview(miniCloseButton)
-        addSubview(miniCloseGlass)
+        addSubview(miniCloseButton)
 
         NSLayoutConstraint.activate([
-            miniSpeedGlass.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            miniSpeedGlass.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            miniSpeedGlass.heightAnchor.constraint(equalToConstant: 20),
+            miniSpeedLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            miniSpeedLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            miniSpeedLabel.heightAnchor.constraint(equalToConstant: 20),
 
-            miniSpeedLabel.leadingAnchor.constraint(equalTo: miniSpeedGlass.contentView.leadingAnchor, constant: 8),
-            miniSpeedLabel.trailingAnchor.constraint(equalTo: miniSpeedGlass.contentView.trailingAnchor, constant: -8),
-            miniSpeedLabel.centerYAnchor.constraint(equalTo: miniSpeedGlass.contentView.centerYAnchor),
-
-            miniCloseGlass.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            miniCloseGlass.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            miniCloseGlass.widthAnchor.constraint(equalToConstant: 24),
-            miniCloseGlass.heightAnchor.constraint(equalToConstant: 24),
-
-            miniCloseButton.topAnchor.constraint(equalTo: miniCloseGlass.contentView.topAnchor),
-            miniCloseButton.bottomAnchor.constraint(equalTo: miniCloseGlass.contentView.bottomAnchor),
-            miniCloseButton.leadingAnchor.constraint(equalTo: miniCloseGlass.contentView.leadingAnchor),
-            miniCloseButton.trailingAnchor.constraint(equalTo: miniCloseGlass.contentView.trailingAnchor)
+            miniCloseButton.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            miniCloseButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            miniCloseButton.widthAnchor.constraint(equalToConstant: 28),
+            miniCloseButton.heightAnchor.constraint(equalToConstant: 28)
         ])
     }
 
@@ -628,33 +948,28 @@ final class CustomPlayerControlsView: UIView {
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bottomBar)
 
-        playGlass.translatesAutoresizingMaskIntoConstraints = false
-        playGlass.contentView.backgroundColor = UIColor(red: 0.22, green: 0.24, blue: 0.28, alpha: 0.62)
-        styleIconButton(playPauseButton, symbolName: "pause.fill", pointSize: 17, weight: .bold)
+        styleIconButton(playPauseButton, symbolName: "pause.fill", pointSize: 21, weight: .semibold)
         playPauseButton.addAction(UIAction { [weak self] _ in self?.onTogglePlay?() }, for: .touchUpInside)
-        playGlass.contentView.addSubview(playPauseButton)
 
-        sourceGlass.translatesAutoresizingMaskIntoConstraints = false
-        sourceGlass.isHidden = true
         sourceListButton.translatesAutoresizingMaskIntoConstraints = false
+        sourceListButton.backgroundColor = .clear
+        sourceListButton.isHidden = true
         sourceListButton.setTitle("选集", for: .normal)
         sourceListButton.setTitleColor(.white, for: .normal)
-        sourceListButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        sourceListButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        sourceListButton.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        sourceListButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
         sourceListButton.showsMenuAsPrimaryAction = true
-        sourceGlass.contentView.addSubview(sourceListButton)
+        applyControlShadow(to: sourceListButton, opacity: 0.78, radius: 3)
 
-        fullscreenGlass.translatesAutoresizingMaskIntoConstraints = false
-        styleIconButton(fullscreenButton, symbolName: "arrow.up.left.and.arrow.down.right", pointSize: 13.5, weight: .semibold)
+        styleIconButton(fullscreenButton, symbolName: "arrow.up.left.and.arrow.down.right", pointSize: 16, weight: .semibold)
         fullscreenButton.addAction(UIAction { [weak self] _ in self?.onToggleFullscreen?() }, for: .touchUpInside)
-        fullscreenGlass.contentView.addSubview(fullscreenButton)
 
-        let rightStack = UIStackView(arrangedSubviews: [sourceGlass, fullscreenGlass])
+        let rightStack = UIStackView(arrangedSubviews: [sourceListButton, fullscreenButton])
         rightStack.axis = .horizontal
         rightStack.alignment = .center
-        rightStack.spacing = 8
+        rightStack.spacing = 10
 
-        let controlsRow = UIStackView(arrangedSubviews: [playGlass, UIView(), rightStack])
+        let controlsRow = UIStackView(arrangedSubviews: [playPauseButton, UIView(), rightStack])
         controlsRow.translatesAutoresizingMaskIntoConstraints = false
         controlsRow.axis = .horizontal
         controlsRow.alignment = .center
@@ -667,14 +982,16 @@ final class CustomPlayerControlsView: UIView {
         currentTimeLabel.textAlignment = .left
         currentTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
         currentTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        applyControlShadow(to: currentTimeLabel, opacity: 0.72, radius: 2.5)
 
         durationLabel.translatesAutoresizingMaskIntoConstraints = false
         durationLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        durationLabel.textColor = UIColor.white.withAlphaComponent(0.76)
+        durationLabel.textColor = UIColor.white.withAlphaComponent(0.78)
         durationLabel.text = "00:00"
         durationLabel.textAlignment = .right
         durationLabel.setContentHuggingPriority(.required, for: .horizontal)
         durationLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        applyControlShadow(to: durationLabel, opacity: 0.72, radius: 2.5)
 
         slider.translatesAutoresizingMaskIntoConstraints = false
 
@@ -697,33 +1014,21 @@ final class CustomPlayerControlsView: UIView {
             progressRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -20),
 
             controlsRow.topAnchor.constraint(equalTo: progressRow.bottomAnchor, constant: 4),
-            controlsRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 20),
-            controlsRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            controlsRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            controlsRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -14),
             controlsRow.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -2),
 
             slider.heightAnchor.constraint(equalToConstant: 24),
             currentTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 40),
             durationLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 40),
 
-            playGlass.widthAnchor.constraint(equalToConstant: 40),
-            playGlass.heightAnchor.constraint(equalToConstant: 40),
-            playPauseButton.topAnchor.constraint(equalTo: playGlass.contentView.topAnchor),
-            playPauseButton.bottomAnchor.constraint(equalTo: playGlass.contentView.bottomAnchor),
-            playPauseButton.leadingAnchor.constraint(equalTo: playGlass.contentView.leadingAnchor),
-            playPauseButton.trailingAnchor.constraint(equalTo: playGlass.contentView.trailingAnchor),
+            playPauseButton.widthAnchor.constraint(equalToConstant: 40),
+            playPauseButton.heightAnchor.constraint(equalToConstant: 40),
 
-            sourceGlass.heightAnchor.constraint(equalToConstant: 36),
-            sourceListButton.topAnchor.constraint(equalTo: sourceGlass.contentView.topAnchor),
-            sourceListButton.bottomAnchor.constraint(equalTo: sourceGlass.contentView.bottomAnchor),
-            sourceListButton.leadingAnchor.constraint(equalTo: sourceGlass.contentView.leadingAnchor),
-            sourceListButton.trailingAnchor.constraint(equalTo: sourceGlass.contentView.trailingAnchor),
+            sourceListButton.heightAnchor.constraint(equalToConstant: 36),
 
-            fullscreenGlass.widthAnchor.constraint(equalToConstant: 34),
-            fullscreenGlass.heightAnchor.constraint(equalToConstant: 34),
-            fullscreenButton.topAnchor.constraint(equalTo: fullscreenGlass.contentView.topAnchor),
-            fullscreenButton.bottomAnchor.constraint(equalTo: fullscreenGlass.contentView.bottomAnchor),
-            fullscreenButton.leadingAnchor.constraint(equalTo: fullscreenGlass.contentView.leadingAnchor),
-            fullscreenButton.trailingAnchor.constraint(equalTo: fullscreenGlass.contentView.trailingAnchor)
+            fullscreenButton.widthAnchor.constraint(equalToConstant: 34),
+            fullscreenButton.heightAnchor.constraint(equalToConstant: 34)
         ])
     }
 
@@ -732,14 +1037,6 @@ final class CustomPlayerControlsView: UIView {
         loadingIndicator.color = .white
         loadingIndicator.hidesWhenStopped = true
         addSubview(loadingIndicator)
-
-        centerPlayGlass.translatesAutoresizingMaskIntoConstraints = false
-        centerPlayGlass.contentView.backgroundColor = UIColor(red: 0.22, green: 0.24, blue: 0.28, alpha: 0.62)
-        centerPlayGlass.isHidden = true
-        styleIconButton(centerPlayButton, symbolName: "play.fill", pointSize: 24, weight: .bold)
-        centerPlayButton.addAction(UIAction { [weak self] _ in self?.onTogglePlay?() }, for: .touchUpInside)
-        centerPlayGlass.contentView.addSubview(centerPlayButton)
-        addSubview(centerPlayGlass)
 
         hudGlass.translatesAutoresizingMaskIntoConstraints = false
         hudGlass.alpha = 0
@@ -779,15 +1076,6 @@ final class CustomPlayerControlsView: UIView {
             loadingIndicator.centerXAnchor.constraint(equalTo: centerXAnchor),
             loadingIndicator.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            centerPlayGlass.centerXAnchor.constraint(equalTo: centerXAnchor),
-            centerPlayGlass.centerYAnchor.constraint(equalTo: centerYAnchor),
-            centerPlayGlass.widthAnchor.constraint(equalToConstant: 62),
-            centerPlayGlass.heightAnchor.constraint(equalToConstant: 62),
-            centerPlayButton.topAnchor.constraint(equalTo: centerPlayGlass.contentView.topAnchor),
-            centerPlayButton.bottomAnchor.constraint(equalTo: centerPlayGlass.contentView.bottomAnchor),
-            centerPlayButton.leadingAnchor.constraint(equalTo: centerPlayGlass.contentView.leadingAnchor),
-            centerPlayButton.trailingAnchor.constraint(equalTo: centerPlayGlass.contentView.trailingAnchor),
-
             hudTop,
             hudGlass.centerXAnchor.constraint(equalTo: centerXAnchor),
             hudGlass.heightAnchor.constraint(equalToConstant: 36),
@@ -804,6 +1092,28 @@ final class CustomPlayerControlsView: UIView {
             hudProgressFill.topAnchor.constraint(equalTo: hudProgressTrack.topAnchor),
             hudProgressFill.bottomAnchor.constraint(equalTo: hudProgressTrack.bottomAnchor),
             hudProgressWidthConstraint!
+        ])
+    }
+
+    private func setupFloatingSeekView() {
+        floatingSeekView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(floatingSeekView)
+
+        let bottomConstraint = floatingSeekView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -14)
+        let widthConstraint = floatingSeekView.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.72)
+        widthConstraint.priority = .defaultHigh
+        let maxWidthConstraint = floatingSeekView.widthAnchor.constraint(lessThanOrEqualToConstant: 440)
+        floatingSeekBottomConstraint = bottomConstraint
+        floatingSeekWidthConstraint = widthConstraint
+        floatingSeekMaxWidthConstraint = maxWidthConstraint
+
+        NSLayoutConstraint.activate([
+            floatingSeekView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            bottomConstraint,
+            widthConstraint,
+            maxWidthConstraint,
+            floatingSeekView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 14),
+            floatingSeekView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14)
         ])
     }
 
@@ -951,32 +1261,35 @@ final class CustomPlayerControlsView: UIView {
         areControlsVisible = visible
         let targetAlpha: CGFloat = visible ? 1.0 : 0.0
 
+        if visible {
+            floatingSeekView.hide(after: 0, animated: false)
+        }
+
         let apply = {
             if self.isCompactWindowMode {
                 self.topBar.alpha = 0
                 self.bottomBar.alpha = 1
-                self.miniSpeedGlass.alpha = self.isNetworkSpeedHidden ? 0 : targetAlpha
-                self.miniCloseGlass.alpha = targetAlpha
-                self.fullscreenGlass.alpha = targetAlpha
-                self.centerPlayGlass.alpha = 0
+                self.miniSpeedLabel.alpha = self.isNetworkSpeedHidden ? 0 : targetAlpha
+                self.miniCloseButton.alpha = targetAlpha
+                self.fullscreenButton.alpha = targetAlpha
             } else {
                 self.topBar.alpha = targetAlpha
                 self.bottomBar.alpha = targetAlpha
-                self.miniSpeedGlass.alpha = 0
-                self.miniCloseGlass.alpha = 0
-                self.fullscreenGlass.alpha = 1
-                self.centerPlayGlass.alpha = (!visible || self.centerPlayGlass.isHidden) ? 0 : 1
+                self.miniSpeedLabel.alpha = 0
+                self.miniCloseButton.alpha = 0
+                self.fullscreenButton.alpha = 1
             }
         }
         let finish: (Bool) -> Void = { _ in
+            let currentlyVisible = self.areControlsVisible
             if self.isCompactWindowMode {
                 self.topBar.isUserInteractionEnabled = false
-                self.miniCloseGlass.isUserInteractionEnabled = visible
-                self.bottomBar.isUserInteractionEnabled = visible
+                self.miniCloseButton.isUserInteractionEnabled = currentlyVisible
+                self.bottomBar.isUserInteractionEnabled = currentlyVisible
             } else {
-                self.topBar.isUserInteractionEnabled = visible
-                self.miniCloseGlass.isUserInteractionEnabled = false
-                self.bottomBar.isUserInteractionEnabled = visible
+                self.topBar.isUserInteractionEnabled = currentlyVisible
+                self.miniCloseButton.isUserInteractionEnabled = false
+                self.bottomBar.isUserInteractionEnabled = currentlyVisible
             }
         }
 
@@ -990,7 +1303,7 @@ final class CustomPlayerControlsView: UIView {
 
     func updateSourceListVisibility(count: Int) {
         sourceCandidateCount = count
-        sourceGlass.isHidden = isCompactWindowMode || count <= 1
+        sourceListButton.isHidden = isCompactWindowMode || count <= 1
         if count > 1 {
             sourceListButton.setTitle("选集 \(count)", for: .normal)
         }
@@ -999,40 +1312,43 @@ final class CustomPlayerControlsView: UIView {
     func updatePlayingState(isPlaying: Bool, isBuffering: Bool) {
         isPlayingState = isPlaying
         let iconName = isPlaying ? "pause.fill" : "play.fill"
-        let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .bold)
+        let cfg = UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)
         playPauseButton.setImage(UIImage(systemName: iconName, withConfiguration: cfg), for: .normal)
-        let shouldHideCenter = isCompactWindowMode || isPlaying || isBuffering || !errorContainer.isHidden
-        centerPlayGlass.isHidden = shouldHideCenter
-        centerPlayGlass.alpha = (!shouldHideCenter && areControlsVisible) ? 1 : 0
     }
 
-    func applyLayoutMode(isFullscreen: Bool) {
+    func applyLayoutMode(isFullscreen: Bool, forceVisible: Bool = false) {
+        if forceVisible {
+            areControlsVisible = true
+        }
         isCompactWindowMode = !isFullscreen
+        let visible = areControlsVisible
+        let targetAlpha: CGFloat = visible ? 1.0 : 0.0
+
+        floatingSeekView.applyCompactMode(!isFullscreen)
+        floatingSeekBottomConstraint?.constant = isFullscreen ? -38 : -12
+        floatingSeekMaxWidthConstraint?.constant = isFullscreen ? 440 : 320
 
         topBar.isHidden = !isFullscreen
-        topBar.isUserInteractionEnabled = isFullscreen && areControlsVisible
+        topBar.alpha = isFullscreen ? targetAlpha : 0
+        topBar.isUserInteractionEnabled = isFullscreen && visible
         topGradientLayer.isHidden = !isFullscreen
         bottomGradientLayer.isHidden = !isFullscreen
 
+        bottomBar.isHidden = false
+        bottomBar.alpha = isFullscreen ? targetAlpha : 1
+        bottomBar.isUserInteractionEnabled = visible
+
         progressRow.isHidden = !isFullscreen
-        playGlass.isHidden = !isFullscreen
-        sourceGlass.isHidden = !isFullscreen || sourceCandidateCount <= 1
+        playPauseButton.isHidden = !isFullscreen
+        sourceListButton.isHidden = !isFullscreen || sourceCandidateCount <= 1
 
-        miniSpeedGlass.isHidden = isFullscreen || isNetworkSpeedHidden
-        miniSpeedGlass.alpha = (!isFullscreen && !isNetworkSpeedHidden && areControlsVisible) ? 1 : 0
-        miniCloseGlass.isHidden = isFullscreen
-        miniCloseGlass.alpha = (!isFullscreen && areControlsVisible) ? 1 : 0
-        miniCloseGlass.isUserInteractionEnabled = !isFullscreen && areControlsVisible
-        fullscreenGlass.alpha = areControlsVisible ? 1 : 0
-
-        if isFullscreen {
-            let shouldHideCenter = isPlayingState || loadingIndicator.isAnimating || !errorContainer.isHidden
-            centerPlayGlass.isHidden = shouldHideCenter
-            centerPlayGlass.alpha = (!shouldHideCenter && areControlsVisible) ? 1 : 0
-        } else {
-            centerPlayGlass.isHidden = true
-            centerPlayGlass.alpha = 0
-        }
+        miniSpeedLabel.isHidden = isFullscreen || isNetworkSpeedHidden
+        miniSpeedLabel.alpha = (!isFullscreen && !isNetworkSpeedHidden && visible) ? 1 : 0
+        miniCloseButton.isHidden = isFullscreen
+        miniCloseButton.alpha = (!isFullscreen && visible) ? 1 : 0
+        miniCloseButton.isUserInteractionEnabled = !isFullscreen && visible
+        fullscreenButton.isHidden = false
+        fullscreenButton.alpha = visible ? 1 : 0
 
         hudTopConstraint?.constant = isFullscreen ? 78 : 34
         speedBoostTopConstraint?.constant = isFullscreen ? 78 : 34
@@ -1041,19 +1357,37 @@ final class CustomPlayerControlsView: UIView {
 
         let fsSymbol = isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
         fullscreenButton.setImage(
-            UIImage(systemName: fsSymbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: isFullscreen ? 14 : 13, weight: .semibold)),
+            UIImage(systemName: fsSymbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: isFullscreen ? 16 : 13.5, weight: .semibold)),
             for: .normal
         )
         pipButton.setImage(
             UIImage(systemName: isPiPActiveState ? "pip.exit" : "pip.enter",
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)),
             for: .normal
         )
         playPauseButton.setImage(
             UIImage(systemName: isPlayingState ? "pause.fill" : "play.fill",
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .bold)),
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)),
             for: .normal
         )
+
+        topBar.setNeedsLayout()
+        bottomBar.setNeedsLayout()
+        slider.setNeedsLayout()
+        setNeedsLayout()
+    }
+
+    func updateFloatingSeek(targetTime: TimeInterval, startTime: TimeInterval, duration: TimeInterval) {
+        floatingSeekView.update(
+            targetTime: targetTime,
+            startTime: startTime,
+            duration: duration,
+            bufferedProgress: slider.bufferedValue
+        )
+    }
+
+    func hideFloatingSeek(after delay: TimeInterval = 0, animated: Bool = true) {
+        floatingSeekView.hide(after: delay, animated: animated)
     }
 
     func updateNetworkSpeed(bytesPerSecond: Double, isHidden: Bool = false) {
@@ -1061,8 +1395,8 @@ final class CustomPlayerControlsView: UIView {
         let text = CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: bytesPerSecond)
         statusSpeedLabel.isHidden = isHidden
         statusSpeedLabel.text = isHidden ? "" : text
-        miniSpeedGlass.isHidden = isHidden || !isCompactWindowMode
-        miniSpeedGlass.alpha = (!isHidden && isCompactWindowMode && areControlsVisible) ? 1 : 0
+        miniSpeedLabel.isHidden = isHidden || !isCompactWindowMode
+        miniSpeedLabel.alpha = (!isHidden && isCompactWindowMode && areControlsVisible) ? 1 : 0
         if !isHidden {
             miniSpeedLabel.text = text
         }
@@ -1091,7 +1425,7 @@ final class CustomPlayerControlsView: UIView {
     func updatePiPIcon(isActive: Bool) {
         isPiPActiveState = isActive
         let name = isActive ? "pip.exit" : "pip.enter"
-        let cfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
         pipButton.setImage(UIImage(systemName: name, withConfiguration: cfg), for: .normal)
     }
 
@@ -1115,7 +1449,7 @@ final class CustomPlayerControlsView: UIView {
 
     func showError(_ message: String) {
         loadingIndicator.stopAnimating()
-        centerPlayGlass.isHidden = true
+        floatingSeekView.hide(after: 0, animated: false)
         errorMessageLabel.text = message
         errorContainer.isHidden = false
         setControlsVisible(true, animated: true)
