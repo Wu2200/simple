@@ -53,6 +53,104 @@ struct CustomPlayerMediaItem: Equatable {
         mediaKind == .audio
     }
 
+    static let minSniffedVideoShortEdge: CGFloat = 481
+
+    static func isPreviewURL(_ url: URL) -> Bool {
+        let host = (url.host ?? "").lowercased()
+        if !host.isEmpty {
+            if host.range(of: #"^(?:.*\.)?(?:thumbs?|previews?)(?:[-.]|$)"#, options: .regularExpression) != nil {
+                return true
+            }
+        }
+        let path = url.path.lowercased()
+        if !path.isEmpty {
+            if path.range(of: #"(?:^|[/_.-])(?:previews?|video[_-]?previews?|hover[_-]?previews?|card[_-]?previews?|vidpreviews?|teasers?|storyboards?|sprites?|thumbs?|thumbnails?)(?:[/_.-]|$)"#, options: .regularExpression) != nil {
+                return true
+            }
+        }
+        let query = (url.query ?? "").lowercased()
+        if !query.isEmpty {
+            if query.range(of: #"(?:^|&)(?:(?:is_?preview|preview)=(?:1|true|yes)|(?:type|kind|role|mode)=(?:preview|hover_?preview|video_?preview|teaser|storyboard|sprite))(?:&|$)"#, options: .regularExpression) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func recognizedResolutionBounds(in url: URL) -> (min: Int, max: Int)? {
+        let absolute = url.absoluteString
+        let withoutHash = absolute.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? absolute
+        let lower = withoutHash.lowercased()
+        let nsRange = NSRange(lower.startIndex..., in: lower)
+
+        var values: [Int] = []
+        var hasHighResWord = false
+
+        if let highRe = try? NSRegularExpression(pattern: #"(?:^|[,/_?&=.-])(?:2k|4k|8k|uhd|fhd)(?=$|[,/_?&=.#-])"#, options: [.caseInsensitive]),
+           highRe.firstMatch(in: lower, options: [], range: nsRange) != nil {
+            hasHighResWord = true
+            values.append(1440)
+        }
+
+        if let pRe = try? NSRegularExpression(pattern: #"(?:^|[,/_?&=.-])(\d{2,4})p(?=$|[,/_?&=.#-])"#, options: [.caseInsensitive]) {
+            for match in pRe.matches(in: lower, options: [], range: nsRange) {
+                guard let range = Range(match.range(at: 1), in: lower),
+                      let n = Int(lower[range]),
+                      n >= 100 && n <= 4320 else { continue }
+                values.append(n)
+            }
+        }
+
+        if let wxhRe = try? NSRegularExpression(pattern: #"(?:^|[,/_?&=.-])(\d{2,4})x(\d{2,4})(?=$|[,/_?&=.#-])"#, options: [.caseInsensitive]) {
+            for match in wxhRe.matches(in: lower, options: [], range: nsRange) {
+                guard let r1 = Range(match.range(at: 1), in: lower),
+                      let r2 = Range(match.range(at: 2), in: lower),
+                      let a = Int(lower[r1]),
+                      let b = Int(lower[r2]) else { continue }
+                let shortEdge = min(a, b)
+                let longEdge = max(a, b)
+                guard shortEdge >= 120 && shortEdge <= 4320 && longEdge >= 160 else { continue }
+                guard Double(longEdge) / Double(shortEdge) <= 3.2 else { continue }
+                values.append(shortEdge)
+            }
+        }
+
+        if let query = url.query?.lowercased(), !query.isEmpty,
+           let qRe = try? NSRegularExpression(pattern: #"(?:^|&)(?:quality|res|resolution|height|q)=(\d{2,4})p?(?=&|$)"#, options: [.caseInsensitive]) {
+            let qRange = NSRange(query.startIndex..., in: query)
+            for match in qRe.matches(in: query, options: [], range: qRange) {
+                guard let range = Range(match.range(at: 1), in: query),
+                      let n = Int(query[range]),
+                      n >= 100 && n <= 4320 else { continue }
+                values.append(n)
+            }
+        }
+
+        guard let minVal = values.min(), let maxVal = values.max() else {
+            return hasHighResWord ? (1440, 1440) : nil
+        }
+        return (min: minVal, max: maxVal)
+    }
+
+    static func isLowResolutionURL(_ url: URL) -> Bool {
+        guard let bounds = recognizedResolutionBounds(in: url) else { return false }
+        return bounds.max <= 480
+    }
+
+    static func shouldFilterFromSniffing(
+        url: URL,
+        isAudio: Bool,
+        videoWidth: CGFloat = 0,
+        videoHeight: CGFloat = 0
+    ) -> Bool {
+        if isAudio { return false }
+        if isPreviewURL(url) { return true }
+        if videoWidth.isFinite && videoHeight.isFinite && videoWidth > 0 && videoHeight > 0 {
+            return min(videoWidth, videoHeight) < minSniffedVideoShortEdge
+        }
+        return isLowResolutionURL(url)
+    }
+
     var isLandscapePreferred: Bool {
         !isAudioOnly && width > 0 && height > 0 && width >= height
     }
@@ -1092,6 +1190,9 @@ enum CustomPlayerScript {
                 }
                 if (url) {
                     var isAudio = (el.tagName === 'AUDIO') || audioRegex.test(url) || (mimeType && mimeType.toLowerCase().indexOf('audio/') === 0);
+                    if (!isAudio && el.videoWidth > 0 && el.videoHeight > 0 && Math.min(el.videoWidth, el.videoHeight) <= 480) {
+                        continue;
+                    }
                     list.push({
                         url: url,
                         title: document.title || '',
@@ -1104,6 +1205,8 @@ enum CustomPlayerScript {
                         isLive: el.duration === Infinity,
                         width: isAudio ? 0 : (el.videoWidth || Math.round(el.getBoundingClientRect().width) || 0),
                         height: isAudio ? 0 : (el.videoHeight || Math.round(el.getBoundingClientRect().height) || 0),
+                        videoWidth: isAudio ? 0 : (Number(el.videoWidth) || 0),
+                        videoHeight: isAudio ? 0 : (Number(el.videoHeight) || 0),
                         tagName: el.tagName,
                         mimeType: mimeType,
                         mediaKind: isAudio ? 'audio' : 'video',
@@ -1170,6 +1273,16 @@ enum CustomPlayerScript {
 
             var AUDIO_EXT_RE = /\\.(mp3|m4a|aac|flac|wav|ogg|opus|oga|weba|caf|aiff)(\\?|#|$)/i;
             var VIDEO_EXT_RE = /\\.(m3u8|mp4|mov|m4v|webm|mkv)(\\?|#|$)/i;
+            var MIN_VIDEO_SHORT_EDGE = 481;
+            var PREVIEW_HOST_RE = /^(?:.*\\.)?(?:thumbs?|previews?)(?:[-.]|$)/i;
+            var PREVIEW_PATH_RE = /(?:^|[/_.-])(?:previews?|video[_-]?previews?|hover[_-]?previews?|card[_-]?previews?|vidpreviews?|teasers?|storyboards?|sprites?|thumbs?|thumbnails?)(?:[/_.-]|$)/i;
+            var PREVIEW_QUERY_RE = /(?:^|&)(?:(?:is_?preview|preview)=(?:1|true|yes)|(?:type|kind|role|mode)=(?:preview|hover_?preview|video_?preview|teaser|storyboard|sprite))(?:&|$)/i;
+            var PREVIEW_ATTR_TOKEN_RE = /(?:^|[\\s_.-])(?:video[_-]?preview|thumb[_-]?preview|hover[_-]?preview|card[_-]?preview|preview[_-]?video|thumb[_-]?video|video[_-]?thumb|vidpreview)(?:$|[\\s_.-])/i;
+            var PREVIEW_CONTAINER_SELECTOR = '[data-preview]:not([data-preview="false"]):not([data-preview="0"]),[data-is-preview="1"],[data-is-preview="true"],[data-role*="preview" i],[class*="video-preview" i],[class*="video_preview" i],[class*="thumb-preview" i],[class*="thumb__preview" i],[class*="thumb_preview" i],[class*="hover-preview" i],[class*="hover_preview" i],[class*="card-preview" i],[class*="card_preview" i],[class*="preview-video" i],[class*="preview_video" i],[class*="video-thumb" i],[class*="video_thumb" i]';
+            var HIGH_RES_WORD_RE = /(?:^|[,/_?&=.-])(?:2k|4k|8k|uhd|fhd)(?=$|[,/_?&=.#-])/i;
+            var RES_P_RE = /(?:^|[,/_?&=.-])(\\d{2,4})p(?=$|[,/_?&=.#-])/gi;
+            var RES_WXH_RE = /(?:^|[,/_?&=.-])(\\d{2,4})x(\\d{2,4})(?=$|[,/_?&=.#-])/gi;
+            var RES_QUERY_RE = /(?:^|&)(?:quality|res|resolution|height|q)=(\\d{2,4})p?(?=&|$)/gi;
 
             window.__simple_player_set_bottom_inset__ = function(px) {
                 var next = Math.max(24, Number(px) || 24);
@@ -1299,6 +1412,179 @@ enum CustomPlayerScript {
                 }
             }
 
+            function isPreviewVideoURL(u) {
+                if (!u || typeof u !== 'string') return false;
+                try {
+                    var parsed = new URL(u, window.location.href);
+                    var host = (parsed.hostname || '').toLowerCase();
+                    if (host && PREVIEW_HOST_RE.test(host)) return true;
+                    var path = (parsed.pathname || '').toLowerCase();
+                    if (path && PREVIEW_PATH_RE.test(path)) return true;
+                    var query = (parsed.search || '').replace(/^\\?/, '').toLowerCase();
+                    if (query && PREVIEW_QUERY_RE.test(query)) return true;
+                } catch(e) {
+                    var raw = u.split('#')[0];
+                    var qIdx = raw.indexOf('?');
+                    var rawPath = (qIdx >= 0 ? raw.slice(0, qIdx) : raw).toLowerCase();
+                    var rawQuery = (qIdx >= 0 ? raw.slice(qIdx + 1) : '').toLowerCase();
+                    if (rawPath && PREVIEW_PATH_RE.test(rawPath)) return true;
+                    if (rawQuery && PREVIEW_QUERY_RE.test(rawQuery)) return true;
+                }
+                return false;
+            }
+
+            function parseResolutionBoundsFromURL(u) {
+                if (!u || typeof u !== 'string') return null;
+                var clean = u.split('#')[0].toLowerCase();
+                var minRes = Infinity;
+                var maxRes = 0;
+                function record(val) {
+                    if (val >= 100 && val <= 4320) {
+                        if (val < minRes) minRes = val;
+                        if (val > maxRes) maxRes = val;
+                    }
+                }
+                if (HIGH_RES_WORD_RE.test(clean)) {
+                    record(1440);
+                }
+                var m;
+                RES_P_RE.lastIndex = 0;
+                while ((m = RES_P_RE.exec(clean)) !== null) {
+                    record(parseInt(m[1], 10));
+                }
+                RES_WXH_RE.lastIndex = 0;
+                while ((m = RES_WXH_RE.exec(clean)) !== null) {
+                    var a = parseInt(m[1], 10);
+                    var b = parseInt(m[2], 10);
+                    var shortEdge = Math.min(a, b);
+                    var longEdge = Math.max(a, b);
+                    if (shortEdge >= 120 && shortEdge <= 4320 && longEdge >= 160 && (longEdge / shortEdge) <= 3.2) {
+                        record(shortEdge);
+                    }
+                }
+                var qIdx = clean.indexOf('?');
+                if (qIdx >= 0) {
+                    var query = clean.slice(qIdx + 1);
+                    RES_QUERY_RE.lastIndex = 0;
+                    while ((m = RES_QUERY_RE.exec(query)) !== null) {
+                        record(parseInt(m[1], 10));
+                    }
+                }
+                if (maxRes <= 0) return null;
+                return { min: minRes, max: maxRes };
+            }
+
+            function parseResolutionBoundsFromAttrs(node) {
+                if (!node || typeof node.getAttribute !== 'function') return null;
+                var attrNames = ['res', 'data-res', 'data-resolution', 'quality', 'data-quality', 'label', 'data-label', 'size', 'data-size'];
+                var minRes = Infinity;
+                var maxRes = 0;
+                function record(val) {
+                    if (val >= 100 && val <= 4320) {
+                        if (val < minRes) minRes = val;
+                        if (val > maxRes) maxRes = val;
+                    }
+                }
+                for (var i = 0; i < attrNames.length; i++) {
+                    var raw = node.getAttribute(attrNames[i]);
+                    if (!raw || typeof raw !== 'string') continue;
+                    var s = raw.trim().toLowerCase();
+                    if (!s) continue;
+                    if (HIGH_RES_WORD_RE.test(s) || s === '2k' || s === '4k' || s === '8k' || s === 'uhd' || s === 'fhd') {
+                        record(1440);
+                        continue;
+                    }
+                    var pure = s.match(/^(\\d{2,4})p?$/);
+                    if (pure) {
+                        record(parseInt(pure[1], 10));
+                        continue;
+                    }
+                    var wxh = s.match(/^(\\d{2,4})x(\\d{2,4})$/);
+                    if (wxh) {
+                        var a = parseInt(wxh[1], 10);
+                        var b = parseInt(wxh[2], 10);
+                        var shortEdge = Math.min(a, b);
+                        var longEdge = Math.max(a, b);
+                        if (shortEdge >= 120 && shortEdge <= 4320 && longEdge >= 160 && (longEdge / shortEdge) <= 3.2) {
+                            record(shortEdge);
+                        }
+                    }
+                }
+                if (maxRes <= 0) return null;
+                return { min: minRes, max: maxRes };
+            }
+
+            function isLowResolutionVideoURL(u) {
+                var bounds = parseResolutionBoundsFromURL(u);
+                return !!(bounds && bounds.max < MIN_VIDEO_SHORT_EDGE);
+            }
+
+            function isLowResolutionVideoElement(el, url, sourceEl) {
+                if (el && el.tagName === 'VIDEO') {
+                    var vw = Number(el.videoWidth) || 0;
+                    var vh = Number(el.videoHeight) || 0;
+                    if (vw > 0 && vh > 0) {
+                        return Math.min(vw, vh) < MIN_VIDEO_SHORT_EDGE;
+                    }
+                }
+                var srcAttrBounds = parseResolutionBoundsFromAttrs(sourceEl);
+                if (srcAttrBounds) {
+                    return srcAttrBounds.max < MIN_VIDEO_SHORT_EDGE;
+                }
+                var elAttrBounds = parseResolutionBoundsFromAttrs(el);
+                if (elAttrBounds) {
+                    return elAttrBounds.max < MIN_VIDEO_SHORT_EDGE;
+                }
+                return isLowResolutionVideoURL(url);
+            }
+
+            function isPreviewVideoElement(el) {
+                if (!el || el.tagName !== 'VIDEO') return false;
+                try {
+                    if (el.hasAttribute && el.hasAttribute('data-preview')) {
+                        var dp = (el.getAttribute('data-preview') || '').trim().toLowerCase();
+                        if (dp !== 'false' && dp !== '0') return true;
+                    }
+                    if (el.hasAttribute && el.hasAttribute('data-is-preview')) {
+                        var dip = (el.getAttribute('data-is-preview') || '').trim().toLowerCase();
+                        if (dip !== 'false' && dip !== '0') return true;
+                    }
+                    var selfMeta = [
+                        el.getAttribute && el.getAttribute('data-role') || '',
+                        el.className && typeof el.className === 'string' ? el.className : '',
+                        el.id || ''
+                    ].join(' ');
+                    if (selfMeta && PREVIEW_ATTR_TOKEN_RE.test(selfMeta)) return true;
+                    if (typeof el.closest === 'function' && el.closest('a[href]')) {
+                        return true;
+                    }
+                    var hasControls = !!(el.controls || (el.hasAttribute && el.hasAttribute('controls')));
+                    if (!hasControls) {
+                        if (typeof el.closest === 'function' && el.closest(PREVIEW_CONTAINER_SELECTOR)) {
+                            return true;
+                        }
+                        var isMuted = !!(el.muted || (el.hasAttribute && el.hasAttribute('muted')));
+                        var isLoop = !!(el.loop || (el.hasAttribute && el.hasAttribute('loop')));
+                        var dur = (typeof el.duration === 'number') ? el.duration : NaN;
+                        if (isMuted && isLoop && isFinite(dur) && dur > 0 && dur <= 12) {
+                            var vw = Number(el.videoWidth) || 0;
+                            var vh = Number(el.videoHeight) || 0;
+                            var knownHD = (vw > 0 && vh > 0 && Math.min(vw, vh) >= 700);
+                            if (!knownHD) return true;
+                        }
+                    }
+                } catch(e) {}
+                return false;
+            }
+
+            function isFilteredVideoCandidate(el, url, mimeType, sourceEl) {
+                if (detectKind(el, url, mimeType, '') === 'audio') return false;
+                if (isPreviewVideoURL(url)) return true;
+                if (el && isPreviewVideoElement(el)) return true;
+                if (isLowResolutionVideoElement(el, url, sourceEl)) return true;
+                return false;
+            }
+
             function findPerformanceMediaFallback() {
                 try {
                     if (!window.performance || typeof performance.getEntriesByType !== 'function') return null;
@@ -1310,6 +1596,7 @@ enum CustomPlayerScript {
                         var lower = name.toLowerCase();
                         if (lower.indexOf('.ts') !== -1 || lower.indexOf('.m4s') !== -1) continue;
                         if (VIDEO_EXT_RE.test(name)) {
+                            if (isPreviewVideoURL(name) || isLowResolutionVideoURL(name)) continue;
                             return { url: name, kind: 'video' };
                         }
                         if (AUDIO_EXT_RE.test(name)) {
@@ -1320,31 +1607,46 @@ enum CustomPlayerScript {
                 return null;
             }
 
-            function extractSourceInfo(el) {
+            function extractSourceInfo(el, allowFiltered) {
                 if (!el) return null;
                 try {
+                    var directURL = '';
                     if (isPlayableRemoteURL(el.currentSrc)) {
-                        return { url: resolveAbsoluteURL(el.currentSrc), mimeType: '' };
+                        directURL = resolveAbsoluteURL(el.currentSrc);
+                    } else if (isPlayableRemoteURL(el.src)) {
+                        directURL = resolveAbsoluteURL(el.src);
+                    } else {
+                        var attrSrc = el.getAttribute && el.getAttribute('src');
+                        if (isPlayableRemoteURL(attrSrc)) {
+                            directURL = resolveAbsoluteURL(attrSrc);
+                        }
                     }
-                    if (isPlayableRemoteURL(el.src)) {
-                        return { url: resolveAbsoluteURL(el.src), mimeType: '' };
-                    }
-                    var attrSrc = el.getAttribute && el.getAttribute('src');
-                    if (isPlayableRemoteURL(attrSrc)) {
-                        return { url: resolveAbsoluteURL(attrSrc), mimeType: '' };
+                    if (directURL) {
+                        if (allowFiltered || !isFilteredVideoCandidate(el, directURL, '', null)) {
+                            return { url: directURL, mimeType: '' };
+                        }
                     }
                     var sources = el.querySelectorAll ? el.querySelectorAll('source') : [];
                     var bestFallback = null;
+                    var bestRes = -1;
                     for (var i = 0; i < sources.length; i++) {
-                        var s = sources[i].src || (sources[i].getAttribute && sources[i].getAttribute('src')) || '';
+                        var sourceEl = sources[i];
+                        var s = sourceEl.src || (sourceEl.getAttribute && sourceEl.getAttribute('src')) || '';
                         if (!isPlayableRemoteURL(s)) continue;
-                        var type = (sources[i].getAttribute && sources[i].getAttribute('type') || '').toLowerCase();
+                        var type = (sourceEl.getAttribute && sourceEl.getAttribute('type') || '').toLowerCase();
                         var abs = resolveAbsoluteURL(s);
+                        if (!allowFiltered && isFilteredVideoCandidate(el, abs, type, sourceEl)) {
+                            continue;
+                        }
                         if (type.indexOf('mpegurl') !== -1 || abs.toLowerCase().indexOf('.m3u8') !== -1) {
                             return { url: abs, mimeType: type };
                         }
-                        if (!bestFallback) {
+                        var attrBounds = parseResolutionBoundsFromAttrs(sourceEl);
+                        var urlBounds = parseResolutionBoundsFromURL(abs);
+                        var candidateRes = Math.max(attrBounds ? attrBounds.max : 0, urlBounds ? urlBounds.max : 0);
+                        if (!bestFallback || candidateRes > bestRes) {
                             bestFallback = { url: abs, mimeType: type };
+                            bestRes = candidateRes;
                         }
                     }
                     if (bestFallback) return bestFallback;
@@ -1380,12 +1682,15 @@ enum CustomPlayerScript {
                 return 'video';
             }
 
-            function buildMediaItem(el, index, fallbackInfo) {
-                var srcInfo = extractSourceInfo(el);
+            function buildMediaItem(el, index, fallbackInfo, allowFiltered) {
+                var srcInfo = extractSourceInfo(el, !!allowFiltered);
                 var src = srcInfo ? srcInfo.url : (fallbackInfo ? fallbackInfo.url : '');
                 if (!src) return null;
                 var mimeType = srcInfo ? srcInfo.mimeType : '';
                 var kind = detectKind(el, src, mimeType, fallbackInfo ? fallbackInfo.kind : '');
+                if (!allowFiltered && fallbackInfo && !srcInfo && kind === 'video' && (isPreviewVideoURL(src) || isLowResolutionVideoURL(src))) {
+                    return null;
+                }
                 var rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
                 var msMeta = getMediaSessionMeta();
 
@@ -1417,6 +1722,8 @@ enum CustomPlayerScript {
 
                 var dur = (el && typeof el.duration === 'number') ? el.duration : 0;
                 var cur = (el && typeof el.currentTime === 'number' && isFinite(el.currentTime)) ? el.currentTime : 0;
+                var intrinsicW = (kind === 'audio' || !el) ? 0 : (Number(el.videoWidth) || 0);
+                var intrinsicH = (kind === 'audio' || !el) ? 0 : (Number(el.videoHeight) || 0);
 
                 return {
                     url: src,
@@ -1430,8 +1737,10 @@ enum CustomPlayerScript {
                     currentTime: cur,
                     duration: isFinite(dur) ? dur : 0,
                     isLive: dur === Infinity,
-                    width: kind === 'audio' ? 0 : ((el && el.videoWidth) || Math.round(rect.width) || 0),
-                    height: kind === 'audio' ? 0 : ((el && el.videoHeight) || Math.round(rect.height) || 0),
+                    width: kind === 'audio' ? 0 : (intrinsicW || Math.round(rect.width) || 0),
+                    height: kind === 'audio' ? 0 : (intrinsicH || Math.round(rect.height) || 0),
+                    videoWidth: intrinsicW,
+                    videoHeight: intrinsicH,
                     tagName: el ? el.tagName : '',
                     mimeType: mimeType,
                     mediaKind: kind,
@@ -1445,7 +1754,7 @@ enum CustomPlayerScript {
                 var items = [];
                 var seen = {};
                 for (var i = 0; i < nodes.length; i++) {
-                    var item = buildMediaItem(nodes[i], i, null);
+                    var item = buildMediaItem(nodes[i], i, null, false);
                     if (item && !seen[item.url]) {
                         seen[item.url] = true;
                         items.push(item);
@@ -1454,7 +1763,7 @@ enum CustomPlayerScript {
                 if (items.length === 0 && nodes.length > 0) {
                     var perfInfo = findPerformanceMediaFallback();
                     if (perfInfo) {
-                        var fallbackItem = buildMediaItem(nodes[0], 0, perfInfo);
+                        var fallbackItem = buildMediaItem(null, 0, perfInfo, false);
                         if (fallbackItem) {
                             items.push(fallbackItem);
                         }
@@ -1463,15 +1772,18 @@ enum CustomPlayerScript {
                 return items;
             }
 
-            function openCustomPlayerForMedia(el, manualTrigger) {
+            function openCustomPlayerForMedia(el, manualTrigger, allowFiltered) {
                 var now = Date.now();
                 if (!manualTrigger && now - lastAutoOpenTime < 500) {
                     return true;
                 }
-                var fallbackInfo = findPerformanceMediaFallback();
-                var item = buildMediaItem(el, 0, null);
-                if (!item && fallbackInfo) {
-                    item = buildMediaItem(el, 0, fallbackInfo);
+                var permitFiltered = !!allowFiltered;
+                var item = buildMediaItem(el, 0, null, permitFiltered);
+                if (!item) {
+                    var fallbackInfo = findPerformanceMediaFallback();
+                    if (fallbackInfo) {
+                        item = buildMediaItem(null, 0, fallbackInfo, false);
+                    }
                 }
                 if (!item) {
                     var rawSrc = el ? (el.currentSrc || el.src || '') : '';
@@ -1539,17 +1851,21 @@ enum CustomPlayerScript {
             };
 
             window.__simple_player_manual_scan__ = function() {
-                var liveActive = (activeMedia && activeMedia.isConnected) ? activeMedia : null;
-                var target = findBestVisibleMedia() || liveActive || document.querySelector('video') || document.querySelector('audio');
+                var liveActive = (activeMedia && activeMedia.isConnected && extractSourceInfo(activeMedia, false)) ? activeMedia : null;
+                var target = findBestVisibleMedia() || liveActive;
+                if (!target) {
+                    var scanFallback = collectMediaSummaries();
+                    target = scanFallback.bestEl;
+                }
                 if (target) {
-                    if (openCustomPlayerForMedia(target, true)) {
+                    if (openCustomPlayerForMedia(target, true, false)) {
                         return 'opened';
                     }
                     return 'blob';
                 }
                 var perfInfo = findPerformanceMediaFallback();
                 if (perfInfo) {
-                    var item = buildMediaItem(null, 0, perfInfo);
+                    var item = buildMediaItem(null, 0, perfInfo, false);
                     if (item) {
                         postBridge({
                             action: 'open',
@@ -1558,6 +1874,13 @@ enum CustomPlayerScript {
                             manual: true
                         });
                         return 'opened';
+                    }
+                }
+                var rawVideos = document.getElementsByTagName('video');
+                for (var r = 0; r < rawVideos.length; r++) {
+                    var rSrc = rawVideos[r].currentSrc || rawVideos[r].src || '';
+                    if (rSrc.indexOf('blob:') === 0 && !isPreviewVideoElement(rawVideos[r]) && !isLowResolutionVideoElement(rawVideos[r], rSrc, null)) {
+                        return 'blob';
                     }
                 }
                 return 'none';
@@ -1571,6 +1894,7 @@ enum CustomPlayerScript {
                 var vh = window.innerHeight || document.documentElement.clientHeight || 844;
                 for (var i = 0; i < videos.length; i++) {
                     var v = videos[i];
+                    if (!extractSourceInfo(v, false)) continue;
                     var rect = v.getBoundingClientRect();
                     if (rect.width < 140 || rect.height < 80) continue;
                     var visW = Math.min(rect.right, vw) - Math.max(rect.left, 0);
@@ -1588,7 +1912,7 @@ enum CustomPlayerScript {
                 var audios = document.getElementsByTagName('audio');
                 for (var j = 0; j < audios.length; j++) {
                     var a = audios[j];
-                    if (extractSourceInfo(a)) {
+                    if (extractSourceInfo(a, false)) {
                         if (!a.paused) return a;
                         if (!best) best = a;
                     }
@@ -1652,8 +1976,8 @@ enum CustomPlayerScript {
                         return;
                     }
                     markCurrentMediaSeen();
-                    var liveTarget = (trackedMedia && trackedMedia.isConnected) ? trackedMedia : findBestVisibleMedia();
-                    if (liveTarget && openCustomPlayerForMedia(liveTarget, true)) {
+                    var liveTarget = (trackedMedia && trackedMedia.isConnected && extractSourceInfo(trackedMedia, false)) ? trackedMedia : findBestVisibleMedia();
+                    if (liveTarget && openCustomPlayerForMedia(liveTarget, true, false)) {
                         return;
                     }
                     var result = window.__simple_player_manual_scan__();
@@ -1893,14 +2217,14 @@ enum CustomPlayerScript {
                 }
                 var items = [];
                 for (var j = 0; j < summaries.length; j++) {
-                    var item = buildMediaItem(summaries[j].el, j, null);
+                    var item = buildMediaItem(summaries[j].el, j, null, false);
                     if (item) {
                         item.isPlaying = !summaries[j].el.paused;
                         items.push(item);
                     }
                 }
                 if (items.length === 0 && perfFallback) {
-                    var fbItem = buildMediaItem(null, 0, perfFallback);
+                    var fbItem = buildMediaItem(null, 0, perfFallback, false);
                     if (fbItem) {
                         fbItem.isPlaying = false;
                         items.push(fbItem);
@@ -2020,7 +2344,7 @@ enum CustomPlayerScript {
                     var origEnter = proto.webkitEnterFullscreen;
                     if (typeof origEnter === 'function') {
                         proto.webkitEnterFullscreen = function() {
-                            if (config.interceptFullscreen && openCustomPlayerForMedia(this, false)) {
+                            if (config.interceptFullscreen && openCustomPlayerForMedia(this, false, true)) {
                                 return;
                             }
                             return origEnter.apply(this, arguments);
@@ -2029,7 +2353,7 @@ enum CustomPlayerScript {
                     var origEnterFS = proto.webkitEnterFullScreen;
                     if (typeof origEnterFS === 'function') {
                         proto.webkitEnterFullScreen = function() {
-                            if (config.interceptFullscreen && openCustomPlayerForMedia(this, false)) {
+                            if (config.interceptFullscreen && openCustomPlayerForMedia(this, false, true)) {
                                 return;
                             }
                             return origEnterFS.apply(this, arguments);
@@ -2038,7 +2362,7 @@ enum CustomPlayerScript {
                     var origSetMode = proto.webkitSetPresentationMode;
                     if (typeof origSetMode === 'function') {
                         proto.webkitSetPresentationMode = function(mode) {
-                            if (mode === 'fullscreen' && config.interceptFullscreen && openCustomPlayerForMedia(this, false)) {
+                            if (mode === 'fullscreen' && config.interceptFullscreen && openCustomPlayerForMedia(this, false, true)) {
                                 return;
                             }
                             return origSetMode.apply(this, arguments);
@@ -2053,7 +2377,7 @@ enum CustomPlayerScript {
                         elProto.requestFullscreen = function() {
                             if (config.interceptFullscreen) {
                                 var v = findVideoInElement(this);
-                                if (v && openCustomPlayerForMedia(v, false)) {
+                                if (v && openCustomPlayerForMedia(v, false, true)) {
                                     return Promise.resolve();
                                 }
                             }
@@ -2065,7 +2389,7 @@ enum CustomPlayerScript {
                         elProto.webkitRequestFullscreen = function() {
                             if (config.interceptFullscreen) {
                                 var v = findVideoInElement(this);
-                                if (v && openCustomPlayerForMedia(v, false)) {
+                                if (v && openCustomPlayerForMedia(v, false, true)) {
                                     return;
                                 }
                             }
@@ -2081,7 +2405,7 @@ enum CustomPlayerScript {
                 if (!config.interceptFullscreen) return;
                 var target = e.target;
                 if (target && target.tagName === 'VIDEO') {
-                    if (openCustomPlayerForMedia(target, false)) {
+                    if (openCustomPlayerForMedia(target, false, true)) {
                         e.preventDefault();
                         e.stopPropagation();
                     }
