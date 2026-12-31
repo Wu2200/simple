@@ -2,6 +2,11 @@ import Foundation
 import UIKit
 import WebKit
 
+enum CustomPlayerMediaKind: String, Equatable {
+    case video
+    case audio
+}
+
 struct CustomPlayerMediaItem: Equatable {
     let url: URL
     let title: String
@@ -17,9 +22,24 @@ struct CustomPlayerMediaItem: Equatable {
     let isLive: Bool
     let userAgent: String?
     let customHeaders: [String: String]
+    let mediaKind: CustomPlayerMediaKind
+    let artist: String?
+    let album: String?
+
+    static let audioExtensions: Set<String> = [
+        "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "oga", "weba", "caf", "aiff", "aif"
+    ]
+
+    static let videoExtensions: Set<String> = [
+        "mp4", "m3u8", "m3u", "mov", "m4v", "webm", "mkv", "avi", "flv"
+    ]
+
+    var isAudioOnly: Bool {
+        mediaKind == .audio
+    }
 
     var isLandscapePreferred: Bool {
-        width > 0 && height > 0 && width >= height
+        !isAudioOnly && width > 0 && height > 0 && width >= height
     }
 
     var isLikelyHLS: Bool {
@@ -28,6 +48,63 @@ struct CustomPlayerMediaItem: Equatable {
             return true
         }
         return url.absoluteString.lowercased().contains(".m3u8")
+    }
+
+    var formatBadgeText: String {
+        let ext = url.pathExtension.uppercased()
+        if isLive { return "LIVE" }
+        if !ext.isEmpty && ext.count <= 5 {
+            if ext == "M3U8" || ext == "M3U" { return "HLS" }
+            return ext
+        }
+        if isLikelyHLS { return "HLS" }
+        return isAudioOnly ? "AUDIO" : "VIDEO"
+    }
+
+    var metadataSubtitle: String {
+        var parts: [String] = []
+        parts.append(formatBadgeText)
+        if !isAudioOnly && width > 0 && height > 0 {
+            let shortEdge = Int(min(width, height).rounded())
+            if shortEdge >= 360 {
+                parts.append("\(shortEdge)P")
+            }
+        }
+        if let artist = artist, !artist.isEmpty {
+            parts.append(artist)
+        } else if let host = pageURL?.host ?? url.host, !host.isEmpty {
+            parts.append(host.replacingOccurrences(of: "www.", with: ""))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func detectMediaKind(
+        url: URL,
+        explicitKind: String? = nil,
+        tagName: String? = nil,
+        mimeType: String? = nil,
+        width: CGFloat = 0,
+        height: CGFloat = 0
+    ) -> CustomPlayerMediaKind {
+        let kindLower = explicitKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if kindLower == "audio" { return .audio }
+        if tagName?.uppercased() == "AUDIO" { return .audio }
+        if let mime = mimeType?.lowercased(), mime.hasPrefix("audio/") {
+            return .audio
+        }
+        let ext = url.pathExtension.lowercased()
+        if audioExtensions.contains(ext) {
+            return .audio
+        }
+        if let mime = mimeType?.lowercased(), mime.hasPrefix("video/") {
+            return .video
+        }
+        if videoExtensions.contains(ext) {
+            return .video
+        }
+        if kindLower == "video" { return .video }
+        if width > 0 && height > 0 { return .video }
+        return .video
     }
 
     static func parse(
@@ -73,7 +150,7 @@ struct CustomPlayerMediaItem: Equatable {
         } else if !finalURL.lastPathComponent.isEmpty && finalURL.lastPathComponent != "/" {
             title = finalURL.lastPathComponent
         } else {
-            title = finalURL.host ?? "视频播放"
+            title = finalURL.host ?? "媒体播放"
         }
 
         let rawReferer = (dict["referer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -121,6 +198,23 @@ struct CustomPlayerMediaItem: Equatable {
         let height = CGFloat(max(0, (dict["height"] as? NSNumber)?.doubleValue ?? 0))
         let sourceIndex = (dict["index"] as? NSNumber)?.intValue ?? 0
 
+        let explicitKind = dict["mediaKind"] as? String
+        let tagName = dict["tagName"] as? String
+        let mimeType = dict["mimeType"] as? String
+        let mediaKind = detectMediaKind(
+            url: finalURL,
+            explicitKind: explicitKind,
+            tagName: tagName,
+            mimeType: mimeType,
+            width: width,
+            height: height
+        )
+
+        let rawArtist = (dict["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = (rawArtist?.isEmpty == false) ? rawArtist : nil
+        let rawAlbum = (dict["album"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let album = (rawAlbum?.isEmpty == false) ? rawAlbum : nil
+
         var headers: [String: String] = [:]
         if let rawHeaders = dict["headers"] as? [String: Any] {
             for (k, v) in rawHeaders {
@@ -142,7 +236,54 @@ struct CustomPlayerMediaItem: Equatable {
             sourceIndex: sourceIndex,
             isLive: isLive,
             userAgent: userAgent,
-            customHeaders: headers
+            customHeaders: headers,
+            mediaKind: mediaKind,
+            artist: artist,
+            album: album
+        )
+    }
+
+    func withMediaKind(_ kind: CustomPlayerMediaKind) -> CustomPlayerMediaItem {
+        CustomPlayerMediaItem(
+            url: url,
+            title: title,
+            pageURL: pageURL,
+            referer: referer,
+            origin: origin,
+            posterURL: posterURL,
+            initialTime: initialTime,
+            duration: duration,
+            width: width,
+            height: height,
+            sourceIndex: sourceIndex,
+            isLive: isLive,
+            userAgent: userAgent,
+            customHeaders: customHeaders,
+            mediaKind: kind,
+            artist: artist,
+            album: album
+        )
+    }
+
+    func withInitialTime(_ time: TimeInterval) -> CustomPlayerMediaItem {
+        CustomPlayerMediaItem(
+            url: url,
+            title: title,
+            pageURL: pageURL,
+            referer: referer,
+            origin: origin,
+            posterURL: posterURL,
+            initialTime: max(0, time),
+            duration: duration,
+            width: width,
+            height: height,
+            sourceIndex: sourceIndex,
+            isLive: isLive,
+            userAgent: userAgent,
+            customHeaders: customHeaders,
+            mediaKind: mediaKind,
+            artist: artist,
+            album: album
         )
     }
 
@@ -299,9 +440,8 @@ final class CustomPlayerProgressStore {
             return url.absoluteString
         }
         components.fragment = nil
-        // Strip volatile signature query params only if path itself is a concrete media file
         let ext = url.pathExtension.lowercased()
-        let isMediaFile = ["mp4", "m3u8", "mov", "webm", "m4v", "mkv"].contains(ext)
+        let isMediaFile = CustomPlayerMediaItem.videoExtensions.contains(ext) || CustomPlayerMediaItem.audioExtensions.contains(ext)
         if isMediaFile, let items = components.queryItems, !items.isEmpty {
             let volatileKeys: Set<String> = ["token", "sig", "signature", "expires", "expire", "wsTime", "auth_key", "sv", "se", "st", "sp", "sr"]
             let kept = items.filter { !volatileKeys.contains($0.name) }
@@ -457,38 +597,45 @@ enum CustomPlayerScript {
             if (typeof window.__simple_player_manual_scan__ === 'function') {
                 return window.__simple_player_manual_scan__();
             }
-            var videos = document.querySelectorAll('video');
+            var mediaEls = document.querySelectorAll('video, audio');
             var list = [];
-            for (var i = 0; i < videos.length; i++) {
-                var v = videos[i];
+            var audioRegex = /\\.(mp3|m4a|aac|flac|wav|ogg|opus|oga|weba|caf|aiff)(\\?|#|$)/i;
+            for (var i = 0; i < mediaEls.length; i++) {
+                var el = mediaEls[i];
                 var url = '';
-                if (v.currentSrc && !v.currentSrc.startsWith('blob:') && !v.currentSrc.startsWith('data:')) {
-                    url = v.currentSrc;
-                } else if (v.src && !v.src.startsWith('blob:') && !v.src.startsWith('data:')) {
-                    url = v.src;
+                var mimeType = '';
+                if (el.currentSrc && !el.currentSrc.startsWith('blob:') && !el.currentSrc.startsWith('data:')) {
+                    url = el.currentSrc;
+                } else if (el.src && !el.src.startsWith('blob:') && !el.src.startsWith('data:')) {
+                    url = el.src;
                 } else {
-                    var srcs = v.querySelectorAll('source');
+                    var srcs = el.querySelectorAll('source');
                     for (var j = 0; j < srcs.length; j++) {
                         var s = srcs[j].src || srcs[j].getAttribute('src') || '';
                         if (s && !s.startsWith('blob:') && !s.startsWith('data:')) {
                             url = s;
+                            mimeType = srcs[j].getAttribute('type') || '';
                             break;
                         }
                     }
                 }
                 if (url) {
+                    var isAudio = (el.tagName === 'AUDIO') || audioRegex.test(url) || (mimeType && mimeType.toLowerCase().indexOf('audio/') === 0);
                     list.push({
                         url: url,
                         title: document.title || '',
                         pageUrl: window.location.href || '',
                         referer: window.location.href || '',
                         origin: window.location.origin || '',
-                        poster: v.poster || '',
-                        currentTime: isFinite(v.currentTime) ? v.currentTime : 0,
-                        duration: isFinite(v.duration) ? v.duration : 0,
-                        isLive: v.duration === Infinity,
-                        width: v.videoWidth || Math.round(v.getBoundingClientRect().width) || 0,
-                        height: v.videoHeight || Math.round(v.getBoundingClientRect().height) || 0,
+                        poster: el.poster || '',
+                        currentTime: isFinite(el.currentTime) ? el.currentTime : 0,
+                        duration: isFinite(el.duration) ? el.duration : 0,
+                        isLive: el.duration === Infinity,
+                        width: isAudio ? 0 : (el.videoWidth || Math.round(el.getBoundingClientRect().width) || 0),
+                        height: isAudio ? 0 : (el.videoHeight || Math.round(el.getBoundingClientRect().height) || 0),
+                        tagName: el.tagName,
+                        mimeType: mimeType,
+                        mediaKind: isAudio ? 'audio' : 'video',
                         index: i
                     });
                 }
@@ -502,10 +649,10 @@ enum CustomPlayerScript {
                 });
                 return 'opened';
             }
-            if (videos.length > 0 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.PlayerBridge) {
+            if (mediaEls.length > 0 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.PlayerBridge) {
                 window.webkit.messageHandlers.PlayerBridge.postMessage({
                     action: 'blobFallback',
-                    count: videos.length,
+                    count: mediaEls.length,
                     manual: true
                 });
                 return 'blob';
@@ -535,6 +682,9 @@ enum CustomPlayerScript {
                 showFloatingButton: \(buttonFlag)
             };
 
+            var AUDIO_EXT_RE = /\\.(mp3|m4a|aac|flac|wav|ogg|opus|oga|weba|caf|aiff)(\\?|#|$)/i;
+            var VIDEO_EXT_RE = /\\.(m3u8|mp4|mov|m4v|webm|mkv)(\\?|#|$)/i;
+
             window.__simple_player_update_config__ = function(intercept, showBtn) {
                 config.interceptFullscreen = !!intercept;
                 config.showFloatingButton = !!showBtn;
@@ -545,8 +695,8 @@ enum CustomPlayerScript {
                 }
             };
 
-            var activeVideo = null;
-            var trackedVideo = null;
+            var activeMedia = null;
+            var trackedMedia = null;
             var overlayHost = null;
             var overlayBtn = null;
             var hideTimer = null;
@@ -584,62 +734,98 @@ enum CustomPlayerScript {
 
             function findPerformanceMediaFallback() {
                 try {
-                    if (!window.performance || typeof performance.getEntriesByType !== 'function') return '';
+                    if (!window.performance || typeof performance.getEntriesByType !== 'function') return null;
                     var entries = performance.getEntriesByType('resource');
-                    if (!entries || entries.length === 0) return '';
+                    if (!entries || entries.length === 0) return null;
                     for (var i = entries.length - 1; i >= 0; i--) {
                         var name = entries[i].name || '';
                         if (!isPlayableRemoteURL(name)) continue;
                         var lower = name.toLowerCase();
-                        if (lower.indexOf('.m3u8') !== -1 || lower.indexOf('.mp4') !== -1 || lower.indexOf('.mov') !== -1 || lower.indexOf('.m4v') !== -1 || lower.indexOf('.webm') !== -1) {
-                            if (lower.indexOf('.ts') === -1 && lower.indexOf('.m4s') === -1) {
-                                return name;
-                            }
+                        if (lower.indexOf('.ts') !== -1 || lower.indexOf('.m4s') !== -1) continue;
+                        if (VIDEO_EXT_RE.test(name)) {
+                            return { url: name, kind: 'video' };
+                        }
+                        if (AUDIO_EXT_RE.test(name)) {
+                            return { url: name, kind: 'audio' };
                         }
                     }
                 } catch(e) {}
-                return '';
+                return null;
             }
 
-            function extractSourceURL(video) {
-                if (!video) return '';
+            function extractSourceInfo(el) {
+                if (!el) return null;
                 try {
-                    if (isPlayableRemoteURL(video.currentSrc)) {
-                        return resolveAbsoluteURL(video.currentSrc);
+                    if (isPlayableRemoteURL(el.currentSrc)) {
+                        return { url: resolveAbsoluteURL(el.currentSrc), mimeType: '' };
                     }
-                    if (isPlayableRemoteURL(video.src)) {
-                        return resolveAbsoluteURL(video.src);
+                    if (isPlayableRemoteURL(el.src)) {
+                        return { url: resolveAbsoluteURL(el.src), mimeType: '' };
                     }
-                    var attrSrc = video.getAttribute && video.getAttribute('src');
+                    var attrSrc = el.getAttribute && el.getAttribute('src');
                     if (isPlayableRemoteURL(attrSrc)) {
-                        return resolveAbsoluteURL(attrSrc);
+                        return { url: resolveAbsoluteURL(attrSrc), mimeType: '' };
                     }
-                    var sources = video.querySelectorAll ? video.querySelectorAll('source') : [];
-                    var bestFallback = '';
+                    var sources = el.querySelectorAll ? el.querySelectorAll('source') : [];
+                    var bestFallback = null;
                     for (var i = 0; i < sources.length; i++) {
                         var s = sources[i].src || (sources[i].getAttribute && sources[i].getAttribute('src')) || '';
                         if (!isPlayableRemoteURL(s)) continue;
                         var type = (sources[i].getAttribute && sources[i].getAttribute('type') || '').toLowerCase();
                         var abs = resolveAbsoluteURL(s);
                         if (type.indexOf('mpegurl') !== -1 || abs.toLowerCase().indexOf('.m3u8') !== -1) {
-                            return abs;
+                            return { url: abs, mimeType: type };
                         }
                         if (!bestFallback) {
-                            bestFallback = abs;
+                            bestFallback = { url: abs, mimeType: type };
                         }
                     }
                     if (bestFallback) return bestFallback;
                 } catch(e) {}
-                return '';
+                return null;
             }
 
-            function buildMediaItem(video, index, fallbackURL) {
-                var src = extractSourceURL(video) || fallbackURL || '';
+            function getMediaSessionMeta() {
+                try {
+                    var ms = navigator && navigator.mediaSession && navigator.mediaSession.metadata;
+                    if (!ms) return {};
+                    var art = '';
+                    if (ms.artwork && ms.artwork.length > 0) {
+                        var last = ms.artwork[ms.artwork.length - 1];
+                        if (last && last.src) art = resolveAbsoluteURL(last.src);
+                    }
+                    return {
+                        title: ms.title || '',
+                        artist: ms.artist || '',
+                        album: ms.album || '',
+                        artwork: art
+                    };
+                } catch(e) {
+                    return {};
+                }
+            }
+
+            function detectKind(el, url, mimeType, fallbackKind) {
+                if (fallbackKind === 'audio') return 'audio';
+                if (el && el.tagName === 'AUDIO') return 'audio';
+                if (mimeType && mimeType.toLowerCase().indexOf('audio/') === 0) return 'audio';
+                if (url && AUDIO_EXT_RE.test(url)) return 'audio';
+                return 'video';
+            }
+
+            function buildMediaItem(el, index, fallbackInfo) {
+                var srcInfo = extractSourceInfo(el);
+                var src = srcInfo ? srcInfo.url : (fallbackInfo ? fallbackInfo.url : '');
                 if (!src) return null;
-                var rect = video && video.getBoundingClientRect ? video.getBoundingClientRect() : { width: 0, height: 0 };
+                var mimeType = srcInfo ? srcInfo.mimeType : '';
+                var kind = detectKind(el, src, mimeType, fallbackInfo ? fallbackInfo.kind : '');
+                var rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+                var msMeta = getMediaSessionMeta();
+
                 var title = '';
                 try {
-                    title = (video && video.getAttribute && (video.getAttribute('data-title') || video.getAttribute('title') || video.getAttribute('aria-label'))) || '';
+                    title = (el && el.getAttribute && (el.getAttribute('data-title') || el.getAttribute('title') || el.getAttribute('aria-label'))) || '';
+                    if (!title && msMeta.title) title = msMeta.title;
                     if (!title) {
                         var ogTitle = document.querySelector('meta[property="og:title"]');
                         title = (ogTitle && ogTitle.getAttribute('content')) || document.title || '';
@@ -647,15 +833,29 @@ enum CustomPlayerScript {
                 } catch(e) {
                     title = document.title || '';
                 }
+
                 var poster = '';
                 try {
-                    poster = (video && video.poster) ? resolveAbsoluteURL(video.poster) : '';
+                    if (el && el.poster) {
+                        poster = resolveAbsoluteURL(el.poster);
+                    } else if (msMeta.artwork) {
+                        poster = msMeta.artwork;
+                    } else if (kind === 'audio') {
+                        var ogImg = document.querySelector('meta[property="og:image"]');
+                        if (ogImg && ogImg.getAttribute('content')) {
+                            poster = resolveAbsoluteURL(ogImg.getAttribute('content'));
+                        }
+                    }
                 } catch(e) {}
-                var dur = (video && typeof video.duration === 'number') ? video.duration : 0;
-                var cur = (video && typeof video.currentTime === 'number' && isFinite(video.currentTime)) ? video.currentTime : 0;
+
+                var dur = (el && typeof el.duration === 'number') ? el.duration : 0;
+                var cur = (el && typeof el.currentTime === 'number' && isFinite(el.currentTime)) ? el.currentTime : 0;
+
                 return {
                     url: src,
                     title: (title || '').trim(),
+                    artist: msMeta.artist || '',
+                    album: msMeta.album || '',
                     pageUrl: window.location.href || '',
                     referer: window.location.href || '',
                     origin: window.location.origin || '',
@@ -663,27 +863,30 @@ enum CustomPlayerScript {
                     currentTime: cur,
                     duration: isFinite(dur) ? dur : 0,
                     isLive: dur === Infinity,
-                    width: (video && video.videoWidth) || Math.round(rect.width) || 0,
-                    height: (video && video.videoHeight) || Math.round(rect.height) || 0,
+                    width: kind === 'audio' ? 0 : ((el && el.videoWidth) || Math.round(rect.width) || 0),
+                    height: kind === 'audio' ? 0 : ((el && el.videoHeight) || Math.round(rect.height) || 0),
+                    tagName: el ? el.tagName : '',
+                    mimeType: mimeType,
+                    mediaKind: kind,
                     index: index || 0
                 };
             }
 
-            function collectAllVideos() {
-                var videos = document.getElementsByTagName('video');
+            function collectAllMedia() {
+                var nodes = document.querySelectorAll('video, audio');
                 var items = [];
                 var seen = {};
-                for (var i = 0; i < videos.length; i++) {
-                    var item = buildMediaItem(videos[i], i, '');
+                for (var i = 0; i < nodes.length; i++) {
+                    var item = buildMediaItem(nodes[i], i, null);
                     if (item && !seen[item.url]) {
                         seen[item.url] = true;
                         items.push(item);
                     }
                 }
-                if (items.length === 0 && videos.length > 0) {
-                    var perfUrl = findPerformanceMediaFallback();
-                    if (perfUrl) {
-                        var fallbackItem = buildMediaItem(videos[0], 0, perfUrl);
+                if (items.length === 0 && nodes.length > 0) {
+                    var perfInfo = findPerformanceMediaFallback();
+                    if (perfInfo) {
+                        var fallbackItem = buildMediaItem(nodes[0], 0, perfInfo);
                         if (fallbackItem) {
                             items.push(fallbackItem);
                         }
@@ -692,18 +895,18 @@ enum CustomPlayerScript {
                 return items;
             }
 
-            function openCustomPlayerForVideo(video, manualTrigger) {
+            function openCustomPlayerForMedia(el, manualTrigger) {
                 var now = Date.now();
                 if (!manualTrigger && now - lastAutoOpenTime < 500) {
                     return true;
                 }
-                var fallbackUrl = findPerformanceMediaFallback();
-                var item = buildMediaItem(video, 0, '');
-                if (!item && fallbackUrl) {
-                    item = buildMediaItem(video, 0, fallbackUrl);
+                var fallbackInfo = findPerformanceMediaFallback();
+                var item = buildMediaItem(el, 0, null);
+                if (!item && fallbackInfo) {
+                    item = buildMediaItem(el, 0, fallbackInfo);
                 }
                 if (!item) {
-                    var rawSrc = video ? (video.currentSrc || video.src || '') : '';
+                    var rawSrc = el ? (el.currentSrc || el.src || '') : '';
                     if (rawSrc.indexOf('blob:') === 0) {
                         postBridge({
                             action: 'blobFallback',
@@ -715,8 +918,8 @@ enum CustomPlayerScript {
                 }
 
                 lastAutoOpenTime = now;
-                activeVideo = video || null;
-                var allCandidates = collectAllVideos();
+                activeMedia = el || null;
+                var allCandidates = collectAllMedia();
                 if (allCandidates.length === 0) {
                     allCandidates = [item];
                 } else {
@@ -734,11 +937,11 @@ enum CustomPlayerScript {
                 }
 
                 try {
-                    if (video && typeof video.pause === 'function') {
-                        video.pause();
+                    if (el && typeof el.pause === 'function') {
+                        el.pause();
                     }
-                    if (video && typeof video.webkitExitFullscreen === 'function') {
-                        video.webkitExitFullscreen();
+                    if (el && typeof el.webkitExitFullscreen === 'function') {
+                        el.webkitExitFullscreen();
                     }
                 } catch(e) {}
 
@@ -753,29 +956,30 @@ enum CustomPlayerScript {
 
             window.__simple_player_sync_time__ = function(seconds) {
                 try {
-                    if (!activeVideo) return;
+                    if (!activeMedia) return;
                     if (typeof seconds === 'number' && isFinite(seconds) && seconds >= 0) {
-                        var dur = activeVideo.duration;
+                        var dur = activeMedia.duration;
                         if (isFinite(dur) && dur > 0) {
-                            activeVideo.currentTime = Math.min(seconds, Math.max(0, dur - 0.5));
+                            activeMedia.currentTime = Math.min(seconds, Math.max(0, dur - 0.5));
                         } else {
-                            activeVideo.currentTime = seconds;
+                            activeMedia.currentTime = seconds;
                         }
                     }
                 } catch(e) {}
             };
 
             window.__simple_player_manual_scan__ = function() {
-                var target = findBestVisibleVideo() || activeVideo || document.querySelector('video');
+                var liveActive = (activeMedia && activeMedia.isConnected) ? activeMedia : null;
+                var target = findBestVisibleMedia() || liveActive || document.querySelector('video') || document.querySelector('audio');
                 if (target) {
-                    if (openCustomPlayerForVideo(target, true)) {
+                    if (openCustomPlayerForMedia(target, true)) {
                         return 'opened';
                     }
                     return 'blob';
                 }
-                var perfUrl = findPerformanceMediaFallback();
-                if (perfUrl) {
-                    var item = buildMediaItem(null, 0, perfUrl);
+                var perfInfo = findPerformanceMediaFallback();
+                if (perfInfo) {
+                    var item = buildMediaItem(null, 0, perfInfo);
                     if (item) {
                         postBridge({
                             action: 'open',
@@ -789,7 +993,7 @@ enum CustomPlayerScript {
                 return 'none';
             };
 
-            function findBestVisibleVideo() {
+            function findBestVisibleMedia() {
                 var videos = document.getElementsByTagName('video');
                 var best = null;
                 var bestScore = 0;
@@ -809,11 +1013,28 @@ enum CustomPlayerScript {
                         best = v;
                     }
                 }
+                if (best) return best;
+
+                var audios = document.getElementsByTagName('audio');
+                for (var j = 0; j < audios.length; j++) {
+                    var a = audios[j];
+                    if (extractSourceInfo(a)) {
+                        if (!a.paused) return a;
+                        if (!best) best = a;
+                    }
+                }
                 return best;
             }
 
-            function ensureOverlay() {
-                if (overlayHost && overlayHost.isConnected) return overlayHost;
+            function ensureOverlay(isAudio) {
+                if (overlayHost && overlayHost.isConnected) {
+                    if (overlayBtn) {
+                        overlayBtn.innerHTML = isAudio
+                            ? '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M12.5 2.5v7.6a2.2 2.2 0 1 1-1.2-1.96V4.9L6 6.2v5.4a2.2 2.2 0 1 1-1.2-1.96V4.6l7.7-2.1z"/></svg><span>音频</span>'
+                            : '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4 2.5l9 5.5-9 5.5V2.5z"/></svg><span>播放器</span>';
+                    }
+                    return overlayHost;
+                }
                 if (!document.documentElement) return null;
                 overlayHost = document.createElement('div');
                 overlayHost.setAttribute('data-simple-player-host', '1');
@@ -822,23 +1043,25 @@ enum CustomPlayerScript {
                 var style = document.createElement('style');
                 style.textContent =
                     '.sb-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:5px;' +
-                    'padding:6px 11px;border-radius:999px;border:0.5px solid rgba(255,255,255,0.28);' +
-                    'background:rgba(20,20,24,0.72);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);' +
+                    'padding:7px 12px;border-radius:999px;border:0.5px solid rgba(255,255,255,0.32);' +
+                    'background:rgba(18,18,22,0.68);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);' +
                     'color:#fff;font:600 12px/1 -apple-system,BlinkMacSystemFont,sans-serif;' +
-                    'box-shadow:0 4px 14px rgba(0,0,0,0.32);cursor:pointer;white-space:nowrap;' +
+                    'box-shadow:0 6px 20px rgba(0,0,0,0.35);cursor:pointer;white-space:nowrap;' +
                     '-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;}' +
-                    '.sb-pill:active{transform:scale(0.94);background:rgba(30,30,36,0.9);}' +
+                    '.sb-pill:active{transform:scale(0.94);background:rgba(30,30,36,0.88);}' +
                     '.sb-icon{width:12px;height:12px;display:block;fill:currentColor;}';
                 var btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = 'sb-pill';
                 btn.setAttribute('aria-label', '使用浏览器播放器播放');
-                btn.innerHTML = '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4 2.5l9 5.5-9 5.5V2.5z"/></svg><span>播放器</span>';
+                btn.innerHTML = isAudio
+                    ? '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M12.5 2.5v7.6a2.2 2.2 0 1 1-1.2-1.96V4.9L6 6.2v5.4a2.2 2.2 0 1 1-1.2-1.96V4.6l7.7-2.1z"/></svg><span>音频</span>'
+                    : '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4 2.5l9 5.5-9 5.5V2.5z"/></svg><span>播放器</span>';
                 btn.addEventListener('click', function(e) {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (trackedVideo) {
-                        openCustomPlayerForVideo(trackedVideo, true);
+                    if (trackedMedia) {
+                        openCustomPlayerForMedia(trackedMedia, true);
                     }
                 }, true);
                 btn.addEventListener('touchend', function(e) {
@@ -861,39 +1084,50 @@ enum CustomPlayerScript {
                 }
             }
 
-            function positionOverlayForVideo(video) {
-                if (!config.showFloatingButton || !video) {
+            function positionOverlayForMedia(el) {
+                if (!config.showFloatingButton || !el) {
                     hideOverlay();
                     return;
                 }
-                var hasSrc = !!extractSourceURL(video);
-                if (!hasSrc && !findPerformanceMediaFallback()) {
+                var srcInfo = extractSourceInfo(el);
+                var perfFallback = srcInfo ? null : findPerformanceMediaFallback();
+                if (!srcInfo && !perfFallback) {
                     hideOverlay();
                     return;
                 }
-                var rect = video.getBoundingClientRect();
+                var isAudio = detectKind(el, srcInfo ? srcInfo.url : perfFallback.url, srcInfo ? srcInfo.mimeType : '', perfFallback ? perfFallback.kind : '') === 'audio';
                 var vw = window.innerWidth || document.documentElement.clientWidth || 390;
                 var vh = window.innerHeight || document.documentElement.clientHeight || 844;
-                if (rect.width < 140 || rect.height < 80 || rect.bottom < 40 || rect.top > vh - 40) {
-                    hideOverlay();
-                    return;
+                var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0, top: 0, bottom: 0, right: vw };
+
+                var leftPos = vw - 86;
+                var topPos = vh - 110;
+                if (!isAudio) {
+                    if (rect.width < 140 || rect.height < 80 || rect.bottom < 40 || rect.top > vh - 40) {
+                        hideOverlay();
+                        return;
+                    }
+                    var rightEdge = Math.min(rect.right, vw);
+                    var topEdge = Math.max(rect.top, 8);
+                    leftPos = Math.max(8, rightEdge - 88);
+                    topPos = Math.min(vh - 44, topEdge + 10);
+                } else if (rect.width >= 100 && rect.height >= 28 && rect.bottom > 20 && rect.top < vh - 20) {
+                    leftPos = Math.max(8, Math.min(rect.right, vw) - 78);
+                    topPos = Math.max(12, Math.min(vh - 48, rect.top + 8));
                 }
-                var host = ensureOverlay();
+
+                var host = ensureOverlay(isAudio);
                 if (!host) return;
-                trackedVideo = video;
-                var rightEdge = Math.min(rect.right, vw);
-                var topEdge = Math.max(rect.top, 8);
-                var leftPos = Math.max(8, rightEdge - 84);
-                var topPos = Math.min(vh - 44, topEdge + 10);
+                trackedMedia = el;
                 host.style.display = 'block';
                 host.style.left = Math.round(leftPos) + 'px';
                 host.style.top = Math.round(topPos) + 'px';
                 if (hideTimer) clearTimeout(hideTimer);
                 hideTimer = setTimeout(function() {
-                    if (trackedVideo && trackedVideo.paused) {
+                    if (trackedMedia && trackedMedia.paused) {
                         hideOverlay();
                     }
-                }, 4500);
+                }, 4800);
             }
 
             function scheduleUpdateOverlay() {
@@ -901,9 +1135,9 @@ enum CustomPlayerScript {
                 if (updateRaf) return;
                 updateRaf = setTimeout(function() {
                     updateRaf = null;
-                    var best = findBestVisibleVideo();
+                    var best = findBestVisibleMedia();
                     if (best) {
-                        positionOverlayForVideo(best);
+                        positionOverlayForMedia(best);
                     } else {
                         hideOverlay();
                     }
@@ -926,7 +1160,7 @@ enum CustomPlayerScript {
                     var origEnter = proto.webkitEnterFullscreen;
                     if (typeof origEnter === 'function') {
                         proto.webkitEnterFullscreen = function() {
-                            if (config.interceptFullscreen && openCustomPlayerForVideo(this, false)) {
+                            if (config.interceptFullscreen && openCustomPlayerForMedia(this, false)) {
                                 return;
                             }
                             return origEnter.apply(this, arguments);
@@ -935,7 +1169,7 @@ enum CustomPlayerScript {
                     var origEnterFS = proto.webkitEnterFullScreen;
                     if (typeof origEnterFS === 'function') {
                         proto.webkitEnterFullScreen = function() {
-                            if (config.interceptFullscreen && openCustomPlayerForVideo(this, false)) {
+                            if (config.interceptFullscreen && openCustomPlayerForMedia(this, false)) {
                                 return;
                             }
                             return origEnterFS.apply(this, arguments);
@@ -944,7 +1178,7 @@ enum CustomPlayerScript {
                     var origSetMode = proto.webkitSetPresentationMode;
                     if (typeof origSetMode === 'function') {
                         proto.webkitSetPresentationMode = function(mode) {
-                            if (mode === 'fullscreen' && config.interceptFullscreen && openCustomPlayerForVideo(this, false)) {
+                            if (mode === 'fullscreen' && config.interceptFullscreen && openCustomPlayerForMedia(this, false)) {
                                 return;
                             }
                             return origSetMode.apply(this, arguments);
@@ -959,7 +1193,7 @@ enum CustomPlayerScript {
                         elProto.requestFullscreen = function() {
                             if (config.interceptFullscreen) {
                                 var v = findVideoInElement(this);
-                                if (v && openCustomPlayerForVideo(v, false)) {
+                                if (v && openCustomPlayerForMedia(v, false)) {
                                     return Promise.resolve();
                                 }
                             }
@@ -971,7 +1205,7 @@ enum CustomPlayerScript {
                         elProto.webkitRequestFullscreen = function() {
                             if (config.interceptFullscreen) {
                                 var v = findVideoInElement(this);
-                                if (v && openCustomPlayerForVideo(v, false)) {
+                                if (v && openCustomPlayerForMedia(v, false)) {
                                     return;
                                 }
                             }
@@ -987,7 +1221,7 @@ enum CustomPlayerScript {
                 if (!config.interceptFullscreen) return;
                 var target = e.target;
                 if (target && target.tagName === 'VIDEO') {
-                    if (openCustomPlayerForVideo(target, false)) {
+                    if (openCustomPlayerForMedia(target, false)) {
                         e.preventDefault();
                         e.stopPropagation();
                     }
@@ -996,23 +1230,29 @@ enum CustomPlayerScript {
 
             function bindMediaEvents() {
                 document.addEventListener('play', function(e) {
-                    if (e.target && e.target.tagName === 'VIDEO') {
-                        e.target.setAttribute('playsinline', 'true');
-                        e.target.setAttribute('webkit-playsinline', 'true');
-                        positionOverlayForVideo(e.target);
+                    var t = e.target;
+                    if (t && t.tagName === 'VIDEO') {
+                        t.setAttribute('playsinline', 'true');
+                        t.setAttribute('webkit-playsinline', 'true');
+                        positionOverlayForMedia(t);
+                    } else if (t && t.tagName === 'AUDIO') {
+                        positionOverlayForMedia(t);
                     }
                 }, true);
                 document.addEventListener('loadedmetadata', function(e) {
-                    if (e.target && e.target.tagName === 'VIDEO') {
-                        e.target.setAttribute('playsinline', 'true');
-                        e.target.setAttribute('webkit-playsinline', 'true');
+                    var t = e.target;
+                    if (t && t.tagName === 'VIDEO') {
+                        t.setAttribute('playsinline', 'true');
+                        t.setAttribute('webkit-playsinline', 'true');
+                        scheduleUpdateOverlay();
+                    } else if (t && t.tagName === 'AUDIO') {
                         scheduleUpdateOverlay();
                     }
                 }, true);
                 document.addEventListener('touchend', function(e) {
                     if (!config.showFloatingButton) return;
                     var t = e.target;
-                    if (t && (t.tagName === 'VIDEO' || (t.closest && t.closest('.video-player, .player-container, .html5-video-player, [class*="player"]')))) {
+                    if (t && (t.tagName === 'VIDEO' || t.tagName === 'AUDIO' || (t.closest && t.closest('.video-player, .player-container, .html5-video-player, [class*="player"], [class*="audio"]')))) {
                         scheduleUpdateOverlay();
                     }
                 }, { capture: true, passive: true });
