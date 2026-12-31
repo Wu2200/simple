@@ -111,7 +111,6 @@ extension BrowserViewController {
 
         let tab = activeTab
         miniAudioBar.setActiveTabID(tab.id)
-        activeVideoPlayerVC?.setActiveTabID(tab.id)
         mountWebView(tab.webView)
 
         bindProgressObservation(to: tab.webView)
