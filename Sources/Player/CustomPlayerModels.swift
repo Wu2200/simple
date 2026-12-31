@@ -644,15 +644,34 @@ enum CustomPlayerOrientationManager {
                 notifyOrientationUpdate(in: viewController)
             }
         } else {
+            let needsReset = supportedOrientations != .portrait
             supportedOrientations = .portrait
-            requestOrientation(.portrait, in: viewController)
+            if needsReset {
+                requestOrientation(.portrait, in: viewController)
+            } else {
+                notifyOrientationUpdate(in: viewController)
+            }
         }
+    }
+
+    static func activeWindowScene(for viewController: UIViewController) -> UIWindowScene? {
+        if let scene = viewController.viewIfLoaded?.window?.windowScene {
+            return scene
+        }
+        if let scene = viewController.parent?.viewIfLoaded?.window?.windowScene {
+            return scene
+        }
+        if let scene = viewController.presentingViewController?.viewIfLoaded?.window?.windowScene {
+            return scene
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
     }
 
     static func requestOrientation(_ mask: UIInterfaceOrientationMask, in viewController: UIViewController) {
         notifyOrientationUpdate(in: viewController)
         if #available(iOS 16.0, *) {
-            if let scene = viewController.view.window?.windowScene {
+            if let scene = activeWindowScene(for: viewController) {
                 let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
                 scene.requestGeometryUpdate(prefs) { _ in }
             }
@@ -673,9 +692,108 @@ enum CustomPlayerOrientationManager {
     static func notifyOrientationUpdate(in viewController: UIViewController) {
         if #available(iOS 16.0, *) {
             viewController.setNeedsUpdateOfSupportedInterfaceOrientations()
+            if let parent = viewController.parent {
+                parent.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+            if let presenter = viewController.presentingViewController {
+                presenter.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+            if let root = viewController.viewIfLoaded?.window?.rootViewController,
+               root !== viewController,
+               root !== viewController.parent,
+               root !== viewController.presentingViewController {
+                root.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
         } else {
             UIViewController.attemptRotationToDeviceOrientation()
         }
+    }
+}
+
+enum CustomPlayerWindowLayout {
+    static let maxWidthFraction: CGFloat = 2.0 / 3.0
+    static let rightEdgeMargin: CGFloat = 10
+    static let safeHorizontalMargin: CGFloat = 6
+    static let safeTopMargin: CGFloat = 6
+    static let safeBottomMargin: CGFloat = 8
+    static let verticalCenterFraction: CGFloat = 0.34
+    static let dragEdgeOutset: CGFloat = 12
+    static let dragHorizontalInset: CGFloat = 22
+    static let dragVerticalInset: CGFloat = 18
+
+    static func cardSize(
+        containerSize: CGSize,
+        safeInsets: UIEdgeInsets,
+        aspectRatio: CGFloat
+    ) -> CGSize {
+        let safeW = max(200, containerSize.width - safeInsets.left - safeInsets.right)
+        let safeH = max(180, containerSize.height - safeInsets.top - safeInsets.bottom)
+        let isLandscape = containerSize.width > containerSize.height
+        let ratio = min(max(aspectRatio.isFinite && aspectRatio > 0 ? aspectRatio : (16.0 / 9.0), 0.56), 2.2)
+
+        let maxAllowedWidth = floor(safeW * maxWidthFraction)
+        let maxAllowedHeight = isLandscape ? max(136, floor(safeH * 0.65)) : max(136, floor(min(safeH * 0.42, 320)))
+
+        var cardW = maxAllowedWidth
+        var cardH = cardW / ratio
+        if cardH > maxAllowedHeight {
+            cardH = maxAllowedHeight
+            cardW = min(maxAllowedWidth, cardH * ratio)
+        }
+        let minCardW = min(maxAllowedWidth, 190)
+        cardW = min(maxAllowedWidth, max(minCardW, cardW))
+        cardH = min(maxAllowedHeight, max(136, cardH))
+        return CGSize(width: round(cardW), height: round(cardH))
+    }
+
+    static func defaultOrigin(
+        containerSize: CGSize,
+        safeInsets: UIEdgeInsets,
+        cardSize: CGSize
+    ) -> CGPoint {
+        let safeRight = containerSize.width - safeInsets.right
+        let safeTop = safeInsets.top
+        let safeH = max(180, containerSize.height - safeInsets.top - safeInsets.bottom)
+        let rawX = safeRight - cardSize.width - rightEdgeMargin
+        let rawY = safeTop + safeH * verticalCenterFraction - cardSize.height * 0.5
+        return clampedOrigin(
+            CGPoint(x: rawX, y: rawY),
+            containerSize: containerSize,
+            safeInsets: safeInsets,
+            cardSize: cardSize
+        )
+    }
+
+    static func clampedOrigin(
+        _ origin: CGPoint,
+        containerSize: CGSize,
+        safeInsets: UIEdgeInsets,
+        cardSize: CGSize
+    ) -> CGPoint {
+        let minX = safeInsets.left + safeHorizontalMargin
+        let maxX = max(minX, containerSize.width - safeInsets.right - cardSize.width - safeHorizontalMargin)
+        let minY = safeInsets.top + safeTopMargin
+        let maxY = max(minY, containerSize.height - safeInsets.bottom - cardSize.height - safeBottomMargin)
+        return CGPoint(
+            x: round(min(max(origin.x, minX), maxX)),
+            y: round(min(max(origin.y, minY), maxY))
+        )
+    }
+
+    static func isPointInDragEdge(
+        _ point: CGPoint,
+        bounds: CGRect,
+        outset: CGFloat = dragEdgeOutset,
+        horizontalInset: CGFloat = dragHorizontalInset,
+        verticalInset: CGFloat = dragVerticalInset
+    ) -> Bool {
+        let outer = bounds.insetBy(dx: -outset, dy: -outset)
+        guard outer.contains(point) else { return false }
+        let inner = bounds.insetBy(dx: horizontalInset, dy: verticalInset)
+        if inner.width <= 0 || inner.height <= 0 {
+            return true
+        }
+        return !inner.contains(point)
     }
 }
 
@@ -1217,20 +1335,20 @@ enum CustomPlayerScript {
                 style.textContent =
                     '.sb-btn{pointer-events:auto;position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;' +
                     'min-width:46px;height:46px;padding:0;border-radius:999px;' +
-                    'border:1px solid rgba(255,255,255,0.22);' +
-                    'background:rgba(108,114,126,0.46);backdrop-filter:blur(20px) saturate(150%);-webkit-backdrop-filter:blur(20px) saturate(150%);' +
-                    'color:rgba(255,255,255,0.88);font:600 13.5px/1 -apple-system,BlinkMacSystemFont,sans-serif;' +
-                    'box-shadow:0 8px 24px rgba(0,0,0,0.22);cursor:pointer;white-space:nowrap;' +
+                    'border:1px solid rgba(255,255,255,0.20);' +
+                    'background:rgba(46,50,58,0.68);backdrop-filter:blur(22px) saturate(155%);-webkit-backdrop-filter:blur(22px) saturate(155%);' +
+                    'color:rgba(255,255,255,0.92);font:600 13.5px/1 -apple-system,BlinkMacSystemFont,sans-serif;' +
+                    'box-shadow:0 8px 24px rgba(0,0,0,0.32);cursor:pointer;white-space:nowrap;' +
                     'transition:all 0.22s ease;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;}' +
-                    '.sb-btn.sb-detected{padding:0 12px 0 13px;background:rgba(108,114,126,0.58);' +
-                    'border:1px solid rgba(255,255,255,0.44);color:#fff;' +
-                    'backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);' +
-                    'box-shadow:0 10px 28px rgba(0,0,0,0.28),0 0 0 1px rgba(52,199,89,0.24);}' +
+                    '.sb-btn.sb-detected{padding:0 12px 0 13px;background:rgba(42,46,54,0.78);' +
+                    'border:1px solid rgba(255,255,255,0.34);color:#fff;' +
+                    'backdrop-filter:blur(24px) saturate(165%);-webkit-backdrop-filter:blur(24px) saturate(165%);' +
+                    'box-shadow:0 10px 28px rgba(0,0,0,0.38),0 0 0 1px rgba(52,199,89,0.26);}' +
                     '.sb-btn:active{transform:scale(0.93);}' +
                     '.sb-icon-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;}' +
                     '.sb-icon{width:17px;height:17px;display:block;fill:currentColor;}' +
                     '.sb-dot{position:absolute;top:-2px;right:-3px;width:8px;height:8px;border-radius:50%;' +
-                    'background:#34C759;box-shadow:0 0 0 2px rgba(72,76,86,0.85),0 0 8px rgba(52,199,89,0.9);display:none;}' +
+                    'background:#34C759;box-shadow:0 0 0 2px rgba(34,38,45,0.92),0 0 8px rgba(52,199,89,0.9);display:none;}' +
                     '.sb-btn.sb-detected .sb-dot{display:block;}' +
                     '.sb-label{display:none;letter-spacing:0.2px;}' +
                     '.sb-btn.sb-detected .sb-label{display:inline;}' +
