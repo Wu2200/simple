@@ -1886,4 +1886,85 @@ final class SimpleBrowserTests: XCTestCase {
         noTarget.hasValidTargetURL = false
         XCTAssertFalse(noTarget.shouldRebuild)
     }
+
+    func testBlankDocumentGuardAndSamePlaybackReuse() {
+        let realURL = URL(string: "https://example.com/page")!
+        let blankURL = URL(string: "about:blank")!
+        XCTAssertTrue(TabItem.shouldIgnoreBlankDocumentCallback(
+            currentWebURL: blankURL,
+            tabURL: realURL,
+            isOnHome: false,
+            isDisplayingFailurePage: false
+        ))
+        XCTAssertTrue(TabItem.shouldIgnoreBlankDocumentCallback(
+            currentWebURL: nil,
+            tabURL: realURL,
+            isOnHome: false,
+            isDisplayingFailurePage: false
+        ))
+        XCTAssertFalse(TabItem.shouldIgnoreBlankDocumentCallback(
+            currentWebURL: realURL,
+            tabURL: realURL,
+            isOnHome: false,
+            isDisplayingFailurePage: false
+        ))
+        XCTAssertFalse(TabItem.shouldIgnoreBlankDocumentCallback(
+            currentWebURL: blankURL,
+            tabURL: nil,
+            isOnHome: false,
+            isDisplayingFailurePage: false
+        ))
+        XCTAssertFalse(TabItem.shouldIgnoreBlankDocumentCallback(
+            currentWebURL: blankURL,
+            tabURL: realURL,
+            isOnHome: true,
+            isDisplayingFailurePage: false
+        ))
+        XCTAssertFalse(TabItem.shouldIgnoreBlankDocumentCallback(
+            currentWebURL: blankURL,
+            tabURL: realURL,
+            isOnHome: false,
+            isDisplayingFailurePage: true
+        ))
+
+        let tabA = UUID()
+        let tabB = UUID()
+        let video1 = URL(string: "https://cdn.example.com/v1.m3u8")!
+        let video2 = URL(string: "https://cdn.example.com/v2.m3u8")!
+        XCTAssertTrue(CustomPlayerMediaItem.isSameActivePlayback(
+            existingTabID: tabA,
+            existingURL: video1,
+            existingFailed: false,
+            requestedTabID: tabA,
+            requestedURL: video1
+        ))
+        XCTAssertFalse(CustomPlayerMediaItem.isSameActivePlayback(
+            existingTabID: tabA,
+            existingURL: video1,
+            existingFailed: true,
+            requestedTabID: tabA,
+            requestedURL: video1
+        ))
+        XCTAssertFalse(CustomPlayerMediaItem.isSameActivePlayback(
+            existingTabID: tabA,
+            existingURL: video1,
+            existingFailed: false,
+            requestedTabID: tabA,
+            requestedURL: video2
+        ))
+        XCTAssertFalse(CustomPlayerMediaItem.isSameActivePlayback(
+            existingTabID: tabA,
+            existingURL: video1,
+            existingFailed: false,
+            requestedTabID: tabB,
+            requestedURL: video1
+        ))
+        XCTAssertFalse(CustomPlayerMediaItem.isSameActivePlayback(
+            existingTabID: nil,
+            existingURL: nil,
+            existingFailed: false,
+            requestedTabID: tabA,
+            requestedURL: video1
+        ))
+    }
 }
