@@ -748,12 +748,25 @@ enum CustomPlayerOrientationManager {
         return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
     }
 
-    static func requestOrientation(_ mask: UIInterfaceOrientationMask, in viewController: UIViewController) {
+    static func requestOrientation(_ mask: UIInterfaceOrientationMask, in viewController: UIViewController, retryCount: Int = 0) {
         notifyOrientationUpdate(in: viewController)
         if #available(iOS 16.0, *) {
-            if let scene = activeWindowScene(for: viewController) {
+            // Defer geometry update to the next runloop turn so UIKit commits the updated
+            // supportedInterfaceOrientations mask before evaluating the request (avoids Code 101 race).
+            DispatchQueue.main.async { [weak viewController] in
+                guard let viewController = viewController else { return }
+                guard supportedOrientations.contains(mask) else { return }
+                guard let scene = activeWindowScene(for: viewController) else { return }
                 let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
-                scene.requestGeometryUpdate(prefs) { _ in }
+                scene.requestGeometryUpdate(prefs) { [weak viewController] error in
+                    guard let viewController = viewController, retryCount < 2 else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak viewController] in
+                        guard let viewController = viewController else { return }
+                        guard supportedOrientations.contains(mask) else { return }
+                        _ = error
+                        requestOrientation(mask, in: viewController, retryCount: retryCount + 1)
+                    }
+                }
             }
         } else {
             let target: UIInterfaceOrientation
@@ -771,19 +784,21 @@ enum CustomPlayerOrientationManager {
 
     static func notifyOrientationUpdate(in viewController: UIViewController) {
         if #available(iOS 16.0, *) {
-            viewController.setNeedsUpdateOfSupportedInterfaceOrientations()
-            if let parent = viewController.parent {
-                parent.setNeedsUpdateOfSupportedInterfaceOrientations()
+            var visited = Set<ObjectIdentifier>()
+            func notify(_ vc: UIViewController?) {
+                guard let vc = vc else { return }
+                let id = ObjectIdentifier(vc)
+                guard visited.insert(id).inserted else { return }
+                vc.setNeedsUpdateOfSupportedInterfaceOrientations()
+                for child in vc.children {
+                    notify(child)
+                }
+                notify(vc.presentedViewController)
             }
-            if let presenter = viewController.presentingViewController {
-                presenter.setNeedsUpdateOfSupportedInterfaceOrientations()
-            }
-            if let root = viewController.viewIfLoaded?.window?.rootViewController,
-               root !== viewController,
-               root !== viewController.parent,
-               root !== viewController.presentingViewController {
-                root.setNeedsUpdateOfSupportedInterfaceOrientations()
-            }
+            notify(viewController)
+            notify(viewController.parent)
+            notify(viewController.presentingViewController)
+            notify(viewController.viewIfLoaded?.window?.rootViewController)
         } else {
             UIViewController.attemptRotationToDeviceOrientation()
         }
