@@ -361,6 +361,7 @@ extension BrowserViewController {
             let playerVC = CustomVideoPlayerViewController(
                 item: item,
                 candidates: candidates,
+                ownerTabID: tab.id,
                 cookieHeaderProvider: self.makeCookieHeaderProvider(for: tab)
             )
             playerVC.onCloseSyncTime = { [weak tab] time in
