@@ -1391,6 +1391,7 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(settings.isEnabled)
         XCTAssertTrue(settings.interceptFullscreen)
         XCTAssertTrue(settings.showFloatingButton)
+        XCTAssertFalse(settings.autoRotateLandscape)
         XCTAssertEqual(settings.skipSeconds, 10)
         XCTAssertTrue(settings.shouldEnable(forHost: "video.example.com"))
 
