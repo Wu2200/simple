@@ -29,12 +29,25 @@ jobs:
 
       - name: Select Xcode
         run: |
-          if [ -d "/Applications/Xcode_15.4.app" ]; then
-            sudo xcode-select -s /Applications/Xcode_15.4.app
-          elif [ -d "/Applications/Xcode_16.0.app" ]; then
-            sudo xcode-select -s /Applications/Xcode_16.0.app
+          echo "Available Xcode installations:"
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          echo "Default Xcode:"
+          xcodebuild -version || true
+          if xcodebuild -showsdks 2>/dev/null | grep -q 'iphoneos'; then
+            echo "Keeping default Xcode with installed iOS SDK."
+          else
+            for candidate in /Applications/Xcode_*.app; do
+              [ -d "$candidate" ] || continue
+              sudo xcode-select -s "$candidate"
+              if xcodebuild -showsdks 2>/dev/null | grep -q 'iphoneos'; then
+                echo "Selected $candidate"
+                break
+              fi
+            done
           fi
           xcodebuild -version
+          xcodebuild -showsdks | grep -i iphone || true
+          xcrun simctl list runtimes available | grep -i iOS || true
 
       - name: Install XcodeGen
         run: |
@@ -131,12 +144,25 @@ jobs:
 
       - name: Select Xcode
         run: |
-          if [ -d "/Applications/Xcode_15.4.app" ]; then
-            sudo xcode-select -s /Applications/Xcode_15.4.app
-          elif [ -d "/Applications/Xcode_16.0.app" ]; then
-            sudo xcode-select -s /Applications/Xcode_16.0.app
+          echo "Available Xcode installations:"
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          echo "Default Xcode:"
+          xcodebuild -version || true
+          if xcodebuild -showsdks 2>/dev/null | grep -q 'iphoneos'; then
+            echo "Keeping default Xcode with installed iOS SDK."
+          else
+            for candidate in /Applications/Xcode_*.app; do
+              [ -d "$candidate" ] || continue
+              sudo xcode-select -s "$candidate"
+              if xcodebuild -showsdks 2>/dev/null | grep -q 'iphoneos'; then
+                echo "Selected $candidate"
+                break
+              fi
+            done
           fi
           xcodebuild -version
+          xcodebuild -showsdks | grep -i iphone || true
+          xcrun simctl list runtimes available | grep -i iOS || true
 
       - name: Install XcodeGen
         run: |
