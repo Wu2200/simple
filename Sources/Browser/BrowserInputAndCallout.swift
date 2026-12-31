@@ -119,6 +119,7 @@ extension BrowserViewController {
             addressField.text = paste
             addressField.becomeFirstResponder()
             updateAddressEditingAppearance()
+            updateAddressSuggestions(for: paste)
         }
     }
 
@@ -167,6 +168,7 @@ extension BrowserViewController {
 
     func textFieldDidEndEditing(_ textField: UITextField) {
         if textField == addressField {
+            hideAddressSuggestions()
             if let url = activeTab.url {
                 textField.text = formattedAddress(for: url)
             } else if textField.text?.isEmpty == true {
@@ -191,6 +193,7 @@ extension BrowserViewController {
             return true
         }
 
+        hideAddressSuggestions(animated: false)
         textField.resignFirstResponder()
         load(url: url)
 
@@ -215,6 +218,7 @@ extension BrowserViewController {
                 return false
             }
             if touch.view?.isDescendant(of: bottomPanel) == true ||
+               touch.view?.isDescendant(of: addressSuggestionsView) == true ||
                touch.view?.isDescendant(of: homeSearchContainer) == true ||
                touch.view?.isDescendant(of: webContainer) == true {
                 return false
@@ -236,12 +240,33 @@ extension BrowserViewController {
 
     @objc func addressFieldDidChange() {
         updateAddressEditingAppearance()
+        updateAddressSuggestions(for: addressField.text)
+    }
+
+    func updateAddressSuggestions(for rawText: String?) {
+        let query = rawText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard addressField.isFirstResponder, !query.isEmpty else {
+            hideAddressSuggestions()
+            return
+        }
+        let matches = AddressSuggestionMatcher.match(
+            query: query,
+            bookmarks: BookmarkStore.shared.loadAllNodes(),
+            history: BrowserHistoryStore.shared.loadHistory(),
+            limit: 8
+        )
+        addressSuggestionsView.update(items: matches, query: query)
+    }
+
+    func hideAddressSuggestions(animated: Bool = true) {
+        addressSuggestionsView.hide(animated: animated)
     }
 
     @objc func clearAddressInput() {
         addressField.text = ""
         addressField.becomeFirstResponder()
         updateAddressEditingAppearance()
+        hideAddressSuggestions()
     }
 
     @objc func dismissKeyboard() {
