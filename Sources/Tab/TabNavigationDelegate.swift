@@ -169,6 +169,7 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        markReloadLivenessNavigationStarted()
         let wasOnHome = isOnHome
         let activeTarget = navigationActionURL ?? webView.url
         let isRealWebNavigation: Bool
@@ -233,6 +234,7 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        markReloadLivenessNavigationStarted()
         let currentWebURL = webView.url
         let isBlankDoc = (currentWebURL == nil || currentWebURL?.absoluteString == "about:blank")
         if !isBlankDoc {
@@ -269,6 +271,7 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        markReloadLivenessNavigationStarted()
         let currentWebURL = webView.url
         let isBlankDoc = (currentWebURL == nil || currentWebURL?.absoluteString == "about:blank")
         if !isBlankDoc {
@@ -325,6 +328,7 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        cancelReloadLivenessWatchdog()
         PerformanceDebugManager.shared.recordWebProcessTermination(url: url ?? webView.url)
         hideReloadCover()
         isLoading = false
@@ -345,6 +349,7 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
+        markReloadLivenessNavigationStarted()
         let wasOnHome = isOnHome
         let wasExplicitUserLoad = isExplicitUserLoad
         isAwaitingInitialPopupNavigation = false
@@ -413,6 +418,7 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         didFail navigation: WKNavigation!,
         withError error: Error
     ) {
+        markReloadLivenessNavigationStarted()
         let wasOnHome = isOnHome
         isAwaitingInitialPopupNavigation = false
         isExplicitUserLoad = false
