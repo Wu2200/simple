@@ -71,6 +71,7 @@ final class AudioPlaybackManager {
 
     private var wantsPlayback = false
     private var pendingSeekTarget: TimeInterval?
+    private var isSeekInFlight = false
     private var seekGeneration: Int = 0
     private var seekFallbackWorkItem: DispatchWorkItem?
     private var stallRecoveryWorkItem: DispatchWorkItem?
@@ -297,22 +298,48 @@ final class AudioPlaybackManager {
 
             self.stallRetryCount += 1
             if self.stallRetryCount == 1 {
-                player.playImmediately(atRate: self.currentRate)
+                if !self.isSeekInFlight {
+                    player.playImmediately(atRate: self.currentRate)
+                }
                 self.scheduleStallRecoveryIfNeeded(targetTime: playhead, delay: 4.5)
             } else {
                 let cmTarget = CMTime(seconds: playhead, preferredTimescale: 600)
                 let relaxed = CMTime(seconds: 0.5, preferredTimescale: 600)
+                self.seekGeneration += 1
+                let retryGen = self.seekGeneration
+                self.pendingSeekTarget = playhead
+                self.currentTime = playhead
+                self.isSeekInFlight = true
+                self.scheduleSeekSafetyFallback(for: retryGen)
                 item.cancelPendingSeeks()
                 player.seek(to: cmTarget, toleranceBefore: relaxed, toleranceAfter: relaxed) { [weak self] _ in
                     DispatchQueue.main.async {
-                        guard let self = self, self.wantsPlayback, let p = self.player else { return }
-                        p.playImmediately(atRate: self.currentRate)
+                        guard let self = self, self.seekGeneration == retryGen else { return }
+                        self.isSeekInFlight = false
+                        self.pendingSeekTarget = nil
+                        self.seekFallbackWorkItem?.cancel()
+                        self.seekFallbackWorkItem = nil
+                        if self.wantsPlayback, let p = self.player {
+                            p.playImmediately(atRate: self.currentRate)
+                        }
+                        self.updateNowPlayingInfo()
                     }
                 }
             }
         }
         stallRecoveryWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    private func scheduleSeekSafetyFallback(for generation: Int) {
+        seekFallbackWorkItem?.cancel()
+        let fallback = DispatchWorkItem { [weak self] in
+            guard let self = self, self.seekGeneration == generation else { return }
+            self.isSeekInFlight = false
+            self.pendingSeekTarget = nil
+        }
+        seekFallbackWorkItem = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + CustomPlayerMediaItem.seekSafetyTimeout, execute: fallback)
     }
 
     func seek(to seconds: TimeInterval) {
@@ -329,15 +356,10 @@ final class AudioPlaybackManager {
         let gen = seekGeneration
         pendingSeekTarget = clamped
         currentTime = clamped
+        isSeekInFlight = true
         updateBufferedFraction(for: clamped)
 
-        seekFallbackWorkItem?.cancel()
-        let fallback = DispatchWorkItem { [weak self] in
-            guard let self = self, self.seekGeneration == gen else { return }
-            self.pendingSeekTarget = nil
-        }
-        seekFallbackWorkItem = fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: fallback)
+        scheduleSeekSafetyFallback(for: gen)
 
         let cmTarget = CMTime(seconds: clamped, preferredTimescale: 600)
         let tolerance: CMTime
@@ -357,10 +379,11 @@ final class AudioPlaybackManager {
         player.seek(to: cmTarget, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self = self, self.seekGeneration == gen else { return }
+                self.isSeekInFlight = false
+                self.pendingSeekTarget = nil
+                self.seekFallbackWorkItem?.cancel()
+                self.seekFallbackWorkItem = nil
                 if finished {
-                    self.pendingSeekTarget = nil
-                    self.seekFallbackWorkItem?.cancel()
-                    self.seekFallbackWorkItem = nil
                     if self.wantsPlayback && player.timeControlStatus == .paused {
                         player.playImmediately(atRate: self.currentRate)
                     }
@@ -506,6 +529,7 @@ final class AudioPlaybackManager {
         wantsPlayback = false
         seekFallbackWorkItem?.cancel()
         seekFallbackWorkItem = nil
+        isSeekInFlight = false
         pendingSeekTarget = nil
         seekGeneration += 1
         artworkTask?.cancel()
@@ -705,7 +729,8 @@ final class AudioPlaybackManager {
             guard sec.isFinite && sec >= 0 else { return }
 
             if let pending = self.pendingSeekTarget {
-                if abs(sec - pending) <= 0.75 {
+                if abs(sec - pending) <= CustomPlayerMediaItem.seekLandingTolerance {
+                    self.isSeekInFlight = false
                     self.pendingSeekTarget = nil
                     self.seekFallbackWorkItem?.cancel()
                     self.seekFallbackWorkItem = nil
