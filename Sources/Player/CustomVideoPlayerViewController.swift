@@ -468,6 +468,15 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func setupCallbacks() {
         controlsView.onClose = { [weak self] in
+            guard let self = self else { return }
+            if self.isFullscreen {
+                // Fullscreen back button shrinks back to the floating small window instead of closing video
+                self.setFullscreen(false, animated: true)
+            } else {
+                self.closePlayer()
+            }
+        }
+        controlsView.onCloseWindow = { [weak self] in
             self?.closePlayer()
         }
         controlsView.onTogglePlay = { [weak self] in
