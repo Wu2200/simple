@@ -72,6 +72,11 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     let moreButton = TouchButton()
 
     var bottomPanelBottomConstraint: NSLayoutConstraint?
+    var miniAudioBarLeadingConstraint: NSLayoutConstraint?
+    var miniAudioBarTopConstraint: NSLayoutConstraint?
+    var miniAudioBarWidthConstraint: NSLayoutConstraint?
+    var miniAudioBarDragStartOrigin: CGPoint = .zero
+    var miniAudioBarCurrentOrigin: CGPoint = .zero
     var webTopSafeConstraint: NSLayoutConstraint?
     var webTopFullscreenConstraint: NSLayoutConstraint?
     var webBottomPanelConstraint: NSLayoutConstraint?
@@ -165,6 +170,74 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         ensureBottomPanelPosition()
+        updateMiniAudioBarLayout()
+    }
+
+    func updateMiniAudioBarLayout() {
+        let boundsSize = view.bounds.size
+        guard boundsSize.width > 0, boundsSize.height > 0 else { return }
+        let safe = view.safeAreaInsets
+        let barHeight: CGFloat = 84
+        let barWidth = round(min(max(260, boundsSize.width - safe.left - safe.right - 24), 400))
+        miniAudioBarWidthConstraint?.constant = barWidth
+
+        let minX = safe.left + 8
+        let maxX = max(minX, boundsSize.width - safe.right - barWidth - 8)
+        let minY = safe.top + 6
+        let maxBottomRef = bottomPanel.frame.minY > 0 ? (bottomPanel.frame.minY - 8) : (boundsSize.height - safe.bottom - 8)
+        let maxY = max(minY, min(boundsSize.height - safe.bottom - barHeight - 8, maxBottomRef - barHeight))
+
+        let targetOrigin: CGPoint
+        if let norm = CustomPlayerSettings.shared.miniAudioBarNormalizedPosition {
+            let fullMaxY = max(minY, boundsSize.height - safe.bottom - barHeight - 8)
+            let x = minX + (maxX - minX) * norm.x
+            let y = minY + (fullMaxY - minY) * norm.y
+            targetOrigin = CGPoint(
+                x: round(min(max(x, minX), maxX)),
+                y: round(min(max(y, minY), fullMaxY))
+            )
+        } else {
+            let defaultX = round((boundsSize.width - barWidth) * 0.5)
+            targetOrigin = CGPoint(
+                x: min(max(defaultX, minX), maxX),
+                y: round(maxY)
+            )
+        }
+        miniAudioBarCurrentOrigin = targetOrigin
+        miniAudioBarLeadingConstraint?.constant = targetOrigin.x
+        miniAudioBarTopConstraint?.constant = targetOrigin.y
+    }
+
+    func handleMiniAudioBarDrag(_ gesture: UIPanGestureRecognizer) {
+        let translation = gesture.translation(in: view)
+        let boundsSize = view.bounds.size
+        let safe = view.safeAreaInsets
+        let barWidth = miniAudioBarWidthConstraint?.constant ?? miniAudioBar.bounds.width
+        let barHeight: CGFloat = 84
+        let minX = safe.left + 8
+        let maxX = max(minX, boundsSize.width - safe.right - barWidth - 8)
+        let minY = safe.top + 6
+        let maxY = max(minY, boundsSize.height - safe.bottom - barHeight - 8)
+
+        switch gesture.state {
+        case .began:
+            miniAudioBarDragStartOrigin = miniAudioBarCurrentOrigin
+        case .changed:
+            let nextX = miniAudioBarDragStartOrigin.x + translation.x
+            let nextY = miniAudioBarDragStartOrigin.y + translation.y
+            let clampedX = min(max(nextX, minX), maxX)
+            let clampedY = min(max(nextY, minY), maxY)
+            miniAudioBarCurrentOrigin = CGPoint(x: round(clampedX), y: round(clampedY))
+            miniAudioBarLeadingConstraint?.constant = miniAudioBarCurrentOrigin.x
+            miniAudioBarTopConstraint?.constant = miniAudioBarCurrentOrigin.y
+            view.layoutIfNeeded()
+        case .ended, .cancelled, .failed:
+            let normX = (maxX > minX) ? Double((miniAudioBarCurrentOrigin.x - minX) / (maxX - minX)) : 0.5
+            let normY = (maxY > minY) ? Double((miniAudioBarCurrentOrigin.y - minY) / (maxY - minY)) : 1.0
+            CustomPlayerSettings.shared.saveMiniAudioBarPosition(x: normX, y: normY)
+        default:
+            break
+        }
     }
 
     func ensureBottomPanelPosition() {
