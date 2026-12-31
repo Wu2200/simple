@@ -72,6 +72,25 @@ final class TabItem: NSObject {
     private var lastTerminationReloadTime: TimeInterval = 0
     private var rapidTerminationCount: Int = 0
 
+    static func shouldIgnoreBlankDocumentCallback(
+        currentWebURL: URL?,
+        tabURL: URL?,
+        isOnHome: Bool,
+        isDisplayingFailurePage: Bool
+    ) -> Bool {
+        guard !isOnHome, !isDisplayingFailurePage else { return false }
+        let webStr = currentWebURL?.absoluteString ?? ""
+        let isBlank = webStr.isEmpty || webStr == "about:blank"
+        guard isBlank else { return false }
+        let tabStr = tabURL?.absoluteString ?? ""
+        return !tabStr.isEmpty && tabStr != "about:blank"
+    }
+
+    func resetRapidTerminationCount() {
+        rapidTerminationCount = 0
+        lastTerminationReloadTime = 0
+    }
+
     func shouldAttemptTerminationReload() -> Bool {
         let now = Date().timeIntervalSince1970
         if now - lastTerminationReloadTime < 2.0 {
@@ -426,8 +445,10 @@ final class TabItem: NSObject {
         }
         UIView.animate(withDuration: 0.15, animations: { [weak self] in
             self?.reloadCoverView.alpha = 0
-        }) { [weak self] _ in
-            self?.reloadCoverView.isHidden = true
+        }) { [weak self] finished in
+            if finished {
+                self?.reloadCoverView.isHidden = true
+            }
         }
     }
 
@@ -556,6 +577,7 @@ final class TabItem: NSObject {
     func rebuildWebView(loading targetURL: URL) {
         guard !isDestroyed else { return }
         cancelReloadLivenessWatchdog()
+        resetRapidTerminationCount()
 
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
         externalFrameMedia.clear()
@@ -605,6 +627,9 @@ final class TabItem: NSObject {
 
     func reloadFromTop(checkLiveness: Bool = true) {
         cancelReloadLivenessWatchdog()
+        if checkLiveness {
+            resetRapidTerminationCount()
+        }
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
         isAwaitingInitialPopupNavigation = false
         isExplicitUserLoad = true
@@ -699,6 +724,7 @@ final class TabItem: NSObject {
 
     func prepareForExplicitLoad(url targetURL: URL, isUserInitiated: Bool = true) {
         cancelReloadLivenessWatchdog()
+        resetRapidTerminationCount()
         if url != targetURL {
             AudioPlaybackManager.shared.clearSessionHistory(for: id)
             AudioPlaybackManager.shared.stopIfOwned(by: id)
