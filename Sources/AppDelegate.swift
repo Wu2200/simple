@@ -31,6 +31,18 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     ) -> UIInterfaceOrientationMask {
         return CustomPlayerOrientationManager.supportedOrientations
     }
+
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        if identifier == HLSDownloadManager.backgroundSessionIdentifier {
+            DownloadCoordinator.shared.handleBackgroundEvents(identifier: identifier, completionHandler: completionHandler)
+        } else {
+            completionHandler()
+        }
+    }
 }
 
 class TouchButton: UIButton {
