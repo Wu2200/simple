@@ -112,6 +112,10 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         isFullscreen
     }
 
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        .portrait
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         configureInterface()
