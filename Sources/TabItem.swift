@@ -375,6 +375,7 @@ final class TabItem: NSObject {
 
         webView.stopLoading()
         AudioPlaybackManager.shared.stopIfOwned(by: id)
+        CustomVideoPlayerLifecycle.stopIfOwned(by: id)
         webView.evaluateJavaScript("""
         (function(){
             try {
@@ -418,6 +419,7 @@ final class TabItem: NSObject {
     func prepareForExplicitLoad(url targetURL: URL, isUserInitiated: Bool = true) {
         if url != targetURL {
             AudioPlaybackManager.shared.stopIfOwned(by: id)
+            CustomVideoPlayerLifecycle.stopIfOwned(by: id)
         }
         if isOnHome {
             if let existingWebURL = webView.url, existingWebURL.absoluteString != "about:blank" {
@@ -493,6 +495,7 @@ final class TabItem: NSObject {
         guard !isDestroyed else { return }
         isDestroyed = true
         AudioPlaybackManager.shared.stopIfOwned(by: id)
+        CustomVideoPlayerLifecycle.stopIfOwned(by: id)
         reloadCoverView.layer.removeAllAnimations()
         reloadCoverView.alpha = 0
         reloadCoverView.isHidden = true
