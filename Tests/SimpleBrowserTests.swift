@@ -1,5 +1,6 @@
 import XCTest
 import CryptoKit
+import UIKit
 import WebKit
 @testable import SimpleBrowser
 
@@ -1524,5 +1525,61 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(script.contains("sb-badge"))
         XCTAssertTrue(script.contains("noMedia"))
         XCTAssertFalse(script.contains("5500"))
+    }
+
+    func testCustomPlayerWindowLayoutAndEdgeDragZone() {
+        let container = CGSize(width: 390, height: 844)
+        let safe = UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
+        let card = CustomPlayerWindowLayout.cardSize(
+            containerSize: container,
+            safeInsets: safe,
+            aspectRatio: 16.0 / 9.0
+        )
+        // Width must not exceed 2/3 of screen width
+        XCTAssertLessThanOrEqual(card.width, floor(container.width * (2.0 / 3.0)))
+        XCTAssertGreaterThanOrEqual(card.width, 190)
+        XCTAssertGreaterThanOrEqual(card.height, 136)
+
+        // Default origin hugs the right side and sits in the upper-middle region
+        let origin = CustomPlayerWindowLayout.defaultOrigin(
+            containerSize: container,
+            safeInsets: safe,
+            cardSize: card
+        )
+        let maxX = origin.x + card.width
+        let centerY = origin.y + card.height * 0.5
+        let safeCenterY = safe.top + (container.height - safe.top - safe.bottom) * 0.5
+        XCTAssertEqual(maxX, container.width - CustomPlayerWindowLayout.rightEdgeMargin, accuracy: 1.0)
+        XCTAssertLessThan(centerY, safeCenterY)
+        XCTAssertGreaterThan(origin.y, safe.top)
+
+        // Dragging out of bounds clamps cleanly within safe area
+        let clampedLow = CustomPlayerWindowLayout.clampedOrigin(
+            CGPoint(x: -50, y: -50),
+            containerSize: container,
+            safeInsets: safe,
+            cardSize: card
+        )
+        XCTAssertEqual(clampedLow.x, CustomPlayerWindowLayout.safeHorizontalMargin)
+        XCTAssertEqual(clampedLow.y, safe.top + CustomPlayerWindowLayout.safeTopMargin)
+
+        let clampedHigh = CustomPlayerWindowLayout.clampedOrigin(
+            CGPoint(x: 999, y: 999),
+            containerSize: container,
+            safeInsets: safe,
+            cardSize: card
+        )
+        XCTAssertEqual(clampedHigh.x + card.width, container.width - CustomPlayerWindowLayout.safeHorizontalMargin)
+        XCTAssertEqual(clampedHigh.y + card.height, container.height - safe.bottom - CustomPlayerWindowLayout.safeBottomMargin)
+
+        // Edge band detects all 4 rims + slight outset, excludes interior center
+        let bounds = CGRect(origin: .zero, size: CGSize(width: 260, height: 146))
+        XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: -6, y: 73), bounds: bounds))
+        XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 8, y: 73), bounds: bounds))
+        XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 252, y: 73), bounds: bounds))
+        XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 6), bounds: bounds))
+        XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 140), bounds: bounds))
+        XCTAssertFalse(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 73), bounds: bounds))
+        XCTAssertFalse(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: -30, y: 73), bounds: bounds))
     }
 }
