@@ -2,9 +2,51 @@ import UIKit
 import WebKit
 
 final class TabItem: NSObject {
+    static let reloadLivenessTimeout: TimeInterval = 2.0
+    static let reloadColdStartGracePeriod: TimeInterval = 2.0
+    private static let scriptMessageHandlerNames = [
+        "GM",
+        "DownloadBridge",
+        "ContextMenuBridge",
+        "HistoryBridge",
+        "ResourceBridge",
+        "DebugBridge",
+        "PlayerBridge"
+    ]
+
+    struct ReloadLivenessState {
+        var probeResponded = false
+        var navigationStarted = false
+        var cancelled = false
+        var isAdBlockBlocking = false
+        var isWithinColdStartWindow = false
+        var isOnHome = false
+        var isDestroyed = false
+        var isSuspendingToBlank = false
+        var hasValidTargetURL = false
+        var isAppActive = true
+
+        var shouldRebuild: Bool {
+            !cancelled &&
+            !isDestroyed &&
+            !isOnHome &&
+            !isSuspendingToBlank &&
+            hasValidTargetURL &&
+            !isAdBlockBlocking &&
+            !isWithinColdStartWindow &&
+            isAppActive &&
+            !probeResponded &&
+            !navigationStarted
+        }
+    }
+
     let id = UUID()
-    let webView: WKWebView
+    private(set) var webView: WKWebView
     private let reloadCoverView = UIView()
+    private var webViewCreatedAt: TimeInterval = 0
+    private var reloadWatchdogToken: UUID?
+    private var reloadWatchdogWorkItem: DispatchWorkItem?
+    private var reloadLivenessState = ReloadLivenessState()
     let gmBridgeToken = UUID().uuidString
     var title = "主页"
     var url: URL?
@@ -115,7 +157,10 @@ final class TabItem: NSObject {
         self.init(configuration: nil, initialHost: nil, isPopup: false)
     }
 
-    init(configuration passedConfig: WKWebViewConfiguration? = nil, initialHost: String? = nil, isPopup: Bool = false) {
+    private static func makeConfiguredWebView(
+        passedConfig: WKWebViewConfiguration? = nil,
+        initialHost: String?
+    ) -> (webView: SafeDropWebView, initialAdBlockActive: Bool) {
         let configuration: WKWebViewConfiguration
         if let passed = passedConfig {
             configuration = passed
@@ -142,25 +187,138 @@ final class TabItem: NSObject {
         )
 
         let safeWebView = SafeDropWebView(frame: .zero, configuration: configuration)
-        webView = safeWebView
-        super.init()
+        return (safeWebView, initialAdBlockActive)
+    }
 
-        isAwaitingInitialPopupNavigation = isPopup
+    private func attachWebView(_ safeWebView: SafeDropWebView, initialAdBlockActive: Bool, initialHost: String?) {
+        webViewCreatedAt = Date().timeIntervalSince1970
         lastAppliedAdBlockActive = initialAdBlockActive
 
         safeWebView.onDropNotice = { [weak self] message in
             self?.delegate?.tabRequestShowToast(message)
         }
 
-        webView.customUserAgent = UserAgentStore.shared.getSelectedUA()
+        safeWebView.customUserAgent = UserAgentStore.shared.getSelectedUA()
 
-        userContentController.add(WeakScriptMessageHandler(target: self), name: "GM")
-        userContentController.add(WeakScriptMessageHandler(target: self), name: "DownloadBridge")
-        userContentController.add(WeakScriptMessageHandler(target: self), name: "ContextMenuBridge")
-        userContentController.add(WeakScriptMessageHandler(target: self), name: "HistoryBridge")
-        userContentController.add(WeakScriptMessageHandler(target: self), name: "ResourceBridge")
-        userContentController.add(WeakScriptMessageHandler(target: self), name: "DebugBridge")
-        userContentController.add(WeakScriptMessageHandler(target: self), name: "PlayerBridge")
+        let controller = safeWebView.configuration.userContentController
+        for name in Self.scriptMessageHandlerNames {
+            controller.add(WeakScriptMessageHandler(target: self), name: name)
+        }
+
+        AdBlockManager.shared.registerAttachedWebView(safeWebView)
+        rebuildUserContentScripts(forHost: initialHost, force: true)
+
+        safeWebView.navigationDelegate = self
+        safeWebView.uiDelegate = self
+        safeWebView.allowsLinkPreview = false
+        safeWebView.allowsBackForwardNavigationGestures = false
+        safeWebView.scrollView.keyboardDismissMode = .onDrag
+        safeWebView.scrollView.contentInsetAdjustmentBehavior = .never
+        safeWebView.backgroundColor = .white
+        safeWebView.scrollView.backgroundColor = .white
+        safeWebView.isOpaque = true
+
+        reloadCoverView.translatesAutoresizingMaskIntoConstraints = false
+        reloadCoverView.backgroundColor = .systemBackground
+        reloadCoverView.isHidden = true
+        reloadCoverView.removeFromSuperview()
+        safeWebView.addSubview(reloadCoverView)
+        NSLayoutConstraint.activate([
+            reloadCoverView.topAnchor.constraint(equalTo: safeWebView.topAnchor),
+            reloadCoverView.leadingAnchor.constraint(equalTo: safeWebView.leadingAnchor),
+            reloadCoverView.trailingAnchor.constraint(equalTo: safeWebView.trailingAnchor),
+            reloadCoverView.bottomAnchor.constraint(equalTo: safeWebView.bottomAnchor)
+        ])
+
+        safeWebView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(handleScrollViewPan(_:)))
+
+        urlObservation = safeWebView.observe(\.url, options: [.new]) { [weak self] wv, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.webView === wv else { return }
+                self.handleURLChange(wv.url)
+            }
+        }
+
+        titleObservation = safeWebView.observe(\.title, options: [.new]) { [weak self] wv, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.webView === wv else { return }
+                self.handleTitleChange(wv.title)
+            }
+        }
+
+        canGoBackObservation = safeWebView.observe(\.canGoBack, options: [.new]) { [weak self] wv, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.webView === wv else { return }
+                self.syncBackForwardGestureState()
+                self.delegate?.tabDidUpdate(self)
+            }
+        }
+
+        canGoForwardObservation = safeWebView.observe(\.canGoForward, options: [.new]) { [weak self] wv, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.webView === wv else { return }
+                self.delegate?.tabDidUpdate(self)
+            }
+        }
+    }
+
+    private func detachAndTeardownWebView(_ oldWebView: WKWebView, sendBlankAndPauseMedia: Bool) {
+        urlObservation?.invalidate()
+        urlObservation = nil
+        titleObservation?.invalidate()
+        titleObservation = nil
+        canGoBackObservation?.invalidate()
+        canGoBackObservation = nil
+        canGoForwardObservation?.invalidate()
+        canGoForwardObservation = nil
+
+        reloadCoverView.layer.removeAllAnimations()
+        reloadCoverView.alpha = 0
+        reloadCoverView.isHidden = true
+        reloadCoverView.removeFromSuperview()
+
+        AdBlockManager.shared.detach(from: oldWebView)
+        if let safeOld = oldWebView as? SafeDropWebView {
+            safeOld.onDropNotice = nil
+        }
+        oldWebView.scrollView.panGestureRecognizer.removeTarget(self, action: #selector(handleScrollViewPan(_:)))
+        oldWebView.navigationDelegate = nil
+        oldWebView.uiDelegate = nil
+        oldWebView.stopLoading()
+
+        if sendBlankAndPauseMedia {
+            oldWebView.evaluateJavaScript("""
+            (function(){
+                try {
+                    var media = document.querySelectorAll('audio, video');
+                    for(var i=0; i<media.length; i++){
+                        media[i].pause();
+                        media[i].src = '';
+                        media[i].load();
+                    }
+                } catch(e){}
+            })();
+            """, completionHandler: nil)
+        }
+
+        let controller = oldWebView.configuration.userContentController
+        for name in Self.scriptMessageHandlerNames {
+            controller.removeScriptMessageHandler(forName: name)
+        }
+
+        if sendBlankAndPauseMedia {
+            oldWebView.load(URLRequest(url: URL(string: "about:blank")!))
+        }
+        oldWebView.removeFromSuperview()
+    }
+
+    init(configuration passedConfig: WKWebViewConfiguration? = nil, initialHost: String? = nil, isPopup: Bool = false) {
+        let created = Self.makeConfiguredWebView(passedConfig: passedConfig, initialHost: initialHost)
+        webView = created.webView
+        super.init()
+
+        isAwaitingInitialPopupNavigation = isPopup
+        attachWebView(created.webView, initialAdBlockActive: created.initialAdBlockActive, initialHost: initialHost)
 
         NotificationCenter.default.addObserver(
             self,
@@ -196,64 +354,12 @@ final class TabItem: NSObject {
             name: PerformanceDebugManager.didToggleNotification,
             object: nil
         )
-
-        AdBlockManager.shared.registerAttachedWebView(webView)
-        rebuildUserContentScripts(forHost: initialHost, force: true)
-
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-        webView.allowsLinkPreview = false
-        webView.allowsBackForwardNavigationGestures = false
-        webView.scrollView.keyboardDismissMode = .onDrag
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
-        webView.backgroundColor = .white
-        webView.scrollView.backgroundColor = .white
-        webView.isOpaque = true
-
-        reloadCoverView.translatesAutoresizingMaskIntoConstraints = false
-        reloadCoverView.backgroundColor = .systemBackground
-        reloadCoverView.isHidden = true
-        webView.addSubview(reloadCoverView)
-        NSLayoutConstraint.activate([
-            reloadCoverView.topAnchor.constraint(equalTo: webView.topAnchor),
-            reloadCoverView.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
-            reloadCoverView.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
-            reloadCoverView.bottomAnchor.constraint(equalTo: webView.bottomAnchor)
-        ])
-
-        webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(handleScrollViewPan(_:)))
-
-        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.handleURLChange(wv.url)
-            }
-        }
-
-        titleObservation = webView.observe(\.title, options: [.new]) { [weak self] wv, _ in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.handleTitleChange(wv.title)
-            }
-        }
-
-        canGoBackObservation = webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.syncBackForwardGestureState()
-                self.delegate?.tabDidUpdate(self)
-            }
-        }
-
-        canGoForwardObservation = webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.delegate?.tabDidUpdate(self)
-            }
-        }
     }
 
     deinit {
+        reloadWatchdogWorkItem?.cancel()
+        reloadWatchdogWorkItem = nil
+        reloadWatchdogToken = nil
         NotificationCenter.default.removeObserver(self)
         urlObservation?.invalidate()
         urlObservation = nil
@@ -270,22 +376,21 @@ final class TabItem: NSObject {
 
         let wv = webView
         let cover = reloadCoverView
+        let handlerNames = Self.scriptMessageHandlerNames
         let cleanupOnMain = {
             cover.layer.removeAllAnimations()
             cover.alpha = 0
             cover.isHidden = true
             cover.removeFromSuperview()
             AdBlockManager.shared.detach(from: wv)
+            (wv as? SafeDropWebView)?.onDropNotice = nil
             wv.navigationDelegate = nil
             wv.uiDelegate = nil
             wv.stopLoading()
-            wv.configuration.userContentController.removeScriptMessageHandler(forName: "GM")
-            wv.configuration.userContentController.removeScriptMessageHandler(forName: "DownloadBridge")
-            wv.configuration.userContentController.removeScriptMessageHandler(forName: "ContextMenuBridge")
-            wv.configuration.userContentController.removeScriptMessageHandler(forName: "HistoryBridge")
-            wv.configuration.userContentController.removeScriptMessageHandler(forName: "ResourceBridge")
-            wv.configuration.userContentController.removeScriptMessageHandler(forName: "DebugBridge")
-            wv.configuration.userContentController.removeScriptMessageHandler(forName: "PlayerBridge")
+            let controller = wv.configuration.userContentController
+            for name in handlerNames {
+                controller.removeScriptMessageHandler(forName: name)
+            }
             wv.load(URLRequest(url: URL(string: "about:blank")!))
             wv.removeFromSuperview()
         }
@@ -327,8 +432,170 @@ final class TabItem: NSObject {
     }
 
     func stopLoading() {
+        cancelReloadLivenessWatchdog()
+        isLoading = false
         hideReloadCover()
         webView.stopLoading()
+    }
+
+    private func normalizedWebURL(_ candidate: URL?) -> URL? {
+        guard let candidate = candidate else { return nil }
+        let str = candidate.absoluteString
+        guard !str.isEmpty && str != "about:blank" else { return nil }
+        return candidate
+    }
+
+    func cancelReloadLivenessWatchdog() {
+        reloadLivenessState.cancelled = true
+        reloadWatchdogWorkItem?.cancel()
+        reloadWatchdogWorkItem = nil
+        reloadWatchdogToken = nil
+    }
+
+    func markReloadLivenessProbeResponded() {
+        guard reloadWatchdogToken != nil else { return }
+        reloadLivenessState.probeResponded = true
+        reloadWatchdogWorkItem?.cancel()
+        reloadWatchdogWorkItem = nil
+        reloadWatchdogToken = nil
+    }
+
+    func markReloadLivenessNavigationStarted() {
+        guard reloadWatchdogToken != nil else { return }
+        reloadLivenessState.navigationStarted = true
+        reloadWatchdogWorkItem?.cancel()
+        reloadWatchdogWorkItem = nil
+        reloadWatchdogToken = nil
+    }
+
+    private func startReloadLivenessWatchdog(for targetURL: URL) {
+        cancelReloadLivenessWatchdog()
+
+        let token = UUID()
+        let watchedWebView = webView
+        let state = ReloadLivenessState(
+            probeResponded: false,
+            navigationStarted: false,
+            cancelled: false,
+            isAdBlockBlocking: AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady,
+            isWithinColdStartWindow: (Date().timeIntervalSince1970 - webViewCreatedAt) < Self.reloadColdStartGracePeriod,
+            isOnHome: isOnHome,
+            isDestroyed: isDestroyed,
+            isSuspendingToBlank: isSuspendingToBlank,
+            hasValidTargetURL: true,
+            isAppActive: UIApplication.shared.applicationState == .active
+        )
+        guard state.shouldRebuild else { return }
+
+        reloadWatchdogToken = token
+        reloadLivenessState = state
+
+        let workItem = DispatchWorkItem { [weak self, weak watchedWebView] in
+            guard let self = self,
+                  let watchedWebView = watchedWebView,
+                  self.reloadWatchdogToken == token,
+                  self.webView === watchedWebView else {
+                return
+            }
+
+            self.reloadLivenessState.isAdBlockBlocking = AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady
+            self.reloadLivenessState.isOnHome = self.isOnHome
+            self.reloadLivenessState.isDestroyed = self.isDestroyed
+            self.reloadLivenessState.isSuspendingToBlank = self.isSuspendingToBlank
+            self.reloadLivenessState.isAppActive = UIApplication.shared.applicationState == .active
+
+            let shouldRebuild = self.reloadLivenessState.shouldRebuild
+            self.reloadWatchdogWorkItem = nil
+            self.reloadWatchdogToken = nil
+            guard shouldRebuild else { return }
+
+            PerformanceDebugManager.shared.recordEvent(
+                category: "nav",
+                level: "warn",
+                message: "网页进程超过\(Int(Self.reloadLivenessTimeout))s无响应，自动重建并刷新: \(PerformanceDebugSanitizer.sanitizeURLString(targetURL.absoluteString))"
+            )
+            self.rebuildWebView(loading: targetURL)
+            self.delegate?.tabRequestShowToast("网页无响应，已重启并刷新")
+        }
+
+        reloadWatchdogWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.reloadLivenessTimeout, execute: workItem)
+
+        watchedWebView.evaluateJavaScript("1") { [weak self, weak watchedWebView] _, error in
+            DispatchQueue.main.async {
+                guard let self = self,
+                      let watchedWebView = watchedWebView,
+                      self.reloadWatchdogToken == token,
+                      self.webView === watchedWebView else {
+                    return
+                }
+                if let nsError = error as NSError?,
+                   nsError.domain == WKError.errorDomain,
+                   (nsError.code == WKError.Code.webContentProcessTerminated.rawValue ||
+                    nsError.code == WKError.Code.webViewInvalidated.rawValue) {
+                    self.cancelReloadLivenessWatchdog()
+                    return
+                }
+                self.markReloadLivenessProbeResponded()
+            }
+        }
+    }
+
+    @discardableResult
+    func forceRebuildAndReload() -> Bool {
+        guard !isDestroyed, !isOnHome else { return false }
+        let targetURL = normalizedWebURL(isDisplayingFailurePage ? failedURL : nil)
+            ?? normalizedWebURL(url)
+            ?? normalizedWebURL(webView.url)
+            ?? normalizedWebURL(failedURL)
+        guard let targetURL = targetURL else { return false }
+        rebuildWebView(loading: targetURL)
+        return true
+    }
+
+    func rebuildWebView(loading targetURL: URL) {
+        guard !isDestroyed else { return }
+        cancelReloadLivenessWatchdog()
+
+        AudioPlaybackManager.shared.clearSessionHistory(for: id)
+        externalFrameMedia.clear()
+        registeredCommands.removeAll()
+        injectedRuntimeScriptIDs.removeAll()
+        hasInjectedScriptsForCurrentPage = false
+        hasCommittedCurrentPage = false
+        isAwaitingInitialPopupNavigation = false
+        isExplicitUserLoad = true
+        isSuspendingToBlank = false
+        needsReloadAfterTermination = false
+        userScrolledDuringLoading = false
+        lastAutoFullscreenCheckedURL = nil
+        abandonedBackHistoryCount = 0
+        clearFailureState()
+
+        url = targetURL
+        navigationActionURL = targetURL
+
+        let oldWebView = webView
+        detachAndTeardownWebView(oldWebView, sendBlankAndPauseMedia: false)
+
+        let created = Self.makeConfiguredWebView(initialHost: targetURL.host)
+        webView = created.webView
+        attachWebView(created.webView, initialAdBlockActive: created.initialAdBlockActive, initialHost: targetURL.host)
+
+        delegate?.tabDidReplaceWebView(self, oldWebView: oldWebView)
+
+        showReloadCover()
+        isLoading = true
+        delegate?.tabDidUpdate(self)
+
+        if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
+            AdBlockManager.shared.performWhenReady { [weak self] in
+                guard let self = self, !self.isDestroyed, self.url == targetURL else { return }
+                self.webView.load(URLRequest(url: targetURL))
+            }
+        } else {
+            webView.load(URLRequest(url: targetURL))
+        }
     }
 
     @objc private func handleMemoryWarningNotification() {
@@ -336,7 +603,8 @@ final class TabItem: NSObject {
         suspendForMemoryWarning()
     }
 
-    func reloadFromTop() {
+    func reloadFromTop(checkLiveness: Bool = true) {
+        cancelReloadLivenessWatchdog()
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
         isAwaitingInitialPopupNavigation = false
         isExplicitUserLoad = true
@@ -346,10 +614,19 @@ final class TabItem: NSObject {
         lastAutoFullscreenCheckedURL = nil
         hasCommittedCurrentPage = false
         injectedRuntimeScriptIDs.removeAll()
+
+        let targetURL = normalizedWebURL(url) ?? normalizedWebURL(webView.url)
+
+        webView.stopLoading()
         webView.scrollView.setContentOffset(.zero, animated: false)
         showReloadCover()
-        if let currentURL = url ?? webView.url {
-            webView.load(URLRequest(url: currentURL))
+
+        if checkLiveness, let targetURL = targetURL {
+            startReloadLivenessWatchdog(for: targetURL)
+        }
+
+        if let targetURL = targetURL {
+            webView.load(URLRequest(url: targetURL))
         } else {
             webView.reload()
         }
@@ -375,6 +652,7 @@ final class TabItem: NSObject {
         let currentPageTitle = title
         let wasFailureOrIncomplete = isDisplayingFailurePage || !hasCommittedCurrentPage
 
+        cancelReloadLivenessWatchdog()
         webView.stopLoading()
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
         AudioPlaybackManager.shared.stopIfOwned(by: id)
@@ -420,6 +698,7 @@ final class TabItem: NSObject {
     }
 
     func prepareForExplicitLoad(url targetURL: URL, isUserInitiated: Bool = true) {
+        cancelReloadLivenessWatchdog()
         if url != targetURL {
             AudioPlaybackManager.shared.clearSessionHistory(for: id)
             AudioPlaybackManager.shared.stopIfOwned(by: id)
@@ -498,49 +777,14 @@ final class TabItem: NSObject {
     func destroy() {
         guard !isDestroyed else { return }
         isDestroyed = true
+        cancelReloadLivenessWatchdog()
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
         AudioPlaybackManager.shared.stopIfOwned(by: id)
         CustomVideoPlayerLifecycle.stopIfOwned(by: id)
-        reloadCoverView.layer.removeAllAnimations()
-        reloadCoverView.alpha = 0
-        reloadCoverView.isHidden = true
-        reloadCoverView.removeFromSuperview()
         NotificationCenter.default.removeObserver(self)
-        AdBlockManager.shared.detach(from: webView)
         delegate = nil
-        urlObservation?.invalidate()
-        urlObservation = nil
-        titleObservation?.invalidate()
-        titleObservation = nil
-        canGoBackObservation?.invalidate()
-        canGoBackObservation = nil
-        canGoForwardObservation?.invalidate()
-        canGoForwardObservation = nil
-        webView.navigationDelegate = nil
-        webView.uiDelegate = nil
-        webView.stopLoading()
-        webView.evaluateJavaScript("""
-        (function(){
-            try {
-                var media = document.querySelectorAll('audio, video');
-                for(var i=0; i<media.length; i++){
-                    media[i].pause();
-                    media[i].src = '';
-                    media[i].load();
-                }
-            } catch(e){}
-        })();
-        """, completionHandler: nil)
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "GM")
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "DownloadBridge")
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "ContextMenuBridge")
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "HistoryBridge")
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "ResourceBridge")
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "DebugBridge")
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "PlayerBridge")
-        webView.load(URLRequest(url: URL(string: "about:blank")!))
+        detachAndTeardownWebView(webView, sendBlankAndPauseMedia: true)
         externalFrameMedia.clear()
-        webView.removeFromSuperview()
         snapshot = nil
     }
 
@@ -594,6 +838,7 @@ final class TabItem: NSObject {
         isSuspendingToBlank = true
         injectedRuntimeScriptIDs.removeAll()
         externalFrameMedia.clear()
+        cancelReloadLivenessWatchdog()
         hideReloadCover()
         webView.stopLoading()
         webView.load(URLRequest(url: URL(string: "about:blank")!))
