@@ -219,8 +219,23 @@ extension BrowserViewController {
         view.addSubview(failureOverlayView)
         view.addSubview(statusBarBackgroundView)
         view.addSubview(editingDimmingView)
+        view.addSubview(addressSuggestionsView)
         view.addSubview(miniAudioBar)
         view.addSubview(bottomPanel)
+
+        addressSuggestionsView.translatesAutoresizingMaskIntoConstraints = false
+        addressSuggestionsView.onSelect = { [weak self] item in
+            guard let self = self else { return }
+            self.hideAddressSuggestions(animated: false)
+            self.addressField.resignFirstResponder()
+            self.load(url: item.url)
+        }
+        NSLayoutConstraint.activate([
+            addressSuggestionsView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            addressSuggestionsView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            addressSuggestionsView.bottomAnchor.constraint(equalTo: bottomPanel.topAnchor, constant: -8),
+            addressSuggestionsView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
+        ])
 
         miniAudioBar.translatesAutoresizingMaskIntoConstraints = false
         miniAudioBar.onTapExpand = { [weak self] in
