@@ -2173,5 +2173,84 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(resolvedMedia.duration, 95)
         XCTAssertFalse(resolvedMedia.isAudioOnly)
         XCTAssertFalse(resolvedMedia.canDownload)
+
+        let loopbackItem = decoded.makeMediaItem(resolvedURL: URL(string: "http://127.0.0.1:54321/hls-1/index.m3u8")!)
+        XCTAssertTrue(loopbackItem.isLocalPlaybackURL)
+        XCTAssertFalse(loopbackItem.canDownload)
+        XCTAssertEqual(loopbackItem.formatBadgeText, "离线")
+    }
+
+    func testHLSM3U8ParserAndErrorFormatting() throws {
+        let baseURL = URL(string: "https://cdn.example.com/video/master.m3u8?validfrom=1&validto=2")!
+        let masterText = """
+        #EXTM3U
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",DEFAULT=YES,URI="audio/eng.m3u8?tok=a"
+        #EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="aac"
+        720p/index.m3u8?tok=720
+        #EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="aac"
+        1080p/index.m3u8?tok=1080
+        """
+        guard case .master(let master) = try HLSM3U8Parser.parse(text: masterText, baseURL: baseURL) else {
+            return XCTFail("Expected master playlist")
+        }
+        let best = try XCTUnwrap(master.bestVariant())
+        XCTAssertEqual(best.width, 1920)
+        XCTAssertEqual(best.height, 1080)
+        XCTAssertEqual(best.codecs, "avc1.640028,mp4a.40.2")
+        XCTAssertEqual(best.url.absoluteString, "https://cdn.example.com/video/1080p/index.m3u8?tok=1080")
+        let audio = try XCTUnwrap(master.matchingAudioRendition(for: best))
+        XCTAssertEqual(audio.url.absoluteString, "https://cdn.example.com/video/audio/eng.m3u8?tok=a")
+
+        let mediaBase = URL(string: "https://cdn.example.com/video/1080p/index.m3u8")!
+        let mediaText = """
+        \u{FEFF}#EXTM3U
+        #EXT-X-VERSION:7
+        #EXT-X-TARGETDURATION:6
+        #EXT-X-MEDIA-SEQUENCE:10
+        #EXT-X-MAP:URI="init.mp4"
+        #EXT-X-KEY:METHOD=AES-128,URI="https://keys.example.com/k.bin",IV=0x0000000000000000000000000000000a
+        #EXTINF:5.500,
+        seg-1.m4s?sig=1
+        #EXT-X-DISCONTINUITY
+        #EXT-X-KEY:METHOD=NONE
+        #EXT-X-BYTERANGE:1000@0
+        #EXTINF:4.000,
+        packed.m4s
+        #EXT-X-BYTERANGE:500
+        #EXTINF:3.000,
+        packed.m4s
+        #EXT-X-ENDLIST
+        """
+        guard case .media(let media) = try HLSM3U8Parser.parse(text: mediaText, baseURL: mediaBase) else {
+            return XCTFail("Expected media playlist")
+        }
+        XCTAssertTrue(media.usesFragmentedMP4)
+        XCTAssertEqual(media.segments.count, 3)
+        XCTAssertEqual(media.totalDuration, 12.5, accuracy: 0.001)
+        XCTAssertEqual(media.segments[0].sequenceNumber, 10)
+        XCTAssertEqual(media.segments[0].encryptionKey?.iv, HLSM3U8Parser.sequenceIV(for: 10))
+        XCTAssertTrue(media.segments[1].isDiscontinuity)
+        XCTAssertNil(media.segments[1].encryptionKey)
+        XCTAssertEqual(media.segments[1].byteRange, HLSByteRange(length: 1000, offset: 0))
+        XCTAssertEqual(media.segments[2].byteRange, HLSByteRange(length: 500, offset: 1000))
+
+        let rewritten = HLSM3U8Parser.rewriteMediaPlaylist(
+            playlist: media,
+            segmentFilenames: ["vid_seg_00000.m4s", "vid_seg_00001.m4s", "vid_seg_00002.m4s"],
+            initMapFilenames: [0: "vid_init_0.mp4"]
+        )
+        XCTAssertTrue(rewritten.contains("#EXT-X-MAP:URI=\"vid_init_0.mp4\""))
+        XCTAssertFalse(rewritten.contains("#EXT-X-KEY"))
+        XCTAssertFalse(rewritten.contains("#EXT-X-BYTERANGE"))
+        XCTAssertTrue(rewritten.contains("#EXT-X-ENDLIST"))
+
+        XCTAssertThrowsError(try HLSM3U8Parser.parse(text: "<html>blocked</html>", baseURL: mediaBase))
+        XCTAssertThrowsError(try HLSM3U8Parser.parse(text: "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"\n#EXTINF:4,\nseg.ts", baseURL: mediaBase))
+
+        let http403 = HLSDownloadManager.formatHTTPError(statusCode: 403)
+        XCTAssertTrue(http403.localizedDescription.contains("403"))
+        let genericErr = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [NSLocalizedDescriptionKey: "未知错误"])
+        let formattedGeneric = HLSDownloadManager.formatNetworkError(genericErr)
+        XCTAssertTrue(formattedGeneric.localizedDescription.contains("-11800"))
     }
 }
