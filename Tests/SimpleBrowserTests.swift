@@ -1572,14 +1572,35 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(clampedHigh.x + card.width, container.width - CustomPlayerWindowLayout.safeHorizontalMargin)
         XCTAssertEqual(clampedHigh.y + card.height, container.height - safe.bottom - CustomPlayerWindowLayout.safeBottomMargin)
 
-        // Edge band detects all 4 rims + slight outset, excludes interior center
+        // Edge band detects all 4 visible rims, excludes interior center and outside webpage
         let bounds = CGRect(origin: .zero, size: CGSize(width: 260, height: 146))
-        XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: -6, y: 73), bounds: bounds))
+        XCTAssertFalse(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: -6, y: 73), bounds: bounds))
         XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 8, y: 73), bounds: bounds))
         XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 252, y: 73), bounds: bounds))
         XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 6), bounds: bounds))
         XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 140), bounds: bounds))
         XCTAssertFalse(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 73), bounds: bounds))
         XCTAssertFalse(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: -30, y: 73), bounds: bounds))
+
+        // Draggable button and mini audio bar normalized position persistence
+        let suiteName = "SimpleBrowserDragPosTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = CustomPlayerSettings(defaults: defaults)
+        XCTAssertNil(settings.floatingButtonNormalizedPosition)
+        settings.saveFloatingButtonPosition(x: 1.5, y: -0.2)
+        XCTAssertEqual(settings.floatingButtonNormalizedPosition, CGPoint(x: 1.0, y: 0.0))
+        settings.saveMiniAudioBarPosition(x: 0.4, y: 0.25)
+        XCTAssertEqual(settings.miniAudioBarNormalizedPosition, CGPoint(x: 0.4, y: 0.25))
+
+        // Script supports draggable button + saveButtonPos bridge message
+        let script = CustomPlayerScript.makeUserScriptSource(
+            interceptFullscreen: true,
+            showFloatingButton: true,
+            floatingButtonPosition: CGPoint(x: 0.8, y: 0.3)
+        )
+        XCTAssertTrue(script.contains("saveButtonPos"))
+        XCTAssertTrue(script.contains("touch-action:none"))
+        XCTAssertTrue(script.contains("{x:0.8000,y:0.3000}"))
     }
 }
