@@ -89,8 +89,8 @@ final class CustomPlayerSettingsViewController: UITableViewController {
                 cell.textLabel?.text = "快进 / 快退步长"
                 cell.detailTextLabel?.text = "\(Int(settings.skipSeconds.rounded())) 秒"
             default:
-                cell.textLabel?.text = "预缓冲缓存时间"
-                cell.detailTextLabel?.text = "\(Int(settings.forwardBufferDuration.rounded())) 秒"
+                cell.textLabel?.text = "预载时间"
+                cell.detailTextLabel?.text = CustomPlayerSettings.formatForwardBufferMinutes(settings.forwardBufferDuration)
             }
             return cell
         }
@@ -162,9 +162,7 @@ final class CustomPlayerSettingsViewController: UITableViewController {
                         self?.tableView.reloadRows(at: [indexPath], with: .none)
                     },
                     onInvalid: { [weak self] in
-                        let minVal = Int(CustomPlayerSettings.minForwardBufferDuration.rounded())
-                        let maxVal = Int(CustomPlayerSettings.maxForwardBufferDuration.rounded())
-                        let tip = UIAlertController(title: "无效输入", message: "请输入 \(minVal)–\(maxVal) 之间的秒数。", preferredStyle: .alert)
+                        let tip = UIAlertController(title: "无效输入", message: "请输入 0.1–30 之间的分钟数。", preferredStyle: .alert)
                         tip.addAction(UIAlertAction(title: "好", style: .default))
                         self?.present(tip, animated: true)
                     }
