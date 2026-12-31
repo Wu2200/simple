@@ -381,6 +381,14 @@ extension BrowserViewController {
         }
     }
 
+    func presentDownloadedMedia(item: CustomPlayerMediaItem) {
+        if item.isAudioOnly {
+            presentCustomAudioPlayer(tab: activeTab, item: item, candidates: [item], presentSheet: true, animateMiniBar: true)
+        } else {
+            presentCustomVideoPlayer(tab: activeTab, item: item, candidates: [item])
+        }
+    }
+
     func presentCustomVideoPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem]) {
         if let existing = activeVideoPlayerVC,
            existing.canReuse(for: tab.id, url: item.url) {
