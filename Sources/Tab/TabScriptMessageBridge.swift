@@ -79,6 +79,59 @@ extension TabItem: WKScriptMessageHandler {
             return
         }
 
+        if message.name == "PlayerBridge",
+           let body = message.body as? [String: Any],
+           let playerAction = body["action"] as? String {
+            if playerAction == "blobFallback" {
+                delegate?.tabRequestShowToast("检测到 MSE/加密视频流，暂不支持脱离网页播放")
+                return
+            }
+            if playerAction == "open" {
+                let isManual = (body["manual"] as? Bool) ?? false
+                let mainHost = webView.url?.host ?? url?.host
+                if !isManual && !CustomPlayerSettings.shared.shouldEnable(forHost: mainHost) {
+                    return
+                }
+                let frameURL = message.frameInfo.request.url
+                let fallbackPageURL = (frameURL?.absoluteString.isEmpty == false && frameURL?.absoluteString != "about:blank")
+                    ? frameURL
+                    : (webView.url ?? url)
+                let fallbackTitle = webView.title ?? title
+                let ua = webView.customUserAgent ?? UserAgentStore.shared.getSelectedUA()
+                guard let itemDict = body["item"] as? [String: Any],
+                      let primaryItem = CustomPlayerMediaItem.parse(
+                          from: itemDict,
+                          fallbackPageURL: fallbackPageURL,
+                          fallbackTitle: fallbackTitle,
+                          userAgent: ua
+                      ) else {
+                    delegate?.tabRequestShowToast("无法解析视频地址")
+                    return
+                }
+                var parsedCandidates: [CustomPlayerMediaItem] = []
+                if let rawList = body["candidates"] as? [[String: Any]] {
+                    for entry in rawList {
+                        if let candidate = CustomPlayerMediaItem.parse(
+                            from: entry,
+                            fallbackPageURL: fallbackPageURL,
+                            fallbackTitle: fallbackTitle,
+                            userAgent: ua
+                        ) {
+                            if !parsedCandidates.contains(where: { $0.url == candidate.url }) {
+                                parsedCandidates.append(candidate)
+                            }
+                        }
+                    }
+                }
+                if parsedCandidates.isEmpty {
+                    parsedCandidates = [primaryItem]
+                }
+                delegate?.tabRequestOpenCustomPlayer(self, item: primaryItem, candidates: parsedCandidates)
+                return
+            }
+            return
+        }
+
         guard let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
 
         if action == "goBackAction" {
