@@ -975,10 +975,18 @@ enum CustomPlayerScript {
                 showFloatingButton: \(buttonFlag)
             };
             var btnNormPos = \(savedPosJS);
+            var bottomInsetPx = 24;
             var suppressClickUntil = 0;
 
             var AUDIO_EXT_RE = /\\.(mp3|m4a|aac|flac|wav|ogg|opus|oga|weba|caf|aiff)(\\?|#|$)/i;
             var VIDEO_EXT_RE = /\\.(m3u8|mp4|mov|m4v|webm|mkv)(\\?|#|$)/i;
+
+            window.__simple_player_set_bottom_inset__ = function(px) {
+                var next = Math.max(24, Number(px) || 24);
+                if (Math.abs(next - bottomInsetPx) < 1) return;
+                bottomInsetPx = next;
+                applyOverlayPosition();
+            };
 
             window.__simple_player_update_config__ = function(intercept, showBtn, pos) {
                 config.interceptFullscreen = !!intercept;
@@ -1513,23 +1521,30 @@ enum CustomPlayerScript {
 
             function applyOverlayPosition() {
                 if (!overlayHost) return;
-                if (!btnNormPos || !isFinite(btnNormPos.x) || !isFinite(btnNormPos.y)) {
-                    overlayHost.style.left = '16px';
-                    overlayHost.style.top = 'auto';
-                    overlayHost.style.bottom = '24px';
-                    overlayHost.style.right = 'auto';
-                    return;
-                }
                 var vw = window.innerWidth || document.documentElement.clientWidth || 390;
                 var vh = window.innerHeight || document.documentElement.clientHeight || 844;
                 var rect = overlayHost.getBoundingClientRect();
                 var w = rect.width || 96;
                 var h = rect.height || 46;
                 var pad = 8;
+                if (!btnNormPos || !isFinite(btnNormPos.x) || !isFinite(btnNormPos.y)) {
+                    overlayHost.style.left = '16px';
+                    overlayHost.style.top = 'auto';
+                    overlayHost.style.bottom = Math.round(bottomInsetPx) + 'px';
+                    overlayHost.style.right = 'auto';
+                    return;
+                }
                 var maxL = Math.max(pad, vw - w - pad);
                 var maxT = Math.max(pad, vh - h - pad);
                 var left = pad + (maxL - pad) * Math.min(Math.max(btnNormPos.x, 0), 1);
                 var top = pad + (maxT - pad) * Math.min(Math.max(btnNormPos.y, 0), 1);
+                // Keep dragged button lifted slightly above the mini audio bar if it would sit underneath it
+                if (bottomInsetPx > 24) {
+                    var safeMaxTop = Math.max(pad, vh - bottomInsetPx - h);
+                    if (top > safeMaxTop) {
+                        top = safeMaxTop;
+                    }
+                }
                 overlayHost.style.left = Math.round(left) + 'px';
                 overlayHost.style.top = Math.round(top) + 'px';
                 overlayHost.style.bottom = 'auto';
