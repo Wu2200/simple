@@ -67,10 +67,14 @@ final class AudioPlaybackManager {
     private var likelyToKeepUpObservation: NSKeyValueObservation?
     private var loadedRangesObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
+    private var stalledObserver: NSObjectProtocol?
 
+    private var wantsPlayback = false
     private var pendingSeekTarget: TimeInterval?
     private var seekGeneration: Int = 0
     private var seekFallbackWorkItem: DispatchWorkItem?
+    private var stallRecoveryWorkItem: DispatchWorkItem?
+    private var stallRetryCount: Int = 0
     private var hasAppliedInitialSeek = false
     private var sleepTimer: Timer?
     private var remoteCommandsConfigured = false
@@ -197,15 +201,21 @@ final class AudioPlaybackManager {
 
     func togglePlayPause() {
         guard let player = player else { return }
-        if player.rate > 0 {
+        if wantsPlayback && (player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate) {
+            wantsPlayback = false
+            cancelStallRecovery()
             player.pause()
             isPlaying = false
+            isBuffering = false
         } else {
             if duration > 0 && currentTime >= duration - 0.5 {
                 seek(to: 0)
             }
+            wantsPlayback = true
+            stallRetryCount = 0
             player.playImmediately(atRate: currentRate)
             isPlaying = true
+            scheduleStallRecoveryIfNeeded(targetTime: pendingSeekTarget ?? currentTime)
         }
         updateNowPlayingInfo()
         notifyState()
@@ -225,7 +235,84 @@ final class AudioPlaybackManager {
         volumeBoostMultiplier = clamped
         UserDefaults.standard.set(clamped, forKey: volumeBoostStorageKey)
         AudioVolumeBoostProcessor.shared.boostMultiplier = clamped
+        if clamped > 1.001, let item = playerItem {
+            AudioVolumeBoostProcessor.shared.attach(to: item)
+        }
         notifyState()
+    }
+
+    private func loadedRangeTuples(from item: AVPlayerItem?) -> [(start: TimeInterval, duration: TimeInterval)] {
+        guard let item = item else { return [] }
+        return item.loadedTimeRanges.map { value in
+            let range = value.timeRangeValue
+            return (start: range.start.seconds, duration: range.duration.seconds)
+        }
+    }
+
+    private func updateBufferedFraction(for playhead: TimeInterval) {
+        guard duration > 0 else { return }
+        let ranges = loadedRangeTuples(from: playerItem)
+        if let end = CustomPlayerMediaItem.effectiveBufferedEnd(ranges: ranges, playhead: playhead) {
+            bufferedFraction = Float(min(max(end / duration, 0), 1))
+        } else {
+            bufferedFraction = Float(min(max(playhead / duration, 0), 1))
+        }
+        notifyProgress()
+    }
+
+    private func cancelStallRecovery() {
+        stallRecoveryWorkItem?.cancel()
+        stallRecoveryWorkItem = nil
+    }
+
+    private func scheduleStallRecoveryIfNeeded(targetTime: TimeInterval, delay: TimeInterval = 4.0) {
+        cancelStallRecovery()
+        guard wantsPlayback, stallRetryCount < 2, let item = playerItem else { return }
+        let snapshotAhead = CustomPlayerMediaItem.bufferedDurationAhead(
+            ranges: loadedRangeTuples(from: item),
+            playhead: targetTime
+        )
+        let gen = seekGeneration
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self = self,
+                  self.seekGeneration == gen,
+                  self.wantsPlayback,
+                  let player = self.player,
+                  let item = self.playerItem,
+                  player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                  !item.isPlaybackLikelyToKeepUp else {
+                return
+            }
+
+            let playhead = self.pendingSeekTarget ?? self.currentTime
+            let currentAhead = CustomPlayerMediaItem.bufferedDurationAhead(
+                ranges: self.loadedRangeTuples(from: item),
+                playhead: playhead
+            )
+            if currentAhead > snapshotAhead + 0.5 {
+                self.stallRetryCount = 0
+                self.scheduleStallRecoveryIfNeeded(targetTime: playhead, delay: 4.0)
+                return
+            }
+
+            self.stallRetryCount += 1
+            if self.stallRetryCount == 1 {
+                player.playImmediately(atRate: self.currentRate)
+                self.scheduleStallRecoveryIfNeeded(targetTime: playhead, delay: 4.5)
+            } else {
+                let cmTarget = CMTime(seconds: playhead, preferredTimescale: 600)
+                let relaxed = CMTime(seconds: 0.5, preferredTimescale: 600)
+                item.cancelPendingSeeks()
+                player.seek(to: cmTarget, toleranceBefore: relaxed, toleranceAfter: relaxed) { [weak self] _ in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.wantsPlayback, let p = self.player else { return }
+                        p.playImmediately(atRate: self.currentRate)
+                    }
+                }
+            }
+        }
+        stallRecoveryWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
     func seek(to seconds: TimeInterval) {
@@ -238,10 +325,11 @@ final class AudioPlaybackManager {
         }
 
         seekGeneration += 1
+        stallRetryCount = 0
         let gen = seekGeneration
         pendingSeekTarget = clamped
         currentTime = clamped
-        notifyProgress()
+        updateBufferedFraction(for: clamped)
 
         seekFallbackWorkItem?.cancel()
         let fallback = DispatchWorkItem { [weak self] in
@@ -252,14 +340,31 @@ final class AudioPlaybackManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: fallback)
 
         let cmTarget = CMTime(seconds: clamped, preferredTimescale: 600)
+        let tolerance: CMTime
+        if let media = currentItem {
+            if media.url.isFileURL {
+                tolerance = .zero
+            } else if media.isLikelyHLS {
+                tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
+            } else {
+                tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
+            }
+        } else {
+            tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
+        }
+
         player.currentItem?.cancelPendingSeeks()
-        player.seek(to: cmTarget, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        player.seek(to: cmTarget, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self = self, self.seekGeneration == gen else { return }
                 if finished {
                     self.pendingSeekTarget = nil
                     self.seekFallbackWorkItem?.cancel()
                     self.seekFallbackWorkItem = nil
+                    if self.wantsPlayback && player.timeControlStatus == .paused {
+                        player.playImmediately(atRate: self.currentRate)
+                    }
+                    self.scheduleStallRecoveryIfNeeded(targetTime: clamped)
                     self.updateNowPlayingInfo()
                 }
             }
@@ -285,6 +390,8 @@ final class AudioPlaybackManager {
             sleepEndDate = Date().addingTimeInterval(interval)
             sleepTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
                 guard let self = self else { return }
+                self.wantsPlayback = false
+                self.cancelStallRecovery()
                 self.player?.pause()
                 self.isPlaying = false
                 self.sleepOption = .off
@@ -297,9 +404,12 @@ final class AudioPlaybackManager {
     }
 
     func pause() {
-        guard let player = player, player.rate > 0 || isPlaying else { return }
+        guard let player = player, wantsPlayback || player.rate > 0 || isPlaying else { return }
+        wantsPlayback = false
+        cancelStallRecovery()
         player.pause()
         isPlaying = false
+        isBuffering = false
         updateNowPlayingInfo()
         notifyState()
     }
@@ -391,6 +501,9 @@ final class AudioPlaybackManager {
     }
 
     private func teardownPlayer() {
+        cancelStallRecovery()
+        stallRetryCount = 0
+        wantsPlayback = false
         seekFallbackWorkItem?.cancel()
         seekFallbackWorkItem = nil
         pendingSeekTarget = nil
@@ -398,6 +511,10 @@ final class AudioPlaybackManager {
         artworkTask?.cancel()
         artworkTask = nil
 
+        if let observer = stalledObserver {
+            NotificationCenter.default.removeObserver(observer)
+            stalledObserver = nil
+        }
         if let token = timeObserverToken, let p = player {
             p.removeTimeObserver(token)
         }
@@ -476,16 +593,21 @@ final class AudioPlaybackManager {
 
         let avItem = AVPlayerItem(asset: asset)
         avItem.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
+        avItem.canUseNetworkResourcesForLiveStreamingWhilePaused = false
         AudioVolumeBoostProcessor.shared.boostMultiplier = volumeBoostMultiplier
-        AudioVolumeBoostProcessor.shared.attach(to: avItem)
+        if volumeBoostMultiplier > 1.001 {
+            AudioVolumeBoostProcessor.shared.attach(to: avItem)
+        }
         let avPlayer = AVPlayer(playerItem: avItem)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
 
         playerItem = avItem
         player = avPlayer
+        wantsPlayback = true
 
         bindObservers(player: avPlayer, item: avItem, mediaItem: item)
         avPlayer.playImmediately(atRate: currentRate)
+        scheduleStallRecoveryIfNeeded(targetTime: 0)
     }
 
     private func bindObservers(player: AVPlayer, item: AVPlayerItem, mediaItem: CustomPlayerMediaItem) {
@@ -507,6 +629,8 @@ final class AudioPlaybackManager {
                     self.updateNowPlayingInfo()
                     self.notifyState()
                 case .failed:
+                    self.wantsPlayback = false
+                    self.cancelStallRecovery()
                     self.isBuffering = false
                     self.isPlaying = false
                     self.errorMessage = item.error?.localizedDescription ?? "音频加载失败，请重试"
@@ -531,29 +655,44 @@ final class AudioPlaybackManager {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 if item.isPlaybackLikelyToKeepUp {
+                    self.stallRetryCount = 0
+                    self.cancelStallRecovery()
                     self.isBuffering = false
                     self.notifyState()
                 }
             }
         }
 
-        loadedRangesObservation = item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] item, _ in
+        loadedRangesObservation = item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
-                guard let self = self, self.duration > 0 else { return }
-                guard let rangeValue = item.loadedTimeRanges.first?.timeRangeValue else { return }
-                let end = rangeValue.start.seconds + rangeValue.duration.seconds
-                if end.isFinite && end >= 0 {
-                    self.bufferedFraction = Float(min(max(end / self.duration, 0), 1))
-                    self.notifyProgress()
-                }
+                guard let self = self else { return }
+                let playhead = self.pendingSeekTarget ?? self.currentTime
+                self.updateBufferedFraction(for: playhead)
             }
+        }
+
+        stalledObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self, self.wantsPlayback, let p = self.player else { return }
+            p.playImmediately(atRate: self.currentRate)
+            self.scheduleStallRecoveryIfNeeded(targetTime: self.pendingSeekTarget ?? self.currentTime, delay: 2.5)
         }
 
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.isBuffering = (player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
-                self.isPlaying = (player.timeControlStatus == .playing)
+                let status = player.timeControlStatus
+                self.isBuffering = (status == .waitingToPlayAtSpecifiedRate)
+                self.isPlaying = (status == .playing)
+                if status == .playing {
+                    self.stallRetryCount = 0
+                    self.cancelStallRecovery()
+                } else if status == .waitingToPlayAtSpecifiedRate && self.wantsPlayback {
+                    self.scheduleStallRecoveryIfNeeded(targetTime: self.pendingSeekTarget ?? self.currentTime)
+                }
                 self.updateNowPlayingInfo()
                 self.notifyState()
             }
@@ -1639,20 +1778,8 @@ final class CustomAudioPlayerViewController: UIViewController {
     private func applyVolumeBoostButtonAppearance(primaryInk: UIColor) {
         let mult = AudioPlaybackManager.shared.volumeBoostMultiplier
         volumeBoostButton.setTitle(AudioVolumeBoostProcessor.formatMultiplier(mult), for: .normal)
-        let accent: UIColor
-        if mult >= 6.0 {
-            accent = .systemPurple
-        } else if mult >= 3.8 {
-            accent = .systemRed
-        } else if mult >= 2.8 {
-            accent = .systemOrange
-        } else if mult >= 1.8 {
-            accent = .systemBlue
-        } else {
-            accent = primaryInk
-        }
-        volumeBoostButton.tintColor = accent
-        volumeBoostButton.setTitleColor(accent, for: .normal)
+        volumeBoostButton.tintColor = primaryInk
+        volumeBoostButton.setTitleColor(primaryInk, for: .normal)
     }
 
     @objc private func syncState() {
