@@ -21,6 +21,11 @@ final class PlayerGlassCapsuleView: UIVisualEffectView {
         didSet { setNeedsLayout() }
     }
 
+    func applyTheme(isDark: Bool) {
+        effect = UIBlurEffect(style: isDark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+        layer.borderColor = (isDark ? UIColor.white.withAlphaComponent(0.18) : UIColor.black.withAlphaComponent(0.10)).cgColor
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         if usesFullPillRadius {
@@ -113,6 +118,26 @@ final class CustomPlayerSlider: UIControl {
     // Classic crisp white played track (like Apple TV / QuickTime / modern iOS players)
     var activeTrackColor: UIColor = .white {
         didSet { progressTrackView.backgroundColor = activeTrackColor }
+    }
+
+    func applyTheme(isDark: Bool) {
+        if isDark {
+            trackBackgroundView.backgroundColor = UIColor.white.withAlphaComponent(0.24)
+            bufferedTrackView.backgroundColor = UIColor.white.withAlphaComponent(0.46)
+            activeTrackColor = .white
+            thumbView.backgroundColor = .white
+            thumbView.layer.shadowOpacity = 0.45
+            previewLabel.textColor = .white
+        } else {
+            let ink = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
+            trackBackgroundView.backgroundColor = UIColor.black.withAlphaComponent(0.12)
+            bufferedTrackView.backgroundColor = UIColor.black.withAlphaComponent(0.24)
+            activeTrackColor = ink
+            thumbView.backgroundColor = ink
+            thumbView.layer.shadowOpacity = 0.22
+            previewLabel.textColor = ink
+        }
+        previewPill.applyTheme(isDark: isDark)
     }
 
     private let trackBackgroundView = UIView()
@@ -539,7 +564,7 @@ final class CustomPlayerControlsView: UIView {
         controlsRow.axis = .horizontal
         controlsRow.alignment = .center
 
-        // Lower scrubber row with timestamps flanking both sides of the progress bar
+        // Upper scrubber row with timestamps flanking both sides of the progress bar
         currentTimeLabel.translatesAutoresizingMaskIntoConstraints = false
         currentTimeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         currentTimeLabel.textColor = .white
@@ -564,22 +589,22 @@ final class CustomPlayerControlsView: UIView {
         progressRow.alignment = .center
         progressRow.spacing = 12
 
-        bottomBar.addSubview(controlsRow)
         bottomBar.addSubview(progressRow)
+        bottomBar.addSubview(controlsRow)
 
         NSLayoutConstraint.activate([
             bottomBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: trailingAnchor),
             bottomBar.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            controlsRow.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 24),
-            controlsRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            controlsRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
-
-            progressRow.topAnchor.constraint(equalTo: controlsRow.bottomAnchor, constant: 14),
+            progressRow.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 24),
             progressRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
             progressRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
-            progressRow.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -14),
+
+            controlsRow.topAnchor.constraint(equalTo: progressRow.bottomAnchor, constant: 14),
+            controlsRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            controlsRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            controlsRow.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -14),
 
             slider.heightAnchor.constraint(equalToConstant: 24),
             currentTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
