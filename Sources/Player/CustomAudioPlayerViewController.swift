@@ -1080,7 +1080,6 @@ final class CustomAudioPlayerViewController: UIViewController {
             for: .normal
         )
         closeButton.addAction(UIAction { [weak self] _ in
-            AudioPlaybackManager.shared.stop()
             self?.dismiss(animated: true)
         }, for: .touchUpInside)
         closeGlass.contentView.addSubview(closeButton)
