@@ -1655,30 +1655,49 @@ enum CustomPlayerScript {
                 applyOverlayPosition();
             }
 
+            function collectMediaSummaries() {
+                var nodes = document.querySelectorAll('video, audio');
+                var summaries = [];
+                var seen = {};
+                var bestEl = null;
+                var bestIsAudio = false;
+                for (var i = 0; i < nodes.length; i++) {
+                    var el = nodes[i];
+                    var srcInfo = extractSourceInfo(el);
+                    if (!srcInfo || !srcInfo.url || seen[srcInfo.url]) continue;
+                    seen[srcInfo.url] = true;
+                    var isAudio = detectKind(el, srcInfo.url, srcInfo.mimeType, '') === 'audio';
+                    summaries.push({ url: srcInfo.url, isAudio: isAudio, el: el });
+                    if (!bestEl) {
+                        bestEl = el;
+                        bestIsAudio = isAudio;
+                    } else if (!el.paused && bestEl.paused) {
+                        bestEl = el;
+                        bestIsAudio = isAudio;
+                    } else if (!isAudio && bestIsAudio && bestEl.paused) {
+                        bestEl = el;
+                        bestIsAudio = false;
+                    }
+                }
+                return { summaries: summaries, bestEl: bestEl, bestIsAudio: bestIsAudio };
+            }
+
             function refreshPersistentOverlay() {
                 if (!IS_TOP_FRAME) return;
                 if (!config.showFloatingButton) {
                     hideOverlay();
                     return;
                 }
-                var all = collectAllMedia();
+                var scan = collectMediaSummaries();
+                var summaries = scan.summaries;
                 var detectedUrls = [];
-                for (var i = 0; i < all.length; i++) {
-                    if (all[i] && all[i].url) {
-                        detectedUrls.push(all[i].url);
-                    }
+                for (var i = 0; i < summaries.length; i++) {
+                    detectedUrls.push(summaries[i].url);
                 }
-                var count = all.length;
-                var best = findBestVisibleMedia();
-                var isAudio = false;
-                if (count > 0) {
-                    var bestInfo = best ? extractSourceInfo(best) : null;
-                    if (bestInfo) {
-                        isAudio = detectKind(best, bestInfo.url, bestInfo.mimeType, '') === 'audio';
-                    } else {
-                        isAudio = all[0].mediaKind === 'audio';
-                    }
-                } else {
+                var count = summaries.length;
+                var best = scan.bestEl;
+                var isAudio = scan.bestIsAudio;
+                if (count === 0) {
                     var perfFallback = findPerformanceMediaFallback();
                     if (perfFallback) {
                         count = 1;
@@ -1712,7 +1731,7 @@ enum CustomPlayerScript {
                 updateRaf = setTimeout(function() {
                     updateRaf = null;
                     refreshPersistentOverlay();
-                }, 120);
+                }, 350);
             }
 
             function findVideoInElement(el) {
