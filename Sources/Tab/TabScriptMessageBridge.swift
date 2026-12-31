@@ -82,7 +82,51 @@ extension TabItem: WKScriptMessageHandler {
         if message.name == "PlayerBridge",
            let body = message.body as? [String: Any],
            let playerAction = body["action"] as? String {
+            if playerAction == "frameMedia" {
+                guard !message.frameInfo.isMainFrame else { return }
+                let mainHost = webView.url?.host ?? url?.host
+                guard CustomPlayerSettings.shared.shouldEnable(forHost: mainHost) else { return }
+                let origin = message.frameInfo.securityOrigin
+                let originKey = "\(origin.`protocol`)://\(origin.host):\(origin.port)"
+                let frameURL = message.frameInfo.request.url
+                let frameURLString = frameURL?.absoluteString ?? ""
+                let frameKey = frameURLString.isEmpty ? originKey : "\(originKey)|\(frameURLString)"
+                let fallbackPageURL = (!frameURLString.isEmpty && frameURLString != "about:blank")
+                    ? frameURL
+                    : (webView.url ?? url)
+                let fallbackTitle = webView.title ?? title
+                let ua = webView.customUserAgent ?? UserAgentStore.shared.getSelectedUA()
+                var entries: [CustomPlayerExternalMediaStore.Entry] = []
+                if let rawItems = body["items"] as? [[String: Any]] {
+                    for entry in rawItems {
+                        if let item = CustomPlayerMediaItem.parse(
+                            from: entry,
+                            fallbackPageURL: fallbackPageURL,
+                            fallbackTitle: fallbackTitle,
+                            userAgent: ua
+                        ) {
+                            let isPlaying = (entry["isPlaying"] as? Bool) ?? false
+                            entries.append(CustomPlayerExternalMediaStore.Entry(item: item, isPlaying: isPlaying))
+                        }
+                    }
+                }
+                if externalFrameMedia.update(frameKey: frameKey, entries: entries) {
+                    syncExternalFrameMediaToMainFrame()
+                }
+                return
+            }
+            if playerAction == "openExternal" {
+                let isManual = (body["manual"] as? Bool) ?? false
+                if !openExternalFrameMedia(manual: isManual) {
+                    delegate?.tabRequestShowToast("当前页面未检测到可播放资源")
+                }
+                return
+            }
             if playerAction == "blobFallback" {
+                let isManual = (body["manual"] as? Bool) ?? false
+                if openExternalFrameMedia(manual: isManual) {
+                    return
+                }
                 delegate?.tabRequestShowToast("检测到 MSE/加密视频流，暂不支持脱离网页播放")
                 return
             }
@@ -137,6 +181,7 @@ extension TabItem: WKScriptMessageHandler {
                 if parsedCandidates.isEmpty {
                     parsedCandidates = [primaryItem]
                 }
+                parsedCandidates = externalFrameMedia.mergedCandidates(with: parsedCandidates)
                 delegate?.tabRequestOpenCustomPlayer(self, item: primaryItem, candidates: parsedCandidates)
                 return
             }
