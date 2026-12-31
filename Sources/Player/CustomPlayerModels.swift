@@ -317,6 +317,18 @@ struct CustomPlayerMediaItem: Equatable {
         }
         return String(format: "%02d:%02d", m, s)
     }
+
+    static func formatNetworkSpeed(bytesPerSecond: Double) -> String {
+        guard bytesPerSecond.isFinite && bytesPerSecond > 0 else { return "0.00 MB/s" }
+        let mbPerSec = bytesPerSecond / (1024.0 * 1024.0)
+        if mbPerSec >= 100.0 {
+            return String(format: "%.0f MB/s", mbPerSec)
+        }
+        if mbPerSec >= 10.0 {
+            return String(format: "%.1f MB/s", mbPerSec)
+        }
+        return String(format: "%.2f MB/s", mbPerSec)
+    }
 }
 
 final class CustomPlayerSettings {
