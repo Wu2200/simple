@@ -224,10 +224,12 @@ final class HLSTSDemuxer {
               pes[0] == 0x00, pes[1] == 0x00, pes[2] == 0x01 else {
             return nil
         }
+        let pesPacketLength = (Int(pes[4]) << 8) | Int(pes[5])
         let flags2 = pes[7]
         let headerLen = Int(pes[8])
         let payloadStart = 9 + headerLen
-        guard payloadStart <= pes.count else { return nil }
+        let payloadEnd = pesPacketLength > 0 ? min(pes.count, 6 + pesPacketLength) : pes.count
+        guard payloadStart <= payloadEnd else { return nil }
 
         let ptsDtsFlags = (flags2 & 0xC0) >> 6
         var pts: Int64?
@@ -239,7 +241,7 @@ final class HLSTSDemuxer {
         if ptsDtsFlags == 0x03 && pes.count >= 19 {
             dts = Self.readTimestamp33(pes, at: 14)
         }
-        let payload = pes.subdata(in: payloadStart..<pes.count)
+        let payload = pes.subdata(in: payloadStart..<payloadEnd)
         return (payload, pts, dts ?? pts)
     }
 
