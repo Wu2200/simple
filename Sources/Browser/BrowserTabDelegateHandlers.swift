@@ -210,6 +210,22 @@ extension BrowserViewController {
         updateAddressRightButtons()
     }
 
+    private func showTerminationLimitFailure(for tab: TabItem) {
+        tab.isLoading = false
+        tab.needsReloadAfterTermination = false
+        tab.hideReloadCover()
+        tab.isDisplayingFailurePage = true
+        tab.failedURL = tab.url ?? tab.webView.url ?? tab.previousURL
+        tab.failureError = NSError(
+            domain: WKError.errorDomain,
+            code: WKError.Code.webContentProcessTerminated.rawValue,
+            userInfo: [NSLocalizedDescriptionKey: "网页进程多次异常终止，已停止自动重载，请点击重新加载重试。"]
+        )
+        if !tabs.isEmpty, tabs.indices.contains(activeTabIndex), tab.id == activeTab.id {
+            showFailureUI(for: tab)
+        }
+    }
+
     func tabProcessTerminated(_ tab: TabItem) {
         guard !tabs.isEmpty else { return }
 
@@ -220,6 +236,8 @@ extension BrowserViewController {
         if isAppActive && isCurrentTab && isShowingWeb {
             if tab.shouldAttemptTerminationReload() {
                 reloadTerminatedTab(tab)
+            } else {
+                showTerminationLimitFailure(for: tab)
             }
         }
     }
@@ -231,7 +249,10 @@ extension BrowserViewController {
             (tab.url != nil && tab.webView.url == nil && !tab.isLoading)
 
         guard isTerminated else { return }
-        guard tab.shouldAttemptTerminationReload() else { return }
+        guard tab.shouldAttemptTerminationReload() else {
+            showTerminationLimitFailure(for: tab)
+            return
+        }
 
         reloadTerminatedTab(tab)
     }
@@ -361,6 +382,19 @@ extension BrowserViewController {
     }
 
     func presentCustomVideoPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem]) {
+        if let existing = activeVideoPlayerVC,
+           existing.canReuse(for: tab.id, url: item.url) {
+            existing.mergeCandidates(candidates)
+            if let presented = presentedViewController {
+                presented.dismiss(animated: false) {
+                    existing.revealForRepeatedOpen()
+                }
+            } else {
+                existing.revealForRepeatedOpen()
+            }
+            return
+        }
+
         if AudioPlaybackManager.shared.currentItem != nil {
             AudioPlaybackManager.shared.stop()
         }
@@ -430,6 +464,16 @@ extension BrowserViewController {
 
     func presentCustomAudioPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem], presentSheet: Bool = false, animateMiniBar: Bool = false) {
         let mgr = AudioPlaybackManager.shared
+        if mgr.canReuse(for: tab.id, url: item.url) {
+            mgr.mergeCandidates(candidates, for: tab.id)
+            miniAudioBar.setActiveTabID(tab.id)
+            if presentSheet {
+                presentCurrentAudioPlayerSheet(sourceTab: tab)
+            } else {
+                showToastNotice(mgr.isPlaying ? "已在播放当前音频" : "当前音频已暂停")
+            }
+            return
+        }
         mgr.onCloseSyncTime = { [weak tab] time in
             tab?.syncCustomPlayerTime(time)
         }
