@@ -889,6 +889,127 @@ enum CustomPlayerWindowLayout {
     }
 }
 
+struct CustomPlayerExternalMediaStore {
+    struct Entry: Equatable {
+        let item: CustomPlayerMediaItem
+        let isPlaying: Bool
+    }
+
+    static let maxFrames = 24
+    static let maxItemsPerFrame = 12
+
+    private var entriesByFrame: [String: [Entry]] = [:]
+    private var frameOrder: [String] = []
+
+    var isEmpty: Bool {
+        entriesByFrame.isEmpty
+    }
+
+    @discardableResult
+    mutating func update(frameKey: String, entries: [Entry]) -> Bool {
+        let key = frameKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return false }
+
+        var deduped: [Entry] = []
+        var seenURLs = Set<URL>()
+        for entry in entries {
+            if seenURLs.insert(entry.item.url).inserted {
+                deduped.append(entry)
+                if deduped.count >= Self.maxItemsPerFrame {
+                    break
+                }
+            }
+        }
+
+        let previous = entriesByFrame[key]
+        if deduped.isEmpty {
+            guard previous != nil else { return false }
+            entriesByFrame.removeValue(forKey: key)
+            frameOrder.removeAll { $0 == key }
+            return true
+        }
+
+        if previous == deduped {
+            return false
+        }
+
+        if entriesByFrame[key] == nil {
+            frameOrder.append(key)
+            while frameOrder.count > Self.maxFrames {
+                let evicted = frameOrder.removeFirst()
+                entriesByFrame.removeValue(forKey: evicted)
+            }
+        }
+        entriesByFrame[key] = deduped
+        return true
+    }
+
+    mutating func clear() {
+        entriesByFrame.removeAll()
+        frameOrder.removeAll()
+    }
+
+    func allEntries() -> [Entry] {
+        var result: [Entry] = []
+        var seenURLs = Set<URL>()
+        for key in frameOrder {
+            guard let list = entriesByFrame[key] else { continue }
+            for entry in list {
+                if seenURLs.insert(entry.item.url).inserted {
+                    result.append(entry)
+                }
+            }
+        }
+        return result
+    }
+
+    func preferredItem() -> CustomPlayerMediaItem? {
+        let entries = allEntries()
+        guard let first = entries.first else { return nil }
+        var best = first
+        for entry in entries.dropFirst() {
+            if entry.isPlaying && !best.isPlaying {
+                best = entry
+            } else if entry.isPlaying == best.isPlaying && !entry.item.isAudioOnly && best.item.isAudioOnly {
+                best = entry
+            }
+        }
+        return best.item
+    }
+
+    func allItems() -> [CustomPlayerMediaItem] {
+        allEntries().map { $0.item }
+    }
+
+    func mergedCandidates(with primaryCandidates: [CustomPlayerMediaItem]) -> [CustomPlayerMediaItem] {
+        var merged = primaryCandidates
+        var seenURLs = Set(primaryCandidates.map { $0.url })
+        for item in allItems() {
+            if seenURLs.insert(item.url).inserted {
+                merged.append(item)
+            }
+        }
+        return merged
+    }
+
+    func summaryJSONString() -> String {
+        let payload: [[String: Any]] = allEntries().map { entry in
+            [
+                "url": entry.item.url.absoluteString,
+                "isAudio": entry.item.isAudioOnly,
+                "isPlaying": entry.isPlaying
+            ]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let json = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return json
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+}
+
 enum CustomPlayerScript {
     static func makeUserScript(interceptFullscreen: Bool, showFloatingButton: Bool) -> WKUserScript {
         WKUserScript(
@@ -908,6 +1029,18 @@ enum CustomPlayerScript {
             try {
                 if (typeof window.__simple_player_sync_time__ === 'function') {
                     window.__simple_player_sync_time__(\(safeTime));
+                }
+            } catch(e) {}
+        })();
+        """
+    }
+
+    static func makeExternalMediaSyncScriptSource(summaryJSON: String) -> String {
+        return """
+        (function() {
+            try {
+                if (typeof window.__simple_player_set_external_media__ === 'function') {
+                    window.__simple_player_set_external_media__(\(summaryJSON));
                 }
             } catch(e) {}
         })();
@@ -1057,6 +1190,8 @@ enum CustomPlayerScript {
             var lastDetectedUrls = [];
             var lastRenderedCount = 0;
             var lastRenderedIsAudio = false;
+            var externalMediaList = [];
+            var lastSubframeReportKey = '';
             var updateRaf = null;
             var pollTimer = null;
             var lastAutoOpenTime = 0;
@@ -1326,6 +1461,9 @@ enum CustomPlayerScript {
                 if (!item) {
                     var rawSrc = el ? (el.currentSrc || el.src || '') : '';
                     if (rawSrc.indexOf('blob:') === 0) {
+                        if (IS_TOP_FRAME && externalMediaList.length > 0) {
+                            return false;
+                        }
                         postBridge({
                             action: 'blobFallback',
                             manual: !!manualTrigger,
@@ -1504,7 +1642,9 @@ enum CustomPlayerScript {
                         return;
                     }
                     var result = window.__simple_player_manual_scan__();
-                    if (result === 'none') {
+                    if ((result === 'none' || result === 'blob') && externalMediaList.length > 0) {
+                        postBridge({ action: 'openExternal', manual: true, pageUrl: window.location.href || '' });
+                    } else if (result === 'none') {
                         postBridge({ action: 'noMedia', pageUrl: window.location.href || '' });
                     }
                 }, true);
@@ -1682,6 +1822,85 @@ enum CustomPlayerScript {
                 return { summaries: summaries, bestEl: bestEl, bestIsAudio: bestIsAudio };
             }
 
+            window.__simple_player_set_external_media__ = function(list) {
+                if (!IS_TOP_FRAME) return;
+                if (!Array.isArray(list)) {
+                    externalMediaList = [];
+                } else {
+                    var normalized = [];
+                    for (var i = 0; i < list.length; i++) {
+                        var entry = list[i];
+                        if (entry && entry.url) {
+                            normalized.push({
+                                url: String(entry.url),
+                                isAudio: !!entry.isAudio,
+                                isPlaying: !!entry.isPlaying
+                            });
+                        }
+                    }
+                    externalMediaList = normalized;
+                }
+                refreshPersistentOverlay();
+            };
+
+            function reportSubframeMedia(forceEmpty) {
+                if (IS_TOP_FRAME) return;
+                if (!config.showFloatingButton && !forceEmpty) return;
+                if (forceEmpty) {
+                    if (lastSubframeReportKey !== '') {
+                        lastSubframeReportKey = '';
+                        postBridge({ action: 'frameMedia', items: [], activeUrl: '' });
+                    }
+                    return;
+                }
+                var scan = collectMediaSummaries();
+                var summaries = scan.summaries;
+                var perfFallback = null;
+                if (summaries.length === 0) {
+                    perfFallback = findPerformanceMediaFallback();
+                }
+                var sigParts = [];
+                for (var i = 0; i < summaries.length; i++) {
+                    var s = summaries[i];
+                    sigParts.push(s.url + '|' + (s.isAudio ? 'a' : 'v') + '|' + (!s.el.paused ? '1' : '0'));
+                }
+                if (summaries.length === 0 && perfFallback && perfFallback.url) {
+                    sigParts.push(perfFallback.url + '|' + (perfFallback.kind === 'audio' ? 'a' : 'v') + '|0');
+                }
+                var nextKey = sigParts.join(';;');
+                if (nextKey === lastSubframeReportKey) {
+                    return;
+                }
+                lastSubframeReportKey = nextKey;
+                if (nextKey === '') {
+                    postBridge({ action: 'frameMedia', items: [], activeUrl: '' });
+                    return;
+                }
+                var items = [];
+                for (var j = 0; j < summaries.length; j++) {
+                    var item = buildMediaItem(summaries[j].el, j, null);
+                    if (item) {
+                        item.isPlaying = !summaries[j].el.paused;
+                        items.push(item);
+                    }
+                }
+                if (items.length === 0 && perfFallback) {
+                    var fbItem = buildMediaItem(null, 0, perfFallback);
+                    if (fbItem) {
+                        fbItem.isPlaying = false;
+                        items.push(fbItem);
+                    }
+                }
+                var activeUrl = '';
+                if (scan.bestEl) {
+                    var bInfo = extractSourceInfo(scan.bestEl);
+                    if (bInfo && bInfo.url) activeUrl = bInfo.url;
+                } else if (items.length > 0) {
+                    activeUrl = items[0].url || '';
+                }
+                postBridge({ action: 'frameMedia', items: items, activeUrl: activeUrl });
+            }
+
             function refreshPersistentOverlay() {
                 if (!IS_TOP_FRAME) return;
                 if (!config.showFloatingButton) {
@@ -1691,22 +1910,50 @@ enum CustomPlayerScript {
                 var scan = collectMediaSummaries();
                 var summaries = scan.summaries;
                 var detectedUrls = [];
+                var seenUrlMap = {};
                 for (var i = 0; i < summaries.length; i++) {
-                    detectedUrls.push(summaries[i].url);
+                    var sUrl = summaries[i].url;
+                    if (sUrl && !seenUrlMap[sUrl]) {
+                        seenUrlMap[sUrl] = true;
+                        detectedUrls.push(sUrl);
+                    }
                 }
-                var count = summaries.length;
                 var best = scan.bestEl;
                 var isAudio = scan.bestIsAudio;
-                if (count === 0) {
+                var hasPerfFallback = false;
+                if (detectedUrls.length === 0) {
                     var perfFallback = findPerformanceMediaFallback();
                     if (perfFallback) {
-                        count = 1;
+                        hasPerfFallback = true;
                         isAudio = perfFallback.kind === 'audio';
-                        if (perfFallback.url) {
+                        if (perfFallback.url && !seenUrlMap[perfFallback.url]) {
+                            seenUrlMap[perfFallback.url] = true;
                             detectedUrls.push(perfFallback.url);
                         }
                     }
                 }
+                if (externalMediaList.length > 0) {
+                    var extBest = null;
+                    for (var k = 0; k < externalMediaList.length; k++) {
+                        var ext = externalMediaList[k];
+                        if (!ext || !ext.url) continue;
+                        if (!seenUrlMap[ext.url]) {
+                            seenUrlMap[ext.url] = true;
+                            detectedUrls.push(ext.url);
+                        }
+                        if (!extBest) {
+                            extBest = ext;
+                        } else if (ext.isPlaying && !extBest.isPlaying) {
+                            extBest = ext;
+                        } else if (ext.isPlaying === extBest.isPlaying && !ext.isAudio && extBest.isAudio) {
+                            extBest = ext;
+                        }
+                    }
+                    if (!best && extBest && (hasPerfFallback ? (extBest.isPlaying || (!extBest.isAudio && isAudio)) : true)) {
+                        isAudio = !!extBest.isAudio;
+                    }
+                }
+                var count = detectedUrls.length;
                 lastDetectedUrls = detectedUrls;
                 var hasNewMedia = false;
                 for (var j = 0; j < detectedUrls.length; j++) {
@@ -1719,6 +1966,10 @@ enum CustomPlayerScript {
             }
 
             function positionOverlayForMedia(el) {
+                if (!IS_TOP_FRAME) {
+                    reportSubframeMedia(false);
+                    return;
+                }
                 refreshPersistentOverlay();
                 if (el && !trackedMedia) {
                     trackedMedia = el;
@@ -1726,11 +1977,15 @@ enum CustomPlayerScript {
             }
 
             function scheduleUpdateOverlay() {
-                if (!IS_TOP_FRAME || !config.showFloatingButton) return;
+                if (!config.showFloatingButton) return;
                 if (updateRaf) return;
                 updateRaf = setTimeout(function() {
                     updateRaf = null;
-                    refreshPersistentOverlay();
+                    if (IS_TOP_FRAME) {
+                        refreshPersistentOverlay();
+                    } else {
+                        reportSubframeMedia(false);
+                    }
                 }, 350);
             }
 
@@ -1856,6 +2111,17 @@ enum CustomPlayerScript {
                             refreshPersistentOverlay();
                         }
                     }, 1500);
+                } else if (!IS_TOP_FRAME) {
+                    window.addEventListener('pagehide', function() {
+                        reportSubframeMedia(true);
+                    }, { passive: true });
+                    if (!pollTimer) {
+                        pollTimer = setInterval(function() {
+                            if (!document.hidden && config.showFloatingButton) {
+                                reportSubframeMedia(false);
+                            }
+                        }, 2500);
+                    }
                 }
             }
 
