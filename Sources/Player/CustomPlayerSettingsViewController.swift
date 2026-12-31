@@ -106,7 +106,7 @@ final class CustomPlayerSettingsViewController: UITableViewController {
                 cell.textLabel?.text = "横屏视频自动旋转"
                 sw.isOn = settings.autoRotateLandscape
             case 1:
-                cell.textLabel?.text = "记住视频播放进度"
+                cell.textLabel?.text = "记忆播放进度"
                 sw.isOn = settings.rememberProgress
             default:
                 cell.textLabel?.text = "退出时同步进度回原网页"
