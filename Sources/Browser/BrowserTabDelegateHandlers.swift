@@ -318,34 +318,53 @@ extension BrowserViewController {
         guard !tabs.isEmpty, tab.id == activeTab.id else {
             return
         }
+        if item.isAudioOnly {
+            presentCustomAudioPlayer(tab: tab, item: item, candidates: candidates)
+        } else {
+            presentCustomVideoPlayer(tab: tab, item: item, candidates: candidates)
+        }
+    }
+
+    private func makeCookieHeaderProvider(for tab: TabItem) -> (URL, @escaping (String?) -> Void) -> Void {
+        let cookieStore = tab.webView.configuration.websiteDataStore.httpCookieStore
+        return { targetURL, completion in
+            cookieStore.getAllCookies { cookies in
+                let host = targetURL.host?.lowercased() ?? ""
+                let isSecure = targetURL.scheme?.lowercased() == "https"
+                let path = targetURL.path.isEmpty ? "/" : targetURL.path
+                let now = Date()
+                let matching = cookies.filter { cookie in
+                    let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+                    guard !domain.isEmpty, (host == domain || host.hasSuffix("." + domain)) else { return false }
+                    if cookie.isSecure && !isSecure { return false }
+                    if let exp = cookie.expiresDate, exp <= now { return false }
+                    return path.hasPrefix(cookie.path.isEmpty ? "/" : cookie.path)
+                }
+                let header = matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                completion(header.isEmpty ? nil : header)
+            }
+        }
+    }
+
+    func presentCustomVideoPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem]) {
         if presentedViewController is CustomVideoPlayerViewController {
             return
         }
+        if AudioPlaybackManager.shared.currentItem != nil {
+            AudioPlaybackManager.shared.stop()
+        }
 
-        let cookieStore = tab.webView.configuration.websiteDataStore.httpCookieStore
         let playerVC = CustomVideoPlayerViewController(
             item: item,
             candidates: candidates,
-            cookieHeaderProvider: { targetURL, completion in
-                cookieStore.getAllCookies { cookies in
-                    let host = targetURL.host?.lowercased() ?? ""
-                    let isSecure = targetURL.scheme?.lowercased() == "https"
-                    let path = targetURL.path.isEmpty ? "/" : targetURL.path
-                    let now = Date()
-                    let matching = cookies.filter { cookie in
-                        let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-                        guard !domain.isEmpty, (host == domain || host.hasSuffix("." + domain)) else { return false }
-                        if cookie.isSecure && !isSecure { return false }
-                        if let exp = cookie.expiresDate, exp <= now { return false }
-                        return path.hasPrefix(cookie.path.isEmpty ? "/" : cookie.path)
-                    }
-                    let header = matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-                    completion(header.isEmpty ? nil : header)
-                }
-            }
+            cookieHeaderProvider: makeCookieHeaderProvider(for: tab)
         )
         playerVC.onCloseSyncTime = { [weak tab] time in
             tab?.syncCustomPlayerTime(time)
+        }
+        playerVC.onSwitchToAudioMode = { [weak self, weak tab] audioItem, list in
+            guard let self = self, let tab = tab else { return }
+            self.presentCustomAudioPlayer(tab: tab, item: audioItem, candidates: list)
         }
 
         if let presented = presentedViewController {
@@ -354,6 +373,38 @@ extension BrowserViewController {
             }
         } else {
             present(playerVC, animated: true)
+        }
+    }
+
+    func presentCustomAudioPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem]) {
+        let mgr = AudioPlaybackManager.shared
+        mgr.onCloseSyncTime = { [weak tab] time in
+            tab?.syncCustomPlayerTime(time)
+        }
+        mgr.play(
+            item: item,
+            candidates: candidates,
+            cookieHeaderProvider: makeCookieHeaderProvider(for: tab)
+        )
+        presentCurrentAudioPlayerSheet(sourceTab: tab)
+    }
+
+    func presentCurrentAudioPlayerSheet(sourceTab: TabItem? = nil) {
+        if presentedViewController is CustomAudioPlayerViewController {
+            return
+        }
+        let targetTab = sourceTab ?? activeTab
+        let audioVC = CustomAudioPlayerViewController()
+        audioVC.onSwitchToVideoMode = { [weak self, weak targetTab] videoItem, list in
+            guard let self = self, let targetTab = targetTab else { return }
+            self.presentCustomVideoPlayer(tab: targetTab, item: videoItem, candidates: list)
+        }
+        if let presented = presentedViewController {
+            presented.dismiss(animated: false) { [weak self] in
+                self?.present(audioVC, animated: true)
+            }
+        } else {
+            present(audioVC, animated: true)
         }
     }
 }
