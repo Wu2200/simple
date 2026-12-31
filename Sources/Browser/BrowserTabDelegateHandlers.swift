@@ -376,18 +376,21 @@ extension BrowserViewController {
         }
     }
 
-    func presentCustomAudioPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem]) {
+    func presentCustomAudioPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem], presentSheet: Bool = false) {
         let mgr = AudioPlaybackManager.shared
         mgr.onCloseSyncTime = { [weak tab] time in
             tab?.syncCustomPlayerTime(time)
         }
+        miniAudioBar.setActiveTabID(tab.id)
         mgr.play(
             item: item,
             candidates: candidates,
             ownerTabID: tab.id,
             cookieHeaderProvider: makeCookieHeaderProvider(for: tab)
         )
-        presentCurrentAudioPlayerSheet(sourceTab: tab)
+        if presentSheet {
+            presentCurrentAudioPlayerSheet(sourceTab: tab)
+        }
     }
 
     func presentCurrentAudioPlayerSheet(sourceTab: TabItem? = nil) {
