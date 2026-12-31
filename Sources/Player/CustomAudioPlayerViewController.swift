@@ -606,18 +606,21 @@ final class AudioPlaybackManager {
     }
 }
 
-final class CustomMiniAudioBarView: UIVisualEffectView {
+final class CustomMiniAudioBarView: UIVisualEffectView, UIGestureRecognizerDelegate {
     var onTapExpand: (() -> Void)?
     var onTapClose: (() -> Void)?
 
     private let artworkView = UIImageView()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
+    private let back15Button = UIButton(type: .system)
     private let playPauseButton = UIButton(type: .system)
+    private let forward15Button = UIButton(type: .system)
     private let closeButton = UIButton(type: .system)
-    private let progressTrack = UIView()
-    private let progressFill = UIView()
-    private var progressWidthConstraint: NSLayoutConstraint?
+    private let slider = CustomPlayerSlider()
+    private let elapsedLabel = UILabel()
+    private let remainingLabel = UILabel()
+    private var isScrubbing = false
     private var activeTabID: UUID?
 
     func setActiveTabID(_ tabID: UUID?) {
@@ -626,11 +629,11 @@ final class CustomMiniAudioBarView: UIVisualEffectView {
     }
 
     init() {
-        super.init(effect: UIBlurEffect(style: .systemChromeMaterialDark))
-        layer.cornerRadius = 18
+        super.init(effect: UIBlurEffect(style: .systemChromeMaterialLight))
+        layer.cornerRadius = 20
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.5
-        layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+        layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
         clipsToBounds = true
         isHidden = true
 
@@ -659,21 +662,19 @@ final class CustomMiniAudioBarView: UIVisualEffectView {
     private func setupUI() {
         artworkView.translatesAutoresizingMaskIntoConstraints = false
         artworkView.contentMode = .scaleAspectFill
-        artworkView.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        artworkView.backgroundColor = UIColor.black.withAlphaComponent(0.06)
         artworkView.layer.cornerRadius = 10
         artworkView.layer.cornerCurve = .continuous
         artworkView.clipsToBounds = true
-        artworkView.tintColor = .white
+        artworkView.tintColor = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
         artworkView.image = UIImage(systemName: "waveform")
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
-        titleLabel.textColor = .white
         titleLabel.lineBreakMode = .byTruncatingTail
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         subtitleLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.68)
         subtitleLabel.lineBreakMode = .byTruncatingTail
 
         let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
@@ -681,16 +682,35 @@ final class CustomMiniAudioBarView: UIVisualEffectView {
         textStack.axis = .vertical
         textStack.spacing = 1
 
+        back15Button.translatesAutoresizingMaskIntoConstraints = false
+        back15Button.setImage(
+            UIImage(systemName: "gobackward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+            for: .normal
+        )
+        back15Button.addAction(UIAction { _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.5)
+            AudioPlaybackManager.shared.seekBy(-15)
+        }, for: .touchUpInside)
+
         playPauseButton.translatesAutoresizingMaskIntoConstraints = false
-        playPauseButton.tintColor = .white
         playPauseButton.addAction(UIAction { _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
             AudioPlaybackManager.shared.togglePlayPause()
         }, for: .touchUpInside)
 
+        forward15Button.translatesAutoresizingMaskIntoConstraints = false
+        forward15Button.setImage(
+            UIImage(systemName: "goforward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+            for: .normal
+        )
+        forward15Button.addAction(UIAction { _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.5)
+            AudioPlaybackManager.shared.seekBy(15)
+        }, for: .touchUpInside)
+
         closeButton.translatesAutoresizingMaskIntoConstraints = false
-        closeButton.tintColor = UIColor.white.withAlphaComponent(0.72)
         closeButton.setImage(
-            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .bold)),
             for: .normal
         )
         closeButton.addAction(UIAction { [weak self] _ in
@@ -698,54 +718,104 @@ final class CustomMiniAudioBarView: UIVisualEffectView {
             self?.onTapClose?()
         }, for: .touchUpInside)
 
-        progressTrack.translatesAutoresizingMaskIntoConstraints = false
-        progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.16)
-        progressFill.translatesAutoresizingMaskIntoConstraints = false
-        progressFill.backgroundColor = .white
-        progressTrack.addSubview(progressFill)
-        progressWidthConstraint = progressFill.widthAnchor.constraint(equalToConstant: 0)
+        let controlsStack = UIStackView(arrangedSubviews: [back15Button, playPauseButton, forward15Button, closeButton])
+        controlsStack.translatesAutoresizingMaskIntoConstraints = false
+        controlsStack.axis = .horizontal
+        controlsStack.alignment = .center
+        controlsStack.spacing = 2
+
+        elapsedLabel.translatesAutoresizingMaskIntoConstraints = false
+        elapsedLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        elapsedLabel.text = "00:00"
+        elapsedLabel.textAlignment = .left
+        elapsedLabel.setContentHuggingPriority(.required, for: .horizontal)
+        elapsedLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        remainingLabel.translatesAutoresizingMaskIntoConstraints = false
+        remainingLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        remainingLabel.text = "00:00"
+        remainingLabel.textAlignment = .right
+        remainingLabel.setContentHuggingPriority(.required, for: .horizontal)
+        remainingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        slider.showsPreviewPill = false
+        slider.onScrubBegan = { [weak self] in
+            self?.isScrubbing = true
+        }
+        slider.onScrubChanged = { [weak self] value in
+            guard let self = self else { return }
+            let dur = AudioPlaybackManager.shared.duration
+            guard dur > 0 else { return }
+            let target = TimeInterval(value) * dur
+            self.elapsedLabel.text = CustomPlayerMediaItem.formatTime(target)
+            self.remainingLabel.text = "-\(CustomPlayerMediaItem.formatTime(max(0, dur - target)))"
+        }
+        slider.onScrubEnded = { [weak self] value in
+            guard let self = self else { return }
+            self.isScrubbing = false
+            let dur = AudioPlaybackManager.shared.duration
+            if dur > 0 {
+                AudioPlaybackManager.shared.seek(to: TimeInterval(value) * dur)
+            }
+        }
+
+        let progressRow = UIStackView(arrangedSubviews: [elapsedLabel, slider, remainingLabel])
+        progressRow.translatesAutoresizingMaskIntoConstraints = false
+        progressRow.axis = .horizontal
+        progressRow.alignment = .center
+        progressRow.spacing = 8
 
         contentView.addSubview(artworkView)
         contentView.addSubview(textStack)
-        contentView.addSubview(playPauseButton)
-        contentView.addSubview(closeButton)
-        contentView.addSubview(progressTrack)
+        contentView.addSubview(controlsStack)
+        contentView.addSubview(progressRow)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleBarTap))
+        tap.delegate = self
         contentView.addGestureRecognizer(tap)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 56),
+            heightAnchor.constraint(equalToConstant: 84),
 
             artworkView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
-            artworkView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor, constant: -1),
+            artworkView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
             artworkView.widthAnchor.constraint(equalToConstant: 36),
             artworkView.heightAnchor.constraint(equalToConstant: 36),
 
-            textStack.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 10),
+            textStack.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 9),
             textStack.centerYAnchor.constraint(equalTo: artworkView.centerYAnchor),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: playPauseButton.leadingAnchor, constant: -8),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: controlsStack.leadingAnchor, constant: -6),
 
-            playPauseButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -4),
-            playPauseButton.centerYAnchor.constraint(equalTo: artworkView.centerYAnchor),
-            playPauseButton.widthAnchor.constraint(equalToConstant: 36),
-            playPauseButton.heightAnchor.constraint(equalToConstant: 36),
+            controlsStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -6),
+            controlsStack.centerYAnchor.constraint(equalTo: artworkView.centerYAnchor),
 
-            closeButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
-            closeButton.centerYAnchor.constraint(equalTo: artworkView.centerYAnchor),
-            closeButton.widthAnchor.constraint(equalToConstant: 32),
+            back15Button.widthAnchor.constraint(equalToConstant: 30),
+            back15Button.heightAnchor.constraint(equalToConstant: 32),
+            playPauseButton.widthAnchor.constraint(equalToConstant: 34),
+            playPauseButton.heightAnchor.constraint(equalToConstant: 34),
+            forward15Button.widthAnchor.constraint(equalToConstant: 30),
+            forward15Button.heightAnchor.constraint(equalToConstant: 32),
+            closeButton.widthAnchor.constraint(equalToConstant: 28),
             closeButton.heightAnchor.constraint(equalToConstant: 32),
 
-            progressTrack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            progressTrack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            progressTrack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            progressTrack.heightAnchor.constraint(equalToConstant: 2),
+            progressRow.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
+            progressRow.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
+            progressRow.topAnchor.constraint(equalTo: artworkView.bottomAnchor, constant: 6),
+            progressRow.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
 
-            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
-            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
-            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
-            progressWidthConstraint!
+            slider.heightAnchor.constraint(equalToConstant: 24),
+            elapsedLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 34),
+            remainingLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 38)
         ])
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if let touched = touch.view,
+           touched is UIControl || touched.isDescendant(of: slider) {
+            return false
+        }
+        return true
     }
 
     @objc private func handleBarTap() {
@@ -772,10 +842,13 @@ final class CustomMiniAudioBarView: UIVisualEffectView {
         subtitleLabel.textColor = secondary
         artworkView.tintColor = primary
         artworkView.backgroundColor = isDark ? UIColor.white.withAlphaComponent(0.14) : UIColor.black.withAlphaComponent(0.06)
+        back15Button.tintColor = primary
         playPauseButton.tintColor = primary
+        forward15Button.tintColor = primary
         closeButton.tintColor = secondary
-        progressTrack.backgroundColor = isDark ? UIColor.white.withAlphaComponent(0.16) : UIColor.black.withAlphaComponent(0.10)
-        progressFill.backgroundColor = primary
+        elapsedLabel.textColor = primary.withAlphaComponent(0.84)
+        remainingLabel.textColor = secondary
+        slider.applyTheme(isDark: isDark)
 
         titleLabel.text = item.title
         subtitleLabel.text = item.metadataSubtitle
@@ -795,18 +868,18 @@ final class CustomMiniAudioBarView: UIVisualEffectView {
     }
 
     @objc private func syncProgress() {
+        guard !isScrubbing else { return }
         let mgr = AudioPlaybackManager.shared
-        guard mgr.duration > 0 else {
-            progressWidthConstraint?.constant = 0
-            return
+        slider.bufferedValue = mgr.bufferedFraction
+        if mgr.duration > 0 {
+            slider.value = Float(min(max(mgr.currentTime / mgr.duration, 0), 1))
+            elapsedLabel.text = CustomPlayerMediaItem.formatTime(mgr.currentTime)
+            remainingLabel.text = "-\(CustomPlayerMediaItem.formatTime(max(0, mgr.duration - mgr.currentTime)))"
+        } else {
+            slider.value = 0
+            elapsedLabel.text = CustomPlayerMediaItem.formatTime(mgr.currentTime)
+            remainingLabel.text = mgr.currentItem?.isLive == true ? "直播" : "--:--"
         }
-        let ratio = min(max(CGFloat(mgr.currentTime / mgr.duration), 0), 1)
-        progressWidthConstraint?.constant = bounds.width * ratio
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        syncProgress()
     }
 }
 
@@ -858,15 +931,26 @@ final class CustomAudioPlayerViewController: UIViewController {
     private var isScrubbing = false
     private var isDarkTheme = false
     private var hasAppliedTheme = false
+    private let metadataRow = UIStackView()
     private let availableRates: [Float] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
     init() {
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .pageSheet
-        if #available(iOS 15.0, *), let sheet = sheetPresentationController {
-            sheet.detents = [.large()]
+        if #available(iOS 16.0, *), let sheet = sheetPresentationController {
+            let compactID = UISheetPresentationController.Detent.Identifier("compactAudio")
+            let compactDetent = UISheetPresentationController.Detent.custom(identifier: compactID) { context in
+                min(430, context.maximumDetentValue * 0.65)
+            }
+            sheet.detents = [compactDetent]
+            sheet.selectedDetentIdentifier = compactID
             sheet.prefersGrabberVisible = false
-            sheet.preferredCornerRadius = 32
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+            sheet.preferredCornerRadius = 28
+        } else if #available(iOS 15.0, *), let sheet = sheetPresentationController {
+            sheet.detents = [.medium()]
+            sheet.prefersGrabberVisible = false
+            sheet.preferredCornerRadius = 28
         }
     }
 
@@ -1040,24 +1124,24 @@ final class CustomAudioPlayerViewController: UIViewController {
 
     private func setupArtwork() {
         artworkContainer.translatesAutoresizingMaskIntoConstraints = false
-        artworkContainer.layer.cornerRadius = 26
+        artworkContainer.layer.cornerRadius = 16
         artworkContainer.layer.cornerCurve = .continuous
         artworkContainer.layer.shadowColor = UIColor.black.cgColor
-        artworkContainer.layer.shadowOpacity = 0.52
-        artworkContainer.layer.shadowRadius = 28
-        artworkContainer.layer.shadowOffset = CGSize(width: 0, height: 18)
+        artworkContainer.layer.shadowOpacity = 0.22
+        artworkContainer.layer.shadowRadius = 14
+        artworkContainer.layer.shadowOffset = CGSize(width: 0, height: 8)
 
         let innerClip = artworkInnerClip
         innerClip.translatesAutoresizingMaskIntoConstraints = false
-        innerClip.layer.cornerRadius = 26
+        innerClip.layer.cornerRadius = 16
         innerClip.layer.cornerCurve = .continuous
         innerClip.clipsToBounds = true
         innerClip.layer.borderWidth = 0.5
-        innerClip.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        innerClip.layer.borderColor = UIColor.black.withAlphaComponent(0.08).cgColor
 
         artworkGradient.colors = [
-            UIColor(red: 0.24, green: 0.44, blue: 0.72, alpha: 1.0).cgColor,
-            UIColor(red: 0.14, green: 0.17, blue: 0.30, alpha: 1.0).cgColor
+            UIColor(red: 0.87, green: 0.90, blue: 0.96, alpha: 1.0).cgColor,
+            UIColor(red: 0.78, green: 0.83, blue: 0.92, alpha: 1.0).cgColor
         ]
         artworkGradient.startPoint = CGPoint(x: 0, y: 0)
         artworkGradient.endPoint = CGPoint(x: 1, y: 1)
@@ -1066,9 +1150,8 @@ final class CustomAudioPlayerViewController: UIViewController {
         defaultArtworkIcon.translatesAutoresizingMaskIntoConstraints = false
         defaultArtworkIcon.image = UIImage(
             systemName: "waveform",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 72, weight: .light)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .medium)
         )
-        defaultArtworkIcon.tintColor = UIColor.white.withAlphaComponent(0.82)
         defaultArtworkIcon.contentMode = .scaleAspectFit
 
         artworkImageView.translatesAutoresizingMaskIntoConstraints = false
@@ -1078,20 +1161,10 @@ final class CustomAudioPlayerViewController: UIViewController {
         innerClip.addSubview(defaultArtworkIcon)
         innerClip.addSubview(artworkImageView)
         artworkContainer.addSubview(innerClip)
-        view.addSubview(artworkContainer)
-
-        let artworkMaxWidth = artworkContainer.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.76)
-        let artworkPreferredWidth = artworkContainer.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.76)
-        artworkPreferredWidth.priority = .defaultHigh
-        let artworkMaxHeight = artworkContainer.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.38)
 
         NSLayoutConstraint.activate([
-            artworkContainer.topAnchor.constraint(equalTo: headerBadge.bottomAnchor, constant: 24),
-            artworkContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            artworkMaxWidth,
-            artworkPreferredWidth,
-            artworkMaxHeight,
-            artworkContainer.heightAnchor.constraint(equalTo: artworkContainer.widthAnchor),
+            artworkContainer.widthAnchor.constraint(equalToConstant: 72),
+            artworkContainer.heightAnchor.constraint(equalToConstant: 72),
 
             innerClip.topAnchor.constraint(equalTo: artworkContainer.topAnchor),
             innerClip.bottomAnchor.constraint(equalTo: artworkContainer.bottomAnchor),
@@ -1110,38 +1183,41 @@ final class CustomAudioPlayerViewController: UIViewController {
 
     private func setupMetadata() {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = .systemFont(ofSize: 21, weight: .bold)
-        titleLabel.textColor = .white
-        titleLabel.numberOfLines = 1
+        titleLabel.font = .systemFont(ofSize: 17.5, weight: .bold)
+        titleLabel.numberOfLines = 2
         titleLabel.lineBreakMode = .byTruncatingTail
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.68)
+        subtitleLabel.font = .systemFont(ofSize: 13.5, weight: .medium)
         subtitleLabel.numberOfLines = 1
         subtitleLabel.lineBreakMode = .byTruncatingTail
 
         formatPill.translatesAutoresizingMaskIntoConstraints = false
         formatLabel.translatesAutoresizingMaskIntoConstraints = false
-        formatLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .bold)
-        formatLabel.textColor = UIColor.white.withAlphaComponent(0.9)
+        formatLabel.font = .monospacedSystemFont(ofSize: 10, weight: .bold)
         formatPill.contentView.addSubview(formatLabel)
 
-        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
-        textStack.axis = .vertical
-        textStack.spacing = 4
+        let subtitleRow = UIStackView(arrangedSubviews: [subtitleLabel, formatPill, UIView()])
+        subtitleRow.axis = .horizontal
+        subtitleRow.alignment = .center
+        subtitleRow.spacing = 8
 
-        let row = UIStackView(arrangedSubviews: [textStack, formatPill])
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 12
-        view.addSubview(row)
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleRow])
+        textStack.axis = .vertical
+        textStack.spacing = 6
+
+        metadataRow.translatesAutoresizingMaskIntoConstraints = false
+        metadataRow.axis = .horizontal
+        metadataRow.alignment = .center
+        metadataRow.spacing = 14
+        metadataRow.addArrangedSubview(artworkContainer)
+        metadataRow.addArrangedSubview(textStack)
+        view.addSubview(metadataRow)
 
         errorBanner.translatesAutoresizingMaskIntoConstraints = false
         errorBanner.isHidden = true
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
-        errorLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        errorLabel.font = .systemFont(ofSize: 12, weight: .medium)
         errorLabel.textColor = .systemOrange
         errorLabel.textAlignment = .center
         errorLabel.numberOfLines = 2
@@ -1149,29 +1225,28 @@ final class CustomAudioPlayerViewController: UIViewController {
         view.addSubview(errorBanner)
 
         NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: artworkContainer.bottomAnchor, constant: 26),
-            row.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 26),
-            row.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -26),
+            metadataRow.topAnchor.constraint(equalTo: headerBadge.bottomAnchor, constant: 18),
+            metadataRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            metadataRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
 
-            formatPill.heightAnchor.constraint(equalToConstant: 24),
-            formatLabel.leadingAnchor.constraint(equalTo: formatPill.contentView.leadingAnchor, constant: 9),
-            formatLabel.trailingAnchor.constraint(equalTo: formatPill.contentView.trailingAnchor, constant: -9),
+            formatPill.heightAnchor.constraint(equalToConstant: 20),
+            formatLabel.leadingAnchor.constraint(equalTo: formatPill.contentView.leadingAnchor, constant: 8),
+            formatLabel.trailingAnchor.constraint(equalTo: formatPill.contentView.trailingAnchor, constant: -8),
             formatLabel.centerYAnchor.constraint(equalTo: formatPill.contentView.centerYAnchor),
 
-            errorBanner.topAnchor.constraint(equalTo: row.bottomAnchor, constant: 10),
+            errorBanner.topAnchor.constraint(equalTo: metadataRow.bottomAnchor, constant: 8),
             errorBanner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            errorBanner.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 26),
-            errorBanner.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -26),
-            errorLabel.topAnchor.constraint(equalTo: errorBanner.contentView.topAnchor, constant: 6),
-            errorLabel.bottomAnchor.constraint(equalTo: errorBanner.contentView.bottomAnchor, constant: -6),
-            errorLabel.leadingAnchor.constraint(equalTo: errorBanner.contentView.leadingAnchor, constant: 14),
-            errorLabel.trailingAnchor.constraint(equalTo: errorBanner.contentView.trailingAnchor, constant: -14)
+            errorBanner.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+            errorBanner.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+            errorLabel.topAnchor.constraint(equalTo: errorBanner.contentView.topAnchor, constant: 5),
+            errorLabel.bottomAnchor.constraint(equalTo: errorBanner.contentView.bottomAnchor, constant: -5),
+            errorLabel.leadingAnchor.constraint(equalTo: errorBanner.contentView.leadingAnchor, constant: 12),
+            errorLabel.trailingAnchor.constraint(equalTo: errorBanner.contentView.trailingAnchor, constant: -12)
         ])
     }
 
     private func setupProgress() {
         slider.translatesAutoresizingMaskIntoConstraints = false
-        slider.activeTrackColor = .white
         slider.onScrubBegan = { [weak self] in
             self?.isScrubbing = true
         }
@@ -1194,13 +1269,11 @@ final class CustomAudioPlayerViewController: UIViewController {
         }
 
         elapsedLabel.translatesAutoresizingMaskIntoConstraints = false
-        elapsedLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        elapsedLabel.textColor = UIColor.white.withAlphaComponent(0.84)
+        elapsedLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         elapsedLabel.text = "00:00"
 
         remainingLabel.translatesAutoresizingMaskIntoConstraints = false
-        remainingLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        remainingLabel.textColor = UIColor.white.withAlphaComponent(0.62)
+        remainingLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         remainingLabel.text = "00:00"
         remainingLabel.textAlignment = .right
 
@@ -1212,22 +1285,21 @@ final class CustomAudioPlayerViewController: UIViewController {
         view.addSubview(timeRow)
 
         NSLayoutConstraint.activate([
-            slider.topAnchor.constraint(equalTo: titleLabel.superview!.superview!.bottomAnchor, constant: 26),
+            slider.topAnchor.constraint(equalTo: metadataRow.bottomAnchor, constant: 24),
             slider.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
             slider.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
-            slider.heightAnchor.constraint(equalToConstant: 28),
+            slider.heightAnchor.constraint(equalToConstant: 26),
 
             timeRow.topAnchor.constraint(equalTo: slider.bottomAnchor, constant: 2),
-            timeRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 26),
-            timeRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -26)
+            timeRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            timeRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24)
         ])
     }
 
     private func setupTransport() {
         prevButton.translatesAutoresizingMaskIntoConstraints = false
-        prevButton.tintColor = .white
         prevButton.setImage(
-            UIImage(systemName: "gobackward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .medium)),
+            UIImage(systemName: "gobackward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium)),
             for: .normal
         )
         prevButton.addAction(UIAction { _ in
@@ -1240,26 +1312,22 @@ final class CustomAudioPlayerViewController: UIViewController {
         }, for: .touchUpInside)
 
         playPauseButton.translatesAutoresizingMaskIntoConstraints = false
-        playPauseButton.backgroundColor = .white
-        playPauseButton.tintColor = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
-        playPauseButton.layer.cornerRadius = 36
+        playPauseButton.layer.cornerRadius = 30
         playPauseButton.layer.shadowColor = UIColor.black.cgColor
-        playPauseButton.layer.shadowOpacity = 0.28
-        playPauseButton.layer.shadowRadius = 16
-        playPauseButton.layer.shadowOffset = CGSize(width: 0, height: 8)
+        playPauseButton.layer.shadowOpacity = 0.22
+        playPauseButton.layer.shadowRadius = 12
+        playPauseButton.layer.shadowOffset = CGSize(width: 0, height: 6)
         playPauseButton.addAction(UIAction { _ in
             UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.7)
             AudioPlaybackManager.shared.togglePlayPause()
         }, for: .touchUpInside)
 
         loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
-        loadingIndicator.color = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
         loadingIndicator.hidesWhenStopped = true
 
         nextButton.translatesAutoresizingMaskIntoConstraints = false
-        nextButton.tintColor = .white
         nextButton.setImage(
-            UIImage(systemName: "goforward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .medium)),
+            UIImage(systemName: "goforward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium)),
             for: .normal
         )
         nextButton.addAction(UIAction { _ in
@@ -1275,21 +1343,21 @@ final class CustomAudioPlayerViewController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 34
+        stack.spacing = 32
         view.addSubview(stack)
         playPauseButton.addSubview(loadingIndicator)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: elapsedLabel.bottomAnchor, constant: 22),
+            stack.topAnchor.constraint(equalTo: elapsedLabel.bottomAnchor, constant: 18),
             stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -82),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -72),
 
-            prevButton.widthAnchor.constraint(equalToConstant: 54),
-            prevButton.heightAnchor.constraint(equalToConstant: 54),
-            playPauseButton.widthAnchor.constraint(equalToConstant: 72),
-            playPauseButton.heightAnchor.constraint(equalToConstant: 72),
-            nextButton.widthAnchor.constraint(equalToConstant: 54),
-            nextButton.heightAnchor.constraint(equalToConstant: 54),
+            prevButton.widthAnchor.constraint(equalToConstant: 48),
+            prevButton.heightAnchor.constraint(equalToConstant: 48),
+            playPauseButton.widthAnchor.constraint(equalToConstant: 60),
+            playPauseButton.heightAnchor.constraint(equalToConstant: 60),
+            nextButton.widthAnchor.constraint(equalToConstant: 48),
+            nextButton.heightAnchor.constraint(equalToConstant: 48),
 
             loadingIndicator.centerXAnchor.constraint(equalTo: playPauseButton.centerXAnchor),
             loadingIndicator.centerYAnchor.constraint(equalTo: playPauseButton.centerYAnchor)
@@ -1339,10 +1407,10 @@ final class CustomAudioPlayerViewController: UIViewController {
         view.addSubview(bar)
 
         NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 28),
-            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28),
-            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -18),
-            bar.heightAnchor.constraint(equalToConstant: 52),
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14),
+            bar.heightAnchor.constraint(equalToConstant: 46),
 
             stack.topAnchor.constraint(equalTo: bar.contentView.topAnchor),
             stack.bottomAnchor.constraint(equalTo: bar.contentView.bottomAnchor),
@@ -1473,8 +1541,8 @@ final class CustomAudioPlayerViewController: UIViewController {
             backdropImageView.isHidden = true
         }
 
-        let targetScale: CGFloat = mgr.isPlaying ? 1.0 : 0.87
-        UIView.animate(withDuration: 0.45, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.25, options: [.beginFromCurrentState, .allowUserInteraction]) {
+        let targetScale: CGFloat = mgr.isPlaying ? 1.0 : 0.93
+        UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.25, options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.artworkContainer.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
         }
 
