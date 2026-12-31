@@ -1500,9 +1500,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             })
         }
 
-        let bufferSeconds = Int(CustomPlayerSettings.shared.forwardBufferDuration.rounded())
+        let bufferText = CustomPlayerSettings.formatForwardBufferMinutes(CustomPlayerSettings.shared.forwardBufferDuration)
         elements.append(UIAction(
-            title: "缓存时间（\(bufferSeconds) 秒）",
+            title: "预载时间（\(bufferText)）",
             image: UIImage(systemName: "timer")
         ) { [weak self] _ in
             guard let self = self else { return }
@@ -1516,7 +1516,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                     self.rebuildMoreMenu()
                     self.controlsView.showHUD(
                         iconName: "timer",
-                        text: "缓存时间已设为 \(Int(seconds.rounded())) 秒",
+                        text: "预载时间已设为 \(CustomPlayerSettings.formatForwardBufferMinutes(seconds))",
                         progress: nil,
                         autoHideAfter: 1.2
                     )
@@ -1524,11 +1524,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 },
                 onInvalid: { [weak self] in
                     guard let self = self else { return }
-                    let minVal = Int(CustomPlayerSettings.minForwardBufferDuration.rounded())
-                    let maxVal = Int(CustomPlayerSettings.maxForwardBufferDuration.rounded())
                     self.controlsView.showHUD(
                         iconName: "exclamationmark.triangle",
-                        text: "请输入 \(minVal)–\(maxVal) 秒",
+                        text: "请输入 0.1–30 分钟",
                         progress: nil,
                         autoHideAfter: 1.5
                     )
