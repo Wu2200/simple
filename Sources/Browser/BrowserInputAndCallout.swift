@@ -208,6 +208,9 @@ extension BrowserViewController {
             if let videoVC = activeVideoPlayerVC, touch.view?.isDescendant(of: videoVC.view) == true {
                 return false
             }
+            if touch.view?.isDescendant(of: miniAudioBar) == true {
+                return false
+            }
             guard addressField.isFirstResponder || homeSearchField.isFirstResponder else {
                 return false
             }
