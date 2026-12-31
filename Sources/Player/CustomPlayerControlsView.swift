@@ -88,7 +88,8 @@ final class CustomPlayerSlider: UIControl {
     var onScrubChanged: ((Float) -> Void)?
     var onScrubEnded: ((Float) -> Void)?
 
-    var activeTrackColor: UIColor = UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0) {
+    // Classic crisp white played track (like Apple TV / QuickTime / modern iOS players)
+    var activeTrackColor: UIColor = .white {
         didSet { progressTrackView.backgroundColor = activeTrackColor }
     }
 
@@ -101,7 +102,7 @@ final class CustomPlayerSlider: UIControl {
     private let impactGenerator = UIImpactFeedbackGenerator(style: .light)
 
     private var currentTrackHeight: CGFloat { isScrubbing ? 7.0 : 4.0 }
-    private var currentThumbSize: CGFloat { isScrubbing ? 17.0 : 11.0 }
+    private var currentThumbSize: CGFloat { isScrubbing ? 16.0 : 11.0 }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -113,7 +114,7 @@ final class CustomPlayerSlider: UIControl {
         trackBackgroundView.isUserInteractionEnabled = false
         addSubview(trackBackgroundView)
 
-        bufferedTrackView.backgroundColor = UIColor.white.withAlphaComponent(0.45)
+        bufferedTrackView.backgroundColor = UIColor.white.withAlphaComponent(0.46)
         bufferedTrackView.isUserInteractionEnabled = false
         addSubview(bufferedTrackView)
 
@@ -123,7 +124,7 @@ final class CustomPlayerSlider: UIControl {
 
         thumbView.backgroundColor = .white
         thumbView.layer.shadowColor = UIColor.black.cgColor
-        thumbView.layer.shadowOpacity = 0.42
+        thumbView.layer.shadowOpacity = 0.45
         thumbView.layer.shadowRadius = 6
         thumbView.layer.shadowOffset = CGSize(width: 0, height: 2)
         thumbView.isUserInteractionEnabled = false
@@ -148,7 +149,7 @@ final class CustomPlayerSlider: UIControl {
     }
 
     private func layoutTrackFrames() {
-        let horizontalInset: CGFloat = 8
+        let horizontalInset: CGFloat = 6
         let usableWidth = max(1, bounds.width - horizontalInset * 2)
         let centerY = bounds.height / 2
         let trackH = currentTrackHeight
@@ -181,7 +182,7 @@ final class CustomPlayerSlider: UIControl {
     }
 
     private func value(for touch: UITouch) -> Float {
-        let horizontalInset: CGFloat = 8
+        let horizontalInset: CGFloat = 6
         let usableWidth = max(1, bounds.width - horizontalInset * 2)
         let x = touch.location(in: self).x - horizontalInset
         return Float(min(max(x / usableWidth, 0), 1))
@@ -224,14 +225,9 @@ final class CustomPlayerControlsView: UIView {
     // Callbacks
     var onClose: (() -> Void)?
     var onTogglePlay: (() -> Void)?
-    var onSeekBackward: (() -> Void)?
-    var onSeekForward: (() -> Void)?
     var onToggleAspect: (() -> Void)?
     var onToggleRotate: (() -> Void)?
     var onTogglePiP: (() -> Void)?
-    var onSelectSpeed: (() -> Void)?
-    var onSelectSourceList: (() -> Void)?
-    var onMoreActions: ((UIView) -> Void)?
     var onToggleLock: (() -> Void)?
     var onRetry: (() -> Void)?
     var onSwitchToAudioMode: (() -> Void)?
@@ -242,13 +238,12 @@ final class CustomPlayerControlsView: UIView {
     let topBar = UIView()
     let bottomBar = UIView()
 
-    // Top bar items
+    // Top bar items (generous spacing, NO AirPlay button)
     private let closeGlass = PlayerGlassCapsuleView()
     let closeButton = UIButton(type: .system)
     let titleLabel = UILabel()
     let subtitleLabel = UILabel()
     private let topActionsGlass = PlayerGlassCapsuleView()
-    let routePickerView = AVRoutePickerView()
     let pipButton = UIButton(type: .system)
     let aspectButton = UIButton(type: .system)
     let moreButton = UIButton(type: .system)
@@ -257,14 +252,12 @@ final class CustomPlayerControlsView: UIView {
     private let audioModeChipGlass = PlayerGlassCapsuleView()
     private let audioModeChipButton = UIButton(type: .system)
 
-    // Bottom bar items
+    // Bottom bar items (NO skip buttons; times flank lower scrubber)
     let slider = CustomPlayerSlider()
     let currentTimeLabel = UILabel()
     let durationLabel = UILabel()
     private let playGlass = PlayerGlassCapsuleView()
     let playPauseButton = UIButton(type: .system)
-    let backwardButton = UIButton(type: .system)
-    let forwardButton = UIButton(type: .system)
     private let speedGlass = PlayerGlassCapsuleView()
     let speedButton = UIButton(type: .system)
     private let sourceGlass = PlayerGlassCapsuleView()
@@ -391,13 +384,6 @@ final class CustomPlayerControlsView: UIView {
 
         topActionsGlass.translatesAutoresizingMaskIntoConstraints = false
 
-        routePickerView.translatesAutoresizingMaskIntoConstraints = false
-        routePickerView.tintColor = .white
-        routePickerView.activeTintColor = UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0)
-        if #available(iOS 13.0, *) {
-            routePickerView.prioritizesVideoDevices = true
-        }
-
         styleIconButton(pipButton, symbolName: "pip.enter", pointSize: 15)
         pipButton.addAction(UIAction { [weak self] _ in self?.onTogglePiP?() }, for: .touchUpInside)
         pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
@@ -406,16 +392,13 @@ final class CustomPlayerControlsView: UIView {
         aspectButton.addAction(UIAction { [weak self] _ in self?.onToggleAspect?() }, for: .touchUpInside)
 
         styleIconButton(moreButton, symbolName: "ellipsis", pointSize: 16)
-        moreButton.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            self.onMoreActions?(self.moreButton)
-        }, for: .touchUpInside)
+        moreButton.showsMenuAsPrimaryAction = true
 
-        let rightStack = UIStackView(arrangedSubviews: [routePickerView, pipButton, aspectButton, moreButton])
+        let rightStack = UIStackView(arrangedSubviews: [pipButton, aspectButton, moreButton])
         rightStack.translatesAutoresizingMaskIntoConstraints = false
         rightStack.axis = .horizontal
         rightStack.alignment = .center
-        rightStack.spacing = 2
+        rightStack.spacing = 4
         topActionsGlass.contentView.addSubview(rightStack)
 
         audioModeChipGlass.translatesAutoresizingMaskIntoConstraints = false
@@ -441,8 +424,8 @@ final class CustomPlayerControlsView: UIView {
             topBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            closeGlass.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 14),
-            closeGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 10),
+            closeGlass.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            closeGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 16),
             closeGlass.widthAnchor.constraint(equalToConstant: 38),
             closeGlass.heightAnchor.constraint(equalToConstant: 38),
 
@@ -451,11 +434,11 @@ final class CustomPlayerControlsView: UIView {
             closeButton.leadingAnchor.constraint(equalTo: closeGlass.contentView.leadingAnchor),
             closeButton.trailingAnchor.constraint(equalTo: closeGlass.contentView.trailingAnchor),
 
-            titleStack.leadingAnchor.constraint(equalTo: closeGlass.trailingAnchor, constant: 12),
+            titleStack.leadingAnchor.constraint(equalTo: closeGlass.trailingAnchor, constant: 14),
             titleStack.centerYAnchor.constraint(equalTo: closeGlass.centerYAnchor),
-            titleStack.trailingAnchor.constraint(lessThanOrEqualTo: topActionsGlass.leadingAnchor, constant: -10),
+            titleStack.trailingAnchor.constraint(lessThanOrEqualTo: topActionsGlass.leadingAnchor, constant: -12),
 
-            topActionsGlass.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            topActionsGlass.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
             topActionsGlass.centerYAnchor.constraint(equalTo: closeGlass.centerYAnchor),
             topActionsGlass.heightAnchor.constraint(equalToConstant: 38),
 
@@ -464,18 +447,16 @@ final class CustomPlayerControlsView: UIView {
             rightStack.topAnchor.constraint(equalTo: topActionsGlass.contentView.topAnchor),
             rightStack.bottomAnchor.constraint(equalTo: topActionsGlass.contentView.bottomAnchor),
 
-            routePickerView.widthAnchor.constraint(equalToConstant: 32),
-            routePickerView.heightAnchor.constraint(equalToConstant: 32),
-            pipButton.widthAnchor.constraint(equalToConstant: 32),
-            pipButton.heightAnchor.constraint(equalToConstant: 32),
-            aspectButton.widthAnchor.constraint(equalToConstant: 32),
-            aspectButton.heightAnchor.constraint(equalToConstant: 32),
-            moreButton.widthAnchor.constraint(equalToConstant: 32),
-            moreButton.heightAnchor.constraint(equalToConstant: 32),
+            pipButton.widthAnchor.constraint(equalToConstant: 34),
+            pipButton.heightAnchor.constraint(equalToConstant: 34),
+            aspectButton.widthAnchor.constraint(equalToConstant: 34),
+            aspectButton.heightAnchor.constraint(equalToConstant: 34),
+            moreButton.widthAnchor.constraint(equalToConstant: 34),
+            moreButton.heightAnchor.constraint(equalToConstant: 34),
 
-            audioModeChipGlass.topAnchor.constraint(equalTo: closeGlass.bottomAnchor, constant: 10),
+            audioModeChipGlass.topAnchor.constraint(equalTo: closeGlass.bottomAnchor, constant: 12),
             audioModeChipGlass.centerXAnchor.constraint(equalTo: centerXAnchor),
-            audioModeChipGlass.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -10),
+            audioModeChipGlass.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -12),
 
             audioModeChipButton.topAnchor.constraint(equalTo: audioModeChipGlass.contentView.topAnchor),
             audioModeChipButton.bottomAnchor.constraint(equalTo: audioModeChipGlass.contentView.bottomAnchor),
@@ -488,42 +469,18 @@ final class CustomPlayerControlsView: UIView {
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bottomBar)
 
-        slider.translatesAutoresizingMaskIntoConstraints = false
-
-        currentTimeLabel.translatesAutoresizingMaskIntoConstraints = false
-        currentTimeLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
-        currentTimeLabel.textColor = .white
-        currentTimeLabel.text = "00:00"
-
-        durationLabel.translatesAutoresizingMaskIntoConstraints = false
-        durationLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        durationLabel.textColor = UIColor.white.withAlphaComponent(0.72)
-        durationLabel.text = "00:00"
-        durationLabel.textAlignment = .right
-
-        let timeRow = UIStackView(arrangedSubviews: [currentTimeLabel, UIView(), durationLabel])
-        timeRow.translatesAutoresizingMaskIntoConstraints = false
-        timeRow.axis = .horizontal
-        timeRow.alignment = .center
-
         playGlass.translatesAutoresizingMaskIntoConstraints = false
         styleIconButton(playPauseButton, symbolName: "pause.fill", pointSize: 17, weight: .bold)
         playPauseButton.addAction(UIAction { [weak self] _ in self?.onTogglePlay?() }, for: .touchUpInside)
         playGlass.contentView.addSubview(playPauseButton)
-
-        styleIconButton(backwardButton, symbolName: "gobackward.10", pointSize: 18, weight: .medium)
-        backwardButton.addAction(UIAction { [weak self] _ in self?.onSeekBackward?() }, for: .touchUpInside)
-
-        styleIconButton(forwardButton, symbolName: "goforward.10", pointSize: 18, weight: .medium)
-        forwardButton.addAction(UIAction { [weak self] _ in self?.onSeekForward?() }, for: .touchUpInside)
 
         speedGlass.translatesAutoresizingMaskIntoConstraints = false
         speedButton.translatesAutoresizingMaskIntoConstraints = false
         speedButton.setTitle("1.0×", for: .normal)
         speedButton.setTitleColor(.white, for: .normal)
         speedButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
-        speedButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-        speedButton.addAction(UIAction { [weak self] _ in self?.onSelectSpeed?() }, for: .touchUpInside)
+        speedButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 13, bottom: 0, right: 13)
+        speedButton.showsMenuAsPrimaryAction = true
         speedGlass.contentView.addSubview(speedButton)
 
         sourceGlass.translatesAutoresizingMaskIntoConstraints = false
@@ -532,8 +489,8 @@ final class CustomPlayerControlsView: UIView {
         sourceListButton.setTitle("选集", for: .normal)
         sourceListButton.setTitleColor(.white, for: .normal)
         sourceListButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        sourceListButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-        sourceListButton.addAction(UIAction { [weak self] _ in self?.onSelectSourceList?() }, for: .touchUpInside)
+        sourceListButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 13, bottom: 0, right: 13)
+        sourceListButton.showsMenuAsPrimaryAction = true
         sourceGlass.contentView.addSubview(sourceListButton)
 
         rotateGlass.translatesAutoresizingMaskIntoConstraints = false
@@ -541,43 +498,61 @@ final class CustomPlayerControlsView: UIView {
         rotateButton.addAction(UIAction { [weak self] _ in self?.onToggleRotate?() }, for: .touchUpInside)
         rotateGlass.contentView.addSubview(rotateButton)
 
-        let leftStack = UIStackView(arrangedSubviews: [playGlass, backwardButton, forwardButton])
-        leftStack.axis = .horizontal
-        leftStack.alignment = .center
-        leftStack.spacing = 10
-
         let rightStack = UIStackView(arrangedSubviews: [sourceGlass, speedGlass, rotateGlass])
         rightStack.axis = .horizontal
         rightStack.alignment = .center
-        rightStack.spacing = 8
+        rightStack.spacing = 10
 
-        let controlsRow = UIStackView(arrangedSubviews: [leftStack, UIView(), rightStack])
+        let controlsRow = UIStackView(arrangedSubviews: [playGlass, UIView(), rightStack])
         controlsRow.translatesAutoresizingMaskIntoConstraints = false
         controlsRow.axis = .horizontal
         controlsRow.alignment = .center
 
-        bottomBar.addSubview(slider)
-        bottomBar.addSubview(timeRow)
+        // Lower scrubber row with timestamps flanking both sides of the progress bar
+        currentTimeLabel.translatesAutoresizingMaskIntoConstraints = false
+        currentTimeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        currentTimeLabel.textColor = .white
+        currentTimeLabel.text = "00:00"
+        currentTimeLabel.textAlignment = .left
+        currentTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        currentTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        durationLabel.translatesAutoresizingMaskIntoConstraints = false
+        durationLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        durationLabel.textColor = UIColor.white.withAlphaComponent(0.76)
+        durationLabel.text = "00:00"
+        durationLabel.textAlignment = .right
+        durationLabel.setContentHuggingPriority(.required, for: .horizontal)
+        durationLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        slider.translatesAutoresizingMaskIntoConstraints = false
+
+        let progressRow = UIStackView(arrangedSubviews: [currentTimeLabel, slider, durationLabel])
+        progressRow.translatesAutoresizingMaskIntoConstraints = false
+        progressRow.axis = .horizontal
+        progressRow.alignment = .center
+        progressRow.spacing = 12
+
         bottomBar.addSubview(controlsRow)
+        bottomBar.addSubview(progressRow)
 
         NSLayoutConstraint.activate([
             bottomBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: trailingAnchor),
             bottomBar.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            slider.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 22),
-            slider.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 14),
-            slider.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            controlsRow.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 24),
+            controlsRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            controlsRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
+
+            progressRow.topAnchor.constraint(equalTo: controlsRow.bottomAnchor, constant: 14),
+            progressRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            progressRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            progressRow.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -14),
+
             slider.heightAnchor.constraint(equalToConstant: 24),
-
-            timeRow.topAnchor.constraint(equalTo: slider.bottomAnchor, constant: 2),
-            timeRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 22),
-            timeRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -22),
-
-            controlsRow.topAnchor.constraint(equalTo: timeRow.bottomAnchor, constant: 8),
-            controlsRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            controlsRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            controlsRow.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -10),
+            currentTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
+            durationLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
 
             playGlass.widthAnchor.constraint(equalToConstant: 42),
             playGlass.heightAnchor.constraint(equalToConstant: 42),
@@ -586,25 +561,20 @@ final class CustomPlayerControlsView: UIView {
             playPauseButton.leadingAnchor.constraint(equalTo: playGlass.contentView.leadingAnchor),
             playPauseButton.trailingAnchor.constraint(equalTo: playGlass.contentView.trailingAnchor),
 
-            backwardButton.widthAnchor.constraint(equalToConstant: 36),
-            backwardButton.heightAnchor.constraint(equalToConstant: 36),
-            forwardButton.widthAnchor.constraint(equalToConstant: 36),
-            forwardButton.heightAnchor.constraint(equalToConstant: 36),
-
-            sourceGlass.heightAnchor.constraint(equalToConstant: 34),
+            sourceGlass.heightAnchor.constraint(equalToConstant: 36),
             sourceListButton.topAnchor.constraint(equalTo: sourceGlass.contentView.topAnchor),
             sourceListButton.bottomAnchor.constraint(equalTo: sourceGlass.contentView.bottomAnchor),
             sourceListButton.leadingAnchor.constraint(equalTo: sourceGlass.contentView.leadingAnchor),
             sourceListButton.trailingAnchor.constraint(equalTo: sourceGlass.contentView.trailingAnchor),
 
-            speedGlass.heightAnchor.constraint(equalToConstant: 34),
+            speedGlass.heightAnchor.constraint(equalToConstant: 36),
             speedButton.topAnchor.constraint(equalTo: speedGlass.contentView.topAnchor),
             speedButton.bottomAnchor.constraint(equalTo: speedGlass.contentView.bottomAnchor),
             speedButton.leadingAnchor.constraint(equalTo: speedGlass.contentView.leadingAnchor),
             speedButton.trailingAnchor.constraint(equalTo: speedGlass.contentView.trailingAnchor),
 
-            rotateGlass.widthAnchor.constraint(equalToConstant: 34),
-            rotateGlass.heightAnchor.constraint(equalToConstant: 34),
+            rotateGlass.widthAnchor.constraint(equalToConstant: 36),
+            rotateGlass.heightAnchor.constraint(equalToConstant: 36),
             rotateButton.topAnchor.constraint(equalTo: rotateGlass.contentView.topAnchor),
             rotateButton.bottomAnchor.constraint(equalTo: rotateGlass.contentView.bottomAnchor),
             rotateButton.leadingAnchor.constraint(equalTo: rotateGlass.contentView.leadingAnchor),
@@ -625,7 +595,6 @@ final class CustomPlayerControlsView: UIView {
         centerPlayGlass.contentView.addSubview(centerPlayButton)
         addSubview(centerPlayGlass)
 
-        // Slim pill HUD (top-center, modern iOS 18 feel)
         hudGlass.translatesAutoresizingMaskIntoConstraints = false
         hudGlass.alpha = 0
         hudGlass.isUserInteractionEnabled = false
@@ -671,7 +640,7 @@ final class CustomPlayerControlsView: UIView {
             centerPlayButton.leadingAnchor.constraint(equalTo: centerPlayGlass.contentView.leadingAnchor),
             centerPlayButton.trailingAnchor.constraint(equalTo: centerPlayGlass.contentView.trailingAnchor),
 
-            hudGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 60),
+            hudGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 66),
             hudGlass.centerXAnchor.constraint(equalTo: centerXAnchor),
             hudGlass.heightAnchor.constraint(equalToConstant: 36),
 
@@ -710,8 +679,8 @@ final class CustomPlayerControlsView: UIView {
             ])
         }
         NSLayoutConstraint.activate([
-            leftRippleView.centerXAnchor.constraint(equalTo: leadingAnchor, constant: 88),
-            rightRippleView.centerXAnchor.constraint(equalTo: trailingAnchor, constant: -88)
+            leftRippleView.centerXAnchor.constraint(equalTo: leadingAnchor, constant: 92),
+            rightRippleView.centerXAnchor.constraint(equalTo: trailingAnchor, constant: -92)
         ])
     }
 
@@ -723,7 +692,7 @@ final class CustomPlayerControlsView: UIView {
         addSubview(lockGlass)
 
         NSLayoutConstraint.activate([
-            lockGlass.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            lockGlass.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
             lockGlass.centerYAnchor.constraint(equalTo: centerYAnchor),
             lockGlass.widthAnchor.constraint(equalToConstant: 38),
             lockGlass.heightAnchor.constraint(equalToConstant: 38),
@@ -741,14 +710,14 @@ final class CustomPlayerControlsView: UIView {
         speedBoostGlass.isUserInteractionEnabled = false
 
         speedBoostLabel.translatesAutoresizingMaskIntoConstraints = false
-        speedBoostLabel.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold)
-        speedBoostLabel.textColor = UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0)
+        speedBoostLabel.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
+        speedBoostLabel.textColor = .white
         speedBoostLabel.text = "▶▶ 2.0× 倍速播放中"
         speedBoostGlass.contentView.addSubview(speedBoostLabel)
         addSubview(speedBoostGlass)
 
         NSLayoutConstraint.activate([
-            speedBoostGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 58),
+            speedBoostGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 66),
             speedBoostGlass.centerXAnchor.constraint(equalTo: centerXAnchor),
             speedBoostGlass.heightAnchor.constraint(equalToConstant: 32),
 
@@ -849,7 +818,8 @@ final class CustomPlayerControlsView: UIView {
         let iconName = locked ? "lock.fill" : "lock.open"
         let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
         lockButton.setImage(UIImage(systemName: iconName, withConfiguration: cfg), for: .normal)
-        lockButton.tintColor = locked ? UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0) : .white
+        lockButton.tintColor = locked ? .white : UIColor.white.withAlphaComponent(0.92)
+        lockGlass.contentView.backgroundColor = locked ? UIColor.white.withAlphaComponent(0.24) : .clear
         setControlsVisible(true, animated: true)
     }
 
@@ -872,20 +842,10 @@ final class CustomPlayerControlsView: UIView {
         centerPlayGlass.alpha = (!centerPlayGlass.isHidden && areControlsVisible && !isLocked) ? 1 : 0
     }
 
-    func updateSkipIcons(seconds: Double) {
-        let sec = Int(seconds.rounded())
-        let allowed = [5, 10, 15, 30, 45, 60, 75, 90]
-        let backName = allowed.contains(sec) ? "gobackward.\(sec)" : "gobackward"
-        let fwdName = allowed.contains(sec) ? "goforward.\(sec)" : "goforward"
-        let cfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
-        backwardButton.setImage(UIImage(systemName: backName, withConfiguration: cfg), for: .normal)
-        forwardButton.setImage(UIImage(systemName: fwdName, withConfiguration: cfg), for: .normal)
-    }
-
     func updateSpeedTitle(_ rate: Float) {
         let formatted = abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
         speedButton.setTitle(formatted, for: .normal)
-        speedButton.setTitleColor(abs(rate - 1.0) < 0.01 ? .white : UIColor(red: 0.35, green: 0.78, blue: 1.0, alpha: 1.0), for: .normal)
+        speedButton.setTitleColor(.white, for: .normal)
     }
 
     func updateAspectIcon(isFill: Bool) {
