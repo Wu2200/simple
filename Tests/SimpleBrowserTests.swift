@@ -2033,4 +2033,134 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(full.documentResponseStatus, 200)
         XCTAssertEqual(full.totalRemovedNodes, 17)
     }
+
+    func testHLSDownloadHelpersAndOfflineAssetRecord() throws {
+        let hlsItem = CustomPlayerMediaItem(
+            url: URL(string: "https://example.com/live/master.m3u8")!,
+            title: "测试/视频:EP1",
+            pageURL: URL(string: "https://example.com/watch/1"),
+            referer: "https://example.com/watch/1",
+            origin: "https://example.com",
+            posterURL: nil,
+            initialTime: 0,
+            duration: 120,
+            width: 1920,
+            height: 1080,
+            sourceIndex: 0,
+            isLive: false,
+            userAgent: "TestUA",
+            customHeaders: ["X-Custom": "1", "Referer": "https://override.example/"],
+            mediaKind: .video,
+            artist: nil,
+            album: nil,
+            pageTheme: .dark
+        )
+        XCTAssertTrue(hlsItem.isLikelyHLS)
+        XCTAssertTrue(hlsItem.canDownload)
+        let headers = hlsItem.buildRequestHeaders(cookieHeader: "sid=abc")
+        XCTAssertEqual(headers["X-Custom"], "1")
+        XCTAssertEqual(headers["Referer"], "https://override.example/")
+        XCTAssertEqual(headers["Origin"], "https://example.com")
+        XCTAssertEqual(headers["User-Agent"], "TestUA")
+        XCTAssertEqual(headers["Cookie"], "sid=abc")
+
+        let liveItem = CustomPlayerMediaItem(
+            url: URL(string: "https://example.com/live.m3u8")!,
+            title: "Live",
+            pageURL: nil,
+            referer: nil,
+            origin: nil,
+            posterURL: nil,
+            initialTime: 0,
+            duration: 0,
+            width: 0,
+            height: 0,
+            sourceIndex: 0,
+            isLive: true,
+            userAgent: nil,
+            customHeaders: [:],
+            mediaKind: .video,
+            artist: nil,
+            album: nil,
+            pageTheme: .light
+        )
+        XCTAssertFalse(liveItem.canDownload)
+
+        let localItem = CustomPlayerMediaItem(
+            url: URL(fileURLWithPath: "/tmp/offline.movpkg"),
+            title: "Offline",
+            pageURL: nil,
+            referer: nil,
+            origin: nil,
+            posterURL: nil,
+            initialTime: 0,
+            duration: 60,
+            width: 1280,
+            height: 720,
+            sourceIndex: 0,
+            isLive: false,
+            userAgent: nil,
+            customHeaders: [:],
+            mediaKind: .video,
+            artist: nil,
+            album: nil,
+            pageTheme: .light
+        )
+        XCTAssertFalse(localItem.canDownload)
+        XCTAssertEqual(localItem.formatBadgeText, "离线")
+        XCTAssertTrue(CustomPlayerMediaItem.isPlayableLocalMedia(url: localItem.url))
+        XCTAssertTrue(CustomPlayerMediaItem.isPlayableLocalMedia(url: URL(fileURLWithPath: "/tmp/demo.mp4")))
+        XCTAssertTrue(CustomPlayerMediaItem.isPlayableLocalMedia(url: URL(fileURLWithPath: "/tmp/demo.mp3")))
+        XCTAssertFalse(CustomPlayerMediaItem.isPlayableLocalMedia(url: URL(fileURLWithPath: "/tmp/archive.zip")))
+
+        XCTAssertEqual(
+            CustomPlayerMediaItem.sanitizedDownloadFilename(
+                title: "My/Clip:01",
+                url: URL(string: "https://example.com/file.mp4")!,
+                defaultExt: "mp4"
+            ),
+            "My_Clip_01.mp4"
+        )
+        XCTAssertEqual(
+            HLSDownloadManager.normalizedTitle("  A/B:C  ", fallbackURL: URL(string: "https://example.com/master.m3u8")!, isAudioOnly: false),
+            "A_B_C"
+        )
+        XCTAssertEqual(
+            HLSDownloadManager.relativePathFromHome(
+                for: URL(fileURLWithPath: "/var/mobile/AppHome/Library/Assets/test.movpkg"),
+                homeDirectoryPath: "/var/mobile/AppHome"
+            ),
+            "Library/Assets/test.movpkg"
+        )
+        XCTAssertNil(
+            HLSDownloadManager.relativePathFromHome(
+                for: URL(fileURLWithPath: "/other/path/test.movpkg"),
+                homeDirectoryPath: "/var/mobile/AppHome"
+            )
+        )
+
+        let record = OfflineHLSAssetRecord(
+            id: "hls-1",
+            title: "Demo Offline",
+            originalURLString: "https://example.com/v.m3u8",
+            bookmarkData: Data(),
+            relativePath: "Library/Assets/demo.movpkg",
+            sizeBytes: 1024,
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            isAudioOnly: false,
+            duration: 95,
+            width: 1280,
+            height: 720,
+            artist: nil,
+            album: nil
+        )
+        let encoded = try JSONEncoder().encode(record)
+        let decoded = try JSONDecoder().decode(OfflineHLSAssetRecord.self, from: encoded)
+        XCTAssertEqual(decoded, record)
+        let resolvedMedia = decoded.makeMediaItem(resolvedURL: URL(fileURLWithPath: "/tmp/demo.movpkg"))
+        XCTAssertEqual(resolvedMedia.title, "Demo Offline")
+        XCTAssertEqual(resolvedMedia.duration, 95)
+        XCTAssertFalse(resolvedMedia.isAudioOnly)
+        XCTAssertFalse(resolvedMedia.canDownload)
+    }
 }
