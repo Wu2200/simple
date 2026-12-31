@@ -133,9 +133,10 @@ extension BrowserViewController {
         }
 
         if let restoreURL = tab.consumePendingRestoreURL() {
+            tab.showReloadCover()
             if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
                 AdBlockManager.shared.performWhenReady { [weak tab] in
-                    guard let tab = tab else { return }
+                    guard let tab = tab, tab.url == restoreURL else { return }
                     tab.webView.load(URLRequest(url: restoreURL))
                 }
             } else {
@@ -264,13 +265,14 @@ extension BrowserViewController {
         progressView.alpha = 1
         progressView.setProgress(0.08, animated: false)
 
+        let targetTab = activeTab
         if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
-            AdBlockManager.shared.performWhenReady { [weak self] in
-                guard let self = self, self.activeTab.url == url else { return }
-                self.activeTab.webView.load(URLRequest(url: url))
+            AdBlockManager.shared.performWhenReady { [weak targetTab] in
+                guard let targetTab = targetTab, targetTab.url == url else { return }
+                targetTab.webView.load(URLRequest(url: url))
             }
         } else {
-            activeTab.webView.load(URLRequest(url: url))
+            targetTab.webView.load(URLRequest(url: url))
         }
 
         applyAutoFullscreenIfNeeded(for: url)
@@ -660,13 +662,14 @@ extension BrowserViewController {
                 resetProgress()
                 progressView.alpha = 1
                 progressView.setProgress(0.08, animated: false)
+                let targetTab = activeTab
                 if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
-                    AdBlockManager.shared.performWhenReady { [weak self] in
-                        guard let self = self, self.activeTab.url == targetURL else { return }
-                        self.activeTab.webView.load(URLRequest(url: targetURL))
+                    AdBlockManager.shared.performWhenReady { [weak targetTab] in
+                        guard let targetTab = targetTab, targetTab.url == targetURL else { return }
+                        targetTab.webView.load(URLRequest(url: targetURL))
                     }
                 } else {
-                    activeTab.webView.load(URLRequest(url: targetURL))
+                    targetTab.webView.load(URLRequest(url: targetURL))
                 }
                 applyAutoFullscreenIfNeeded(for: targetURL)
                 if let host = targetURL.host {
