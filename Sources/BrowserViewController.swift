@@ -52,6 +52,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
 
     let statusBarBackgroundView = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
     let editingDimmingView = UIView()
+    let addressSuggestionsView = AddressSuggestionsView()
 
     let bottomPanel = UIView()
     let miniAudioBar = CustomMiniAudioBarView()
