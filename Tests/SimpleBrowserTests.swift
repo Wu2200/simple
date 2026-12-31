@@ -1393,7 +1393,19 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(settings.showFloatingButton)
         XCTAssertFalse(settings.autoRotateLandscape)
         XCTAssertEqual(settings.skipSeconds, 10)
+        XCTAssertEqual(settings.forwardBufferDuration, 30)
         XCTAssertTrue(settings.shouldEnable(forHost: "video.example.com"))
+
+        settings.forwardBufferDuration = 45
+        XCTAssertEqual(settings.forwardBufferDuration, 45)
+        settings.forwardBufferDuration = 9999
+        XCTAssertEqual(settings.forwardBufferDuration, CustomPlayerSettings.maxForwardBufferDuration)
+        settings.forwardBufferDuration = 0
+        XCTAssertEqual(settings.forwardBufferDuration, CustomPlayerSettings.defaultForwardBufferDuration)
+        XCTAssertEqual(CustomPlayerSettings.parseForwardBufferDuration(" 60 "), 60)
+        XCTAssertNil(CustomPlayerSettings.parseForwardBufferDuration("0"))
+        XCTAssertNil(CustomPlayerSettings.parseForwardBufferDuration("601"))
+        XCTAssertNil(CustomPlayerSettings.parseForwardBufferDuration("abc"))
 
         DomainSettingsStore.shared.setBool(domain: "video.example.com", setting: "customPlayer", value: false)
         XCTAssertFalse(settings.shouldEnable(forHost: "VIDEO.EXAMPLE.COM"))
