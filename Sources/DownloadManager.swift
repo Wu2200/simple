@@ -108,6 +108,10 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
         HLSDownloadManager.shared.resolveAssetURL(for: record)
     }
 
+    func resolveOfflineHLSStorageURL(_ record: OfflineHLSAssetRecord) -> URL? {
+        HLSDownloadManager.shared.resolveStorageURL(for: record)
+    }
+
     func deleteOfflineHLSAsset(id: String) {
         HLSDownloadManager.shared.deleteOfflineAsset(id: id)
     }
