@@ -1602,5 +1602,33 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(script.contains("saveButtonPos"))
         XCTAssertTrue(script.contains("touch-action:none"))
         XCTAssertTrue(script.contains("{x:0.8000,y:0.3000}"))
+        XCTAssertTrue(script.contains("__simple_player_set_bottom_inset__"))
+
+        // Audio playback session history stays scoped to tab and clears on reload
+        let tabA = UUID()
+        let tabB = UUID()
+        let mgr = AudioPlaybackManager.shared
+        mgr.stop()
+        let track1 = CustomPlayerMediaItem.parse(
+            from: ["url": "https://cdn.example.com/t1.mp3", "title": "Track 1"],
+            fallbackPageURL: URL(string: "https://example.com")
+        )!
+        let track2 = CustomPlayerMediaItem.parse(
+            from: ["url": "https://cdn.example.com/t2.mp3", "title": "Track 2"],
+            fallbackPageURL: URL(string: "https://example.com")
+        )!
+        mgr.play(item: track1, ownerTabID: tabA)
+        mgr.play(item: track2, ownerTabID: tabA)
+        XCTAssertEqual(mgr.sessionHistory.map(\.url), [track1.url, track2.url])
+        XCTAssertEqual(mgr.currentIndex, 1)
+
+        // Clearing another tab keeps tabA history intact
+        mgr.clearSessionHistory(for: tabB)
+        XCTAssertEqual(mgr.sessionHistory.count, 2)
+
+        // Clearing tabA simulates page reload and drops prior track history
+        mgr.clearSessionHistory(for: tabA)
+        XCTAssertEqual(mgr.sessionHistory.map(\.url), [track2.url])
+        mgr.stop()
     }
 }
