@@ -1377,6 +1377,14 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(CustomPlayerMediaItem.formatTime(.nan), "00:00")
         XCTAssertEqual(CustomPlayerMediaItem.formatTime(65), "01:05")
         XCTAssertEqual(CustomPlayerMediaItem.formatTime(3661), "1:01:01")
+
+        // Network speed formatting in MB/s
+        XCTAssertEqual(CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: 0), "0.00 MB/s")
+        XCTAssertEqual(CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: -10), "0.00 MB/s")
+        XCTAssertEqual(CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: .nan), "0.00 MB/s")
+        XCTAssertEqual(CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: 1.5 * 1024 * 1024), "1.50 MB/s")
+        XCTAssertEqual(CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: 12.4 * 1024 * 1024), "12.4 MB/s")
+        XCTAssertEqual(CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: 120 * 1024 * 1024), "120 MB/s")
     }
 
     func testCustomPlayerSettingsAndProgressStore() {
