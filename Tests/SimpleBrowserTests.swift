@@ -1396,6 +1396,13 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 3840, height: 2160)), "4K")
         XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 1920, height: 804)), "1080P")
         XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 1080, height: 1920)), "1080P")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 2560, height: 1080)), "1080P")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 2520, height: 1080)), "1080P")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 1080, height: 2532)), "1080P")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 3840, height: 1080)), "1080P")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 720, height: 1920)), "720P")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 2560, height: 1280)), "2K")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 3840, height: 1608)), "4K")
     }
 
     func testAddressSuggestionMatcherBookmarksAndHistory() {
@@ -1761,12 +1768,16 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(clampedHigh.x + card.width, container.width - CustomPlayerWindowLayout.safeHorizontalMargin)
         XCTAssertEqual(clampedHigh.y + card.height, container.height - safe.bottom - CustomPlayerWindowLayout.safeBottomMargin)
 
-        // Edge band detects all 4 visible rims, excludes interior center and outside webpage
+        // Edge band detects all 4 expanded rims (~44pt H / ~36pt V), excludes interior center and outside webpage
         let bounds = CGRect(origin: .zero, size: CGSize(width: 260, height: 146))
         XCTAssertFalse(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: -6, y: 73), bounds: bounds))
         XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 8, y: 73), bounds: bounds))
+        XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 36, y: 73), bounds: bounds))
+        XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 224, y: 73), bounds: bounds))
         XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 252, y: 73), bounds: bounds))
         XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 6), bounds: bounds))
+        XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 30), bounds: bounds))
+        XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 116), bounds: bounds))
         XCTAssertTrue(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 140), bounds: bounds))
         XCTAssertFalse(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: 130, y: 73), bounds: bounds))
         XCTAssertFalse(CustomPlayerWindowLayout.isPointInDragEdge(CGPoint(x: -30, y: 73), bounds: bounds))
