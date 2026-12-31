@@ -16,6 +16,29 @@ private final class PlayerRenderView: UIView {
     }
 }
 
+private final class VideoPlayerPassThroughView: UIView {
+    var shouldPassThrough: Bool = true
+    weak var targetCardView: UIView?
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard shouldPassThrough, let card = targetCardView else {
+            return super.hitTest(point, with: event)
+        }
+        let pointInCard = card.convert(point, from: self)
+        if card.bounds.contains(pointInCard) {
+            return super.hitTest(point, with: event)
+        }
+        let dragBorder = card.bounds.insetBy(
+            dx: -CustomPlayerWindowLayout.dragEdgeOutset,
+            dy: -CustomPlayerWindowLayout.dragEdgeOutset
+        )
+        if dragBorder.contains(pointInCard) {
+            return card
+        }
+        return nil
+    }
+}
+
 final class CustomVideoPlayerViewController: UIViewController, UIGestureRecognizerDelegate, AVPictureInPictureControllerDelegate {
     private let backdropView = UIView()
     private let videoShadowView = UIView()
@@ -26,10 +49,20 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private var windowConstraints: [NSLayoutConstraint] = []
     private var fullscreenConstraints: [NSLayoutConstraint] = []
+    private var windowLeadingConstraint: NSLayoutConstraint?
+    private var windowTopConstraint: NSLayoutConstraint?
     private var windowWidthConstraint: NSLayoutConstraint?
     private var windowHeightConstraint: NSLayoutConstraint?
     private var isFullscreen = false
+    private var hasUserDraggedWindow = false
+    private var currentWindowOrigin: CGPoint = .zero
+    private var currentWindowSize: CGSize = CGSize(width: 260, height: 146)
+    private var windowDragStartOrigin: CGPoint = .zero
+    private var windowDragPan: UIPanGestureRecognizer?
+    private var contentPanGesture: UIPanGestureRecognizer?
     private var currentVideoAspectRatio: CGFloat = 16.0 / 9.0
+
+    var isPlayerFullscreen: Bool { isFullscreen }
 
     private var candidates: [CustomPlayerMediaItem]
     private var currentIndex: Int
@@ -37,6 +70,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private let cookieHeaderProvider: ((URL, @escaping (String?) -> Void) -> Void)?
     var onCloseSyncTime: ((TimeInterval) -> Void)?
+    var onDidClose: (() -> Void)?
     var onSwitchToAudioMode: ((CustomPlayerMediaItem, [CustomPlayerMediaItem]) -> Void)? {
         didSet {
             if isViewLoaded { rebuildMenus() }
@@ -130,7 +164,17 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     override var prefersStatusBarHidden: Bool { isFullscreen }
     override var prefersHomeIndicatorAutoHidden: Bool { isFullscreen }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { isFullscreen ? .bottom : [] }
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
+    override var shouldAutorotate: Bool { true }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        CustomPlayerOrientationManager.supportedOrientations
+    }
+
+    override func loadView() {
+        let passThrough = VideoPlayerPassThroughView()
+        passThrough.shouldPassThrough = true
+        passThrough.targetCardView = videoShadowView
+        view = passThrough
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -159,7 +203,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if !isFullscreen && !isTransitioningOut {
-            updateWindowCardSize()
+            updateWindowCardLayout()
         }
     }
 
@@ -167,7 +211,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         super.viewWillTransition(to: size, with: coordinator)
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, !self.isFullscreen, !self.isTransitioningOut else { return }
-            self.updateWindowCardSize(for: size)
+            self.updateWindowCardLayout(for: size)
             self.view.layoutIfNeeded()
         })
     }
@@ -179,7 +223,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             switchToAudioPlayer(animated: true)
             return
         }
-        CustomPlayerOrientationManager.setPlayerMode(true, preferredMask: nil, in: self)
+        if isFullscreen {
+            CustomPlayerOrientationManager.setPlayerMode(true, preferredMask: nil, in: self)
+        }
         scheduleAutoHide()
     }
 
@@ -187,7 +233,41 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         super.viewWillDisappear(animated)
         if isBeingDismissed || isTransitioningOut {
             saveCurrentProgress()
+            if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
+                CustomPlayerOrientationManager.setPlayerMode(false, in: self)
+            }
+        }
+    }
+
+    func playAppearAnimation() {
+        view.layoutIfNeeded()
+        videoShadowView.alpha = 0
+        videoShadowView.transform = CGAffineTransform(translationX: 16, y: 0).scaledBy(x: 0.90, y: 0.90)
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0,
+            usingSpringWithDamping: 0.86,
+            initialSpringVelocity: 0.3,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.videoShadowView.alpha = 1
+            self.videoShadowView.transform = .identity
+        }
+    }
+
+    func removeFromParentHierarchyForReplacement() {
+        isTransitioningOut = true
+        saveCurrentProgress()
+        teardownPlayer()
+        if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
             CustomPlayerOrientationManager.setPlayerMode(false, in: self)
+        }
+        if parent != nil {
+            willMove(toParent: nil)
+            view.removeFromSuperview()
+            removeFromParent()
+        } else {
+            dismiss(animated: false)
         }
     }
 
@@ -200,23 +280,24 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func setupLayout() {
         backdropView.translatesAutoresizingMaskIntoConstraints = false
-        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.58)
+        backdropView.backgroundColor = .clear
+        backdropView.isUserInteractionEnabled = false
         view.addSubview(backdropView)
 
         videoShadowView.translatesAutoresizingMaskIntoConstraints = false
         videoShadowView.backgroundColor = .clear
         videoShadowView.layer.shadowColor = UIColor.black.cgColor
-        videoShadowView.layer.shadowOpacity = 0.55
-        videoShadowView.layer.shadowRadius = 24
-        videoShadowView.layer.shadowOffset = CGSize(width: 0, height: 12)
+        videoShadowView.layer.shadowOpacity = 0.42
+        videoShadowView.layer.shadowRadius = 18
+        videoShadowView.layer.shadowOffset = CGSize(width: 0, height: 8)
         view.addSubview(videoShadowView)
 
         videoCardView.translatesAutoresizingMaskIntoConstraints = false
         videoCardView.backgroundColor = .black
-        videoCardView.layer.cornerRadius = 18
+        videoCardView.layer.cornerRadius = 16
         videoCardView.layer.cornerCurve = .continuous
-        videoCardView.layer.borderWidth = 0.5
-        videoCardView.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        videoCardView.layer.borderWidth = 0.75
+        videoCardView.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
         videoCardView.clipsToBounds = true
         videoShadowView.addSubview(videoCardView)
 
@@ -228,17 +309,16 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.translatesAutoresizingMaskIntoConstraints = false
         videoCardView.addSubview(controlsView)
 
-        let winW = videoShadowView.widthAnchor.constraint(equalToConstant: 360)
-        let winH = videoShadowView.heightAnchor.constraint(equalToConstant: 224)
+        let winLeading = videoShadowView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 120)
+        let winTop = videoShadowView.topAnchor.constraint(equalTo: view.topAnchor, constant: 180)
+        let winW = videoShadowView.widthAnchor.constraint(equalToConstant: 260)
+        let winH = videoShadowView.heightAnchor.constraint(equalToConstant: 146)
+        windowLeadingConstraint = winLeading
+        windowTopConstraint = winTop
         windowWidthConstraint = winW
         windowHeightConstraint = winH
 
-        windowConstraints = [
-            videoShadowView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            videoShadowView.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -14),
-            winW,
-            winH
-        ]
+        windowConstraints = [winLeading, winTop, winW, winH]
         fullscreenConstraints = [
             videoShadowView.topAnchor.constraint(equalTo: view.topAnchor),
             videoShadowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -268,28 +348,40 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             controlsView.bottomAnchor.constraint(equalTo: videoCardView.bottomAnchor)
         ])
         NSLayoutConstraint.activate(windowConstraints)
-        updateWindowCardSize()
+        updateWindowCardLayout()
     }
 
-    private func updateWindowCardSize(for targetSize: CGSize? = nil) {
+    private func updateWindowCardLayout(for targetSize: CGSize? = nil) {
         let boundsSize = targetSize ?? view.bounds.size
         guard boundsSize.width > 0, boundsSize.height > 0 else { return }
         let safeInsets = view.safeAreaInsets
-        let safeW = max(240, boundsSize.width - safeInsets.left - safeInsets.right)
-        let safeH = max(220, boundsSize.height - safeInsets.top - safeInsets.bottom)
-        let isLandscapeSize = boundsSize.width > boundsSize.height
-
-        let maxW = isLandscapeSize ? min(safeW - 64, 520) : (safeW - 24)
-        let maxH = isLandscapeSize ? (safeH - 36) : (safeH * 0.62)
-        var cardW = max(280, maxW)
-        var cardH = cardW / max(currentVideoAspectRatio, 0.56)
-        if cardH > maxH {
-            cardH = maxH
-            cardW = min(maxW, cardH * currentVideoAspectRatio)
+        let size = CustomPlayerWindowLayout.cardSize(
+            containerSize: boundsSize,
+            safeInsets: safeInsets,
+            aspectRatio: currentVideoAspectRatio
+        )
+        let origin: CGPoint
+        if hasUserDraggedWindow {
+            origin = CustomPlayerWindowLayout.clampedOrigin(
+                currentWindowOrigin,
+                containerSize: boundsSize,
+                safeInsets: safeInsets,
+                cardSize: size
+            )
+        } else {
+            origin = CustomPlayerWindowLayout.defaultOrigin(
+                containerSize: boundsSize,
+                safeInsets: safeInsets,
+                cardSize: size
+            )
         }
-        cardH = max(220, cardH)
-        windowWidthConstraint?.constant = round(cardW)
-        windowHeightConstraint?.constant = round(cardH)
+
+        currentWindowSize = size
+        currentWindowOrigin = origin
+        windowWidthConstraint?.constant = size.width
+        windowHeightConstraint?.constant = size.height
+        windowLeadingConstraint?.constant = origin.x
+        windowTopConstraint?.constant = origin.y
     }
 
     private func setFullscreen(_ fullscreen: Bool, animated: Bool = true) {
@@ -297,38 +389,57 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         isFullscreen = fullscreen
         controlsView.setSpeedPickerVisible(false, animated: false)
 
+        if let passView = view as? VideoPlayerPassThroughView {
+            passView.shouldPassThrough = !fullscreen
+        }
+        backdropView.isUserInteractionEnabled = fullscreen
+
         if fullscreen {
             NSLayoutConstraint.deactivate(windowConstraints)
             NSLayoutConstraint.activate(fullscreenConstraints)
+            let preferredMask: UIInterfaceOrientationMask? =
+                (CustomPlayerSettings.shared.autoRotateLandscape && currentItem.isLandscapePreferred && !didAutoRotateForCurrentItem)
+                ? .landscapeRight
+                : nil
+            if preferredMask != nil {
+                didAutoRotateForCurrentItem = true
+            }
+            CustomPlayerOrientationManager.setPlayerMode(true, preferredMask: preferredMask, in: self)
         } else {
             NSLayoutConstraint.deactivate(fullscreenConstraints)
-            updateWindowCardSize()
+            updateWindowCardLayout()
             NSLayoutConstraint.activate(windowConstraints)
+            CustomPlayerOrientationManager.setPlayerMode(false, in: self)
         }
 
         let apply = {
-            self.videoCardView.layer.cornerRadius = fullscreen ? 0 : 18
-            self.videoCardView.layer.borderWidth = fullscreen ? 0 : 0.5
-            self.videoShadowView.layer.shadowOpacity = fullscreen ? 0 : 0.55
-            self.backdropView.backgroundColor = fullscreen ? .black : UIColor.black.withAlphaComponent(0.58)
+            self.videoCardView.layer.cornerRadius = fullscreen ? 0 : 16
+            self.videoCardView.layer.borderWidth = fullscreen ? 0 : 0.75
+            self.videoShadowView.layer.shadowOpacity = fullscreen ? 0 : 0.42
+            self.backdropView.backgroundColor = fullscreen ? .black : .clear
             self.controlsView.applyLayoutMode(isFullscreen: fullscreen)
             self.view.layoutIfNeeded()
         }
 
         if animated {
-            UIView.animate(withDuration: 0.32, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.25, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+            UIView.animate(withDuration: 0.30, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.25, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
         } else {
             apply()
         }
 
+        refreshSystemChromeAppearance()
+        scheduleAutoHide()
+    }
+
+    private func refreshSystemChromeAppearance() {
         setNeedsStatusBarAppearanceUpdate()
         setNeedsUpdateOfHomeIndicatorAutoHidden()
-
-        if fullscreen && CustomPlayerSettings.shared.autoRotateLandscape && currentItem.isLandscapePreferred && !didAutoRotateForCurrentItem {
-            didAutoRotateForCurrentItem = true
-            CustomPlayerOrientationManager.requestOrientation(.landscapeRight, in: self)
+        parent?.setNeedsStatusBarAppearanceUpdate()
+        parent?.setNeedsUpdateOfHomeIndicatorAutoHidden()
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+            parent?.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
         }
-        scheduleAutoHide()
     }
 
     private func setupCallbacks() {
@@ -403,11 +514,18 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
+        contentPanGesture = pan
+
+        let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleWindowDragPan(_:)))
+        dragPan.maximumNumberOfTouches = 1
+        dragPan.delegate = self
+        windowDragPan = dragPan
 
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.35
         longPress.delegate = self
 
+        videoShadowView.addGestureRecognizer(dragPan)
         videoCardView.addGestureRecognizer(singleTap)
         videoCardView.addGestureRecognizer(doubleTap)
         videoCardView.addGestureRecognizer(pan)
@@ -708,7 +826,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                     if abs(ratio - self.currentVideoAspectRatio) > 0.08 {
                         self.currentVideoAspectRatio = ratio
                         if !self.isFullscreen && !self.isTransitioningOut {
-                            self.updateWindowCardSize()
+                            self.updateWindowCardLayout()
                             UIView.animate(withDuration: 0.25) {
                                 self.view.layoutIfNeeded()
                             }
@@ -970,9 +1088,38 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
+    private func removeSelfFromContainer(animated: Bool, completion: @escaping () -> Void) {
+        if parent != nil && presentingViewController == nil {
+            willMove(toParent: nil)
+            view.removeFromSuperview()
+            removeFromParent()
+            onDidClose?()
+            completion()
+            return
+        }
+        if let presenter = presentingViewController {
+            presenter.dismiss(animated: animated) { [weak self] in
+                self?.onDidClose?()
+                completion()
+            }
+        } else if parent != nil {
+            willMove(toParent: nil)
+            view.removeFromSuperview()
+            removeFromParent()
+            onDidClose?()
+            completion()
+        } else {
+            isTransitioningOut = false
+            dismiss(animated: animated) { [weak self] in
+                self?.onDidClose?()
+                completion()
+            }
+        }
+    }
+
     private func switchToAudioPlayer(targetItem: CustomPlayerMediaItem? = nil, animated: Bool = true) {
         guard !isTransitioningOut, let callback = onSwitchToAudioMode else { return }
-        if isBeingPresented || presentingViewController == nil {
+        if parent == nil && (isBeingPresented || presentingViewController == nil) {
             pendingAutoSwitchToAudio = true
             teardownPlayer()
             return
@@ -983,29 +1130,27 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let audioItem = baseItem.withMediaKind(.audio).withInitialTime(resumeTime)
         let list = candidates.map { $0.url == audioItem.url ? audioItem : $0 }
         teardownPlayer()
-        CustomPlayerOrientationManager.setPlayerMode(false, in: self)
+        if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
+            CustomPlayerOrientationManager.setPlayerMode(false, in: self)
+        }
 
         dismissMenusAndPresented { [weak self] in
             guard let self = self else { return }
             let finishDismiss = {
-                guard let presenter = self.presentingViewController else {
-                    self.isTransitioningOut = false
-                    callback(audioItem, list)
-                    return
-                }
-                presenter.dismiss(animated: false) {
+                self.removeSelfFromContainer(animated: false) {
                     callback(audioItem, list)
                 }
             }
 
             if animated {
-                let dropDistance = max(180, self.view.bounds.height * 0.44)
+                let targetY = self.view.bounds.height - self.videoShadowView.frame.midY - 64
+                let targetX = self.view.bounds.midX - self.videoShadowView.frame.midX
                 UIView.animate(
                     withDuration: 0.28,
                     delay: 0,
                     options: [.curveEaseIn, .beginFromCurrentState],
                     animations: {
-                        self.videoShadowView.transform = CGAffineTransform(translationX: 0, y: dropDistance).scaledBy(x: 0.26, y: 0.16)
+                        self.videoShadowView.transform = CGAffineTransform(translationX: targetX, y: max(120, targetY)).scaledBy(x: 0.26, y: 0.16)
                         self.videoShadowView.alpha = 0
                         self.backdropView.alpha = 0
                     },
@@ -1030,7 +1175,16 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             // Failsafe: never trap the user on the player screen even if an auto-switch was interrupted
             controlsView.moreButton.contextMenuInteraction?.dismissMenu()
             controlsView.sourceListButton.contextMenuInteraction?.dismissMenu()
-            presentingViewController?.dismiss(animated: true)
+            if parent != nil && presentingViewController == nil {
+                willMove(toParent: nil)
+                view.removeFromSuperview()
+                removeFromParent()
+                onDidClose?()
+            } else {
+                presentingViewController?.dismiss(animated: true) { [weak self] in
+                    self?.onDidClose?()
+                }
+            }
             return
         }
         isTransitioningOut = true
@@ -1038,16 +1192,29 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let finalTime = pendingSeekTarget ?? currentTime
         let syncCallback = CustomPlayerSettings.shared.syncProgressBack ? onCloseSyncTime : nil
         teardownPlayer()
-        CustomPlayerOrientationManager.setPlayerMode(false, in: self)
+        if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
+            CustomPlayerOrientationManager.setPlayerMode(false, in: self)
+        }
         dismissMenusAndPresented { [weak self] in
             guard let self = self else { return }
-            if let presenter = self.presentingViewController {
-                presenter.dismiss(animated: true) {
-                    syncCallback?(finalTime)
-                }
+            if self.parent != nil && self.presentingViewController == nil {
+                UIView.animate(
+                    withDuration: 0.20,
+                    delay: 0,
+                    options: [.curveEaseIn, .beginFromCurrentState],
+                    animations: {
+                        self.videoShadowView.alpha = 0
+                        self.videoShadowView.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
+                        self.backdropView.alpha = 0
+                    },
+                    completion: { _ in
+                        self.removeSelfFromContainer(animated: false) {
+                            syncCallback?(finalTime)
+                        }
+                    }
+                )
             } else {
-                self.isTransitioningOut = false
-                self.dismiss(animated: true) {
+                self.removeSelfFromContainer(animated: true) {
                     syncCallback?(finalTime)
                 }
             }
@@ -1357,13 +1524,90 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
+    @objc private func handleWindowDragPan(_ gesture: UIPanGestureRecognizer) {
+        guard !isFullscreen else { return }
+        let translation = gesture.translation(in: view)
+
+        switch gesture.state {
+        case .began:
+            windowDragStartOrigin = currentWindowOrigin
+            hasUserDraggedWindow = true
+            cancelAutoHide()
+
+        case .changed:
+            let nextOrigin = CGPoint(
+                x: windowDragStartOrigin.x + translation.x,
+                y: windowDragStartOrigin.y + translation.y
+            )
+            // Allow slight elastic resistance beyond edges while dragging
+            let clamped = CustomPlayerWindowLayout.clampedOrigin(
+                nextOrigin,
+                containerSize: view.bounds.size,
+                safeInsets: view.safeAreaInsets,
+                cardSize: currentWindowSize
+            )
+            currentWindowOrigin = nextOrigin
+            windowLeadingConstraint?.constant = round((nextOrigin.x - clamped.x) * 0.25 + clamped.x)
+            windowTopConstraint?.constant = round((nextOrigin.y - clamped.y) * 0.25 + clamped.y)
+            view.layoutIfNeeded()
+
+        case .ended, .cancelled, .failed:
+            let clamped = CustomPlayerWindowLayout.clampedOrigin(
+                currentWindowOrigin,
+                containerSize: view.bounds.size,
+                safeInsets: view.safeAreaInsets,
+                cardSize: currentWindowSize
+            )
+            currentWindowOrigin = clamped
+            windowLeadingConstraint?.constant = clamped.x
+            windowTopConstraint?.constant = clamped.y
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                usingSpringWithDamping: 0.85,
+                initialSpringVelocity: 0.3,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.view.layoutIfNeeded()
+            }
+            scheduleAutoHide()
+
+        default:
+            break
+        }
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === windowDragPan {
+            guard !isFullscreen else { return false }
+            if let touchedView = touch.view {
+                if touchedView is UIControl ||
+                   touchedView.isDescendant(of: controlsView.slider) ||
+                   touchedView.isDescendant(of: controlsView.speedPickerGlass) {
+                    return false
+                }
+                if touchedView.isDescendant(of: controlsView.topBar) ||
+                   touchedView.isDescendant(of: controlsView.bottomBar) {
+                    return true
+                }
+            }
+            let pt = touch.location(in: videoCardView)
+            return CustomPlayerWindowLayout.isPointInDragEdge(pt, bounds: videoCardView.bounds)
+        }
+
         if let touchedView = touch.view,
            touchedView is UIControl ||
            touchedView.isDescendant(of: controlsView.topBar) ||
            touchedView.isDescendant(of: controlsView.bottomBar) ||
            touchedView.isDescendant(of: controlsView.speedPickerGlass) {
             return false
+        }
+
+        if (gestureRecognizer === contentPanGesture || gestureRecognizer is UILongPressGestureRecognizer) && !isFullscreen {
+            let pt = touch.location(in: videoCardView)
+            if CustomPlayerWindowLayout.isPointInDragEdge(pt, bounds: videoCardView.bounds) {
+                return false
+            }
         }
         return true
     }
