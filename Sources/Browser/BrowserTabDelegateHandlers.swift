@@ -384,6 +384,7 @@ extension BrowserViewController {
         mgr.play(
             item: item,
             candidates: candidates,
+            ownerTabID: tab.id,
             cookieHeaderProvider: makeCookieHeaderProvider(for: tab)
         )
         presentCurrentAudioPlayerSheet(sourceTab: tab)
@@ -393,7 +394,12 @@ extension BrowserViewController {
         if presentedViewController is CustomAudioPlayerViewController {
             return
         }
-        let targetTab = sourceTab ?? activeTab
+        let mgr = AudioPlaybackManager.shared
+        guard mgr.currentItem != nil else {
+            return
+        }
+        let ownerTab = mgr.ownerTabID.flatMap { id in tabs.first(where: { $0.id == id }) }
+        let targetTab = sourceTab ?? ownerTab ?? activeTab
         let audioVC = CustomAudioPlayerViewController()
         audioVC.onSwitchToVideoMode = { [weak self, weak targetTab] videoItem, list in
             guard let self = self, let targetTab = targetTab else { return }
