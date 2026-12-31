@@ -1403,18 +1403,25 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertFalse(settings.autoRotateLandscape)
         XCTAssertFalse(settings.rememberProgress)
         XCTAssertEqual(settings.skipSeconds, 10)
-        XCTAssertEqual(settings.forwardBufferDuration, 30)
+        XCTAssertEqual(settings.forwardBufferDuration, 60)
         XCTAssertTrue(settings.shouldEnable(forHost: "video.example.com"))
 
-        settings.forwardBufferDuration = 45
-        XCTAssertEqual(settings.forwardBufferDuration, 45)
+        settings.forwardBufferDuration = 120
+        XCTAssertEqual(settings.forwardBufferDuration, 120)
         settings.forwardBufferDuration = 9999
         XCTAssertEqual(settings.forwardBufferDuration, CustomPlayerSettings.maxForwardBufferDuration)
         settings.forwardBufferDuration = 0
         XCTAssertEqual(settings.forwardBufferDuration, CustomPlayerSettings.defaultForwardBufferDuration)
+        XCTAssertEqual(CustomPlayerSettings.formatForwardBufferMinutes(60), "1 分钟")
+        XCTAssertEqual(CustomPlayerSettings.formatForwardBufferMinutes(30), "0.5 分钟")
+        XCTAssertEqual(CustomPlayerSettings.parseForwardBufferMinutes(" 2 "), 120)
+        XCTAssertEqual(CustomPlayerSettings.parseForwardBufferMinutes("0.5"), 30)
+        XCTAssertNil(CustomPlayerSettings.parseForwardBufferMinutes("0"))
+        XCTAssertNil(CustomPlayerSettings.parseForwardBufferMinutes("31"))
+        XCTAssertNil(CustomPlayerSettings.parseForwardBufferMinutes("abc"))
         XCTAssertEqual(CustomPlayerSettings.parseForwardBufferDuration(" 60 "), 60)
         XCTAssertNil(CustomPlayerSettings.parseForwardBufferDuration("0"))
-        XCTAssertNil(CustomPlayerSettings.parseForwardBufferDuration("601"))
+        XCTAssertNil(CustomPlayerSettings.parseForwardBufferDuration("1801"))
         XCTAssertNil(CustomPlayerSettings.parseForwardBufferDuration("abc"))
 
         DomainSettingsStore.shared.setBool(domain: "video.example.com", setting: "customPlayer", value: false)
