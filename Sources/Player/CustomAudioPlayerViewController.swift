@@ -1511,15 +1511,15 @@ final class CustomAudioPlayerViewController: UIViewController {
         nextButton.tintColor = primaryInk
 
         if isDark {
-            playPauseButton.backgroundColor = UIColor(red: 0.52, green: 0.55, blue: 0.60, alpha: 0.58)
+            playPauseButton.backgroundColor = UIColor(red: 0.22, green: 0.24, blue: 0.29, alpha: 0.78)
             playPauseButton.layer.borderWidth = 0.5
-            playPauseButton.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+            playPauseButton.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
             playPauseButton.tintColor = .white
             loadingIndicator.color = .white
         } else {
-            playPauseButton.backgroundColor = UIColor(red: 0.44, green: 0.47, blue: 0.52, alpha: 0.62)
+            playPauseButton.backgroundColor = UIColor(red: 0.20, green: 0.22, blue: 0.26, alpha: 0.80)
             playPauseButton.layer.borderWidth = 0.5
-            playPauseButton.layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor
+            playPauseButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
             playPauseButton.tintColor = .white
             loadingIndicator.color = .white
         }
