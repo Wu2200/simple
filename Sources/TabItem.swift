@@ -681,7 +681,6 @@ final class TabItem: NSObject {
         webView.stopLoading()
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
         AudioPlaybackManager.shared.stopIfOwned(by: id)
-        CustomVideoPlayerLifecycle.stopIfOwned(by: id)
         webView.evaluateJavaScript("""
         (function(){
             try {
@@ -728,7 +727,6 @@ final class TabItem: NSObject {
         if url != targetURL {
             AudioPlaybackManager.shared.clearSessionHistory(for: id)
             AudioPlaybackManager.shared.stopIfOwned(by: id)
-            CustomVideoPlayerLifecycle.stopIfOwned(by: id)
         }
         if isOnHome {
             if let existingWebURL = webView.url, existingWebURL.absoluteString != "about:blank" {
@@ -806,7 +804,6 @@ final class TabItem: NSObject {
         cancelReloadLivenessWatchdog()
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
         AudioPlaybackManager.shared.stopIfOwned(by: id)
-        CustomVideoPlayerLifecycle.stopIfOwned(by: id)
         NotificationCenter.default.removeObserver(self)
         delegate = nil
         detachAndTeardownWebView(webView, sendBlankAndPauseMedia: true)
