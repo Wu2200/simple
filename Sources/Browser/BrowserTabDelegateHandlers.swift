@@ -313,4 +313,47 @@ extension BrowserViewController {
 
         showFailureUI(for: tab)
     }
+
+    func tabRequestOpenCustomPlayer(_ tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem]) {
+        guard !tabs.isEmpty, tab.id == activeTab.id else {
+            return
+        }
+        if presentedViewController is CustomVideoPlayerViewController {
+            return
+        }
+
+        let cookieStore = tab.webView.configuration.websiteDataStore.httpCookieStore
+        let playerVC = CustomVideoPlayerViewController(
+            item: item,
+            candidates: candidates,
+            cookieHeaderProvider: { targetURL, completion in
+                cookieStore.getAllCookies { cookies in
+                    let host = targetURL.host?.lowercased() ?? ""
+                    let isSecure = targetURL.scheme?.lowercased() == "https"
+                    let path = targetURL.path.isEmpty ? "/" : targetURL.path
+                    let now = Date()
+                    let matching = cookies.filter { cookie in
+                        let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+                        guard !domain.isEmpty, (host == domain || host.hasSuffix("." + domain)) else { return false }
+                        if cookie.isSecure && !isSecure { return false }
+                        if let exp = cookie.expiresDate, exp <= now { return false }
+                        return path.hasPrefix(cookie.path.isEmpty ? "/" : cookie.path)
+                    }
+                    let header = matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                    completion(header.isEmpty ? nil : header)
+                }
+            }
+        )
+        playerVC.onCloseSyncTime = { [weak tab] time in
+            tab?.syncCustomPlayerTime(time)
+        }
+
+        if let presented = presentedViewController {
+            presented.dismiss(animated: false) { [weak self] in
+                self?.present(playerVC, animated: true)
+            }
+        } else {
+            present(playerVC, animated: true)
+        }
+    }
 }
