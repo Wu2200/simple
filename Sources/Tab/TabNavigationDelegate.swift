@@ -244,6 +244,7 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         hideReloadCover()
         if !isBlankDoc {
             hasCommittedCurrentPage = true
+            AudioPlaybackManager.shared.clearSessionHistory(for: id)
         }
         if !isDisplayingFailurePage, let currentURL = currentWebURL, !currentURL.absoluteString.contains("about:blank") {
             if previousURL != currentURL {
