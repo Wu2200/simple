@@ -121,6 +121,10 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var smoothedBytesPerSecond: Double = 0
     private var currentDuration: TimeInterval = 0
     private var currentTime: TimeInterval = 0
+    private var lastDisplayedSecond: Int = -1
+    private var lastBufferedProgress: Float = 0
+    private var isAppInBackground = false
+    private var lastVideoShadowBounds: CGRect = .zero
 
     private enum PanMode {
         case none
@@ -231,6 +235,21 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         if !isFullscreen && !isTransitioningOut {
             updateWindowCardLayout()
         }
+        updateVideoShadowPath()
+    }
+
+    private func updateVideoShadowPath() {
+        if isFullscreen {
+            if videoShadowView.layer.shadowPath != nil {
+                videoShadowView.layer.shadowPath = nil
+                lastVideoShadowBounds = .zero
+            }
+            return
+        }
+        let bounds = videoShadowView.bounds
+        guard bounds.width > 0, bounds.height > 0, bounds != lastVideoShadowBounds else { return }
+        lastVideoShadowBounds = bounds
+        videoShadowView.layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 16).cgPath
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -448,6 +467,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.controlsView.hideFloatingSeek(after: 0, animated: false)
             self.controlsView.applyLayoutMode(isFullscreen: fullscreen, forceVisible: fullscreen)
             self.view.layoutIfNeeded()
+            self.updateVideoShadowPath()
         }
 
         if animated {
@@ -483,6 +503,13 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
         controlsView.onCloseWindow = { [weak self] in
             self?.closePlayer()
+        }
+        controlsView.onControlsVisibilityChanged = { [weak self] visible in
+            guard let self = self else { return }
+            if visible {
+                self.syncVisiblePlaybackTimeUI(force: true)
+            }
+            self.updateNetworkSpeedSamplingState()
         }
         controlsView.onTogglePlay = { [weak self] in
             self?.togglePlayPause()
@@ -573,6 +600,12 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self,
             selector: #selector(handleAppDidEnterBackground),
             name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
         NotificationCenter.default.addObserver(
@@ -698,9 +731,16 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     @objc private func handleAppDidEnterBackground() {
+        isAppInBackground = true
+        updateNetworkSpeedSamplingState()
         if !userRequestedPiP {
             destroyPiPController()
         }
+    }
+
+    @objc private func handleAppDidBecomeActive() {
+        isAppInBackground = false
+        updateNetworkSpeedSamplingState()
     }
 
     @objc private func handleSettingsUpdated() {
@@ -733,6 +773,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         lastSampledBytesTransferred = 0
         lastSpeedSampleTimestamp = 0
         smoothedBytesPerSecond = 0
+        lastDisplayedSecond = -1
+        lastBufferedProgress = 0
 
         seekFallbackWorkItem?.cancel()
         seekFallbackWorkItem = nil
@@ -827,6 +869,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         let avItem = AVPlayerItem(asset: asset)
         avItem.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
+        // Keep resolution/bitrate uncapped for highest available quality; avoid paused live-stream churn
+        avItem.canUseNetworkResourcesForLiveStreamingWhilePaused = false
         let avPlayer = AVPlayer(playerItem: avItem)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
 
@@ -836,27 +880,70 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         setupPiP()
         bindObservers(player: avPlayer, item: avItem)
-        startNetworkSpeedSampling()
+        resetNetworkSpeedCounters()
+        updateNetworkSpeedSamplingState()
         avPlayer.playImmediately(atRate: currentRate)
     }
 
-    private func startNetworkSpeedSampling() {
-        networkSpeedTimer?.invalidate()
+    private func resetNetworkSpeedCounters() {
         lastSampledBytesTransferred = 0
         lastSpeedSampleTimestamp = CACurrentMediaTime()
         smoothedBytesPerSecond = 0
-
         guard !currentItem.url.isFileURL else {
             controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: true)
             return
         }
         controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: false)
+    }
 
-        let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in
-            self?.sampleNetworkSpeed()
+    private func updateNetworkSpeedSamplingState() {
+        let isBuffering = player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        let shouldRun = playerItem != nil
+            && !isTransitioningOut
+            && !isAppInBackground
+            && !currentItem.url.isFileURL
+            && controlsView.areControlsVisible
+            && (isPlaying || isBuffering)
+
+        if shouldRun {
+            if networkSpeedTimer == nil {
+                lastSpeedSampleTimestamp = CACurrentMediaTime()
+                lastSampledBytesTransferred = currentAccessLogTotalBytes()
+                let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in
+                    self?.sampleNetworkSpeed()
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                networkSpeedTimer = timer
+            }
+        } else {
+            networkSpeedTimer?.invalidate()
+            networkSpeedTimer = nil
         }
-        RunLoop.main.add(timer, forMode: .common)
-        networkSpeedTimer = timer
+    }
+
+    private func currentAccessLogTotalBytes() -> Int64 {
+        guard let events = playerItem?.accessLog()?.events else { return 0 }
+        var totalBytes: Int64 = 0
+        for event in events where event.numberOfBytesTransferred > 0 {
+            totalBytes += event.numberOfBytesTransferred
+        }
+        return totalBytes
+    }
+
+    private func syncVisiblePlaybackTimeUI(force: Bool = false) {
+        guard controlsView.areControlsVisible else { return }
+        let sec = max(0, currentTime)
+        let wholeSec = Int(sec)
+        if force || wholeSec != lastDisplayedSecond {
+            lastDisplayedSecond = wholeSec
+            controlsView.currentTimeLabel.text = CustomPlayerMediaItem.formatTime(sec)
+        }
+        if currentDuration > 0 {
+            controlsView.slider.value = Float(min(max(sec / currentDuration, 0), 1))
+            if force {
+                controlsView.slider.bufferedValue = lastBufferedProgress
+            }
+        }
     }
 
     private func sampleNetworkSpeed() {
@@ -1019,7 +1106,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 guard let rangeValue = item.loadedTimeRanges.first?.timeRangeValue else { return }
                 let end = rangeValue.start.seconds + rangeValue.duration.seconds
                 if end.isFinite && end >= 0 {
-                    self.controlsView.slider.bufferedValue = Float(min(max(end / self.currentDuration, 0), 1))
+                    let progress = Float(min(max(end / self.currentDuration, 0), 1))
+                    self.lastBufferedProgress = progress
+                    if self.controlsView.areControlsVisible {
+                        self.controlsView.slider.bufferedValue = progress
+                    }
                 }
             }
         }
@@ -1040,6 +1131,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                     }
                 }
                 self.controlsView.updatePlayingState(isPlaying: playing, isBuffering: buffering)
+                self.updateNetworkSpeedSamplingState()
             }
         }
 
@@ -1061,10 +1153,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             }
 
             self.currentTime = sec
-            self.controlsView.currentTimeLabel.text = CustomPlayerMediaItem.formatTime(sec)
-            if self.currentDuration > 0 {
-                self.controlsView.slider.value = Float(min(max(sec / self.currentDuration, 0), 1))
-            }
+            self.syncVisiblePlaybackTimeUI()
         }
     }
 
