@@ -1412,6 +1412,36 @@ final class SimpleBrowserTests: XCTestCase {
         let scriptSource = CustomPlayerScript.makeUserScriptSource(interceptFullscreen: true, showFloatingButton: true)
         XCTAssertTrue(scriptSource.contains("PlayerBridge"))
         XCTAssertTrue(scriptSource.contains("webkitEnterFullscreen"))
+        XCTAssertTrue(scriptSource.contains("AUDIO_EXT_RE"))
         XCTAssertTrue(CustomPlayerScript.manualScanScriptSource.contains("__simple_player_manual_scan__"))
+    }
+
+    func testCustomPlayerAudioVsVideoDetectionAndMetadata() {
+        let pageURL = URL(string: "https://podcast.example.com/episode/9")!
+        let audioDict: [String: Any] = [
+            "url": "/stream/episode9.mp3?token=xyz",
+            "title": "第 9 期播客",
+            "artist": "主播 A",
+            "tagName": "AUDIO",
+            "duration": 1800
+        ]
+        let audioItem = CustomPlayerMediaItem.parse(from: audioDict, fallbackPageURL: pageURL)
+        XCTAssertNotNil(audioItem)
+        XCTAssertTrue(audioItem?.isAudioOnly ?? false)
+        XCTAssertEqual(audioItem?.mediaKind, .audio)
+        XCTAssertEqual(audioItem?.formatBadgeText, "MP3")
+        XCTAssertEqual(audioItem?.artist, "主播 A")
+        XCTAssertFalse(audioItem?.isLandscapePreferred ?? true)
+
+        let m4aURL = URL(string: "https://cdn.example.com/track.m4a")!
+        XCTAssertEqual(CustomPlayerMediaItem.detectMediaKind(url: m4aURL), .audio)
+
+        let mp4URL = URL(string: "https://cdn.example.com/movie.mp4")!
+        XCTAssertEqual(CustomPlayerMediaItem.detectMediaKind(url: mp4URL, width: 1280, height: 720), .video)
+        XCTAssertEqual(CustomPlayerMediaItem.detectMediaKind(url: mp4URL, mimeType: "audio/mp4"), .audio)
+
+        let switched = audioItem!.withMediaKind(.video)
+        XCTAssertFalse(switched.isAudioOnly)
+        XCTAssertEqual(switched.withInitialTime(95).initialTime, 95)
     }
 }
