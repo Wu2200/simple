@@ -537,7 +537,7 @@ final class FloatingSeekProgressView: UIView {
 
         deltaPill.layer.cornerRadius = deltaPill.bounds.height / 2
 
-        let trackH: CGFloat = isCompactMode ? 4.5 : 6.5
+        let trackH: CGFloat = isCompactMode ? 3.0 : 4.0
         let inset: CGFloat = 8
         let usableW = max(1, trackContainer.bounds.width - inset * 2)
         let centerY = trackContainer.bounds.height / 2
@@ -552,14 +552,14 @@ final class FloatingSeekProgressView: UIView {
         playedView.frame = CGRect(x: inset, y: centerY - trackH / 2, width: playedW, height: trackH)
         playedView.layer.cornerRadius = trackH / 2
 
-        let tickH: CGFloat = isCompactMode ? 9 : 11
+        let tickH: CGFloat = isCompactMode ? 7.5 : 9.0
         let tickX = inset + usableW * CGFloat(startProgress)
         originTickView.frame = CGRect(x: tickX - 0.75, y: centerY - tickH / 2, width: 1.5, height: tickH)
         originTickView.layer.cornerRadius = 0.75
         originTickView.isHidden = abs(currentProgress - startProgress) < 0.008
 
         let thumbX = inset + usableW * CGFloat(currentProgress)
-        let thumbSize: CGFloat = isCompactMode ? 10 : 12
+        let thumbSize: CGFloat = isCompactMode ? 9.0 : 11.0
         thumbView.frame = CGRect(x: thumbX - thumbSize / 2, y: centerY - thumbSize / 2, width: thumbSize, height: thumbSize)
         thumbView.layer.cornerRadius = thumbSize / 2
 
