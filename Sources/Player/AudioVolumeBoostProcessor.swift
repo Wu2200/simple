@@ -113,6 +113,7 @@ final class AudioVolumeBoostProcessor {
     }
 
     func attach(to item: AVPlayerItem) {
+        if item.audioMix != nil { return }
         guard let tap = makeTap() else { return }
         item.asset.loadValuesAsynchronously(forKeys: ["tracks"]) { [weak item] in
             guard let currentItem = item else { return }
@@ -130,6 +131,7 @@ final class AudioVolumeBoostProcessor {
             audioMix.inputParameters = params
 
             DispatchQueue.main.async {
+                guard currentItem.audioMix == nil else { return }
                 currentItem.audioMix = audioMix
             }
         }
