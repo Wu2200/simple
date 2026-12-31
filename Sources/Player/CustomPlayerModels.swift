@@ -543,6 +543,58 @@ struct CustomPlayerMediaItem: Equatable {
         if shortEdge >= 700 || (longEdge >= 1260 && shortEdge >= 520) { return "720P" }
         return "\(shortEdge)P"
     }
+
+    static func preferredSeekToleranceSeconds(
+        isHLS: Bool,
+        isLocal: Bool,
+        presentationSize: CGSize
+    ) -> TimeInterval {
+        if isLocal { return 0 }
+        let isUHD = formatResolution(size: presentationSize) == "4K"
+        if isHLS { return isUHD ? 0.5 : 0.2 }
+        if isUHD { return 0.5 }
+        return 0
+    }
+
+    static func memoryPressureBufferCap(
+        configuredSeconds: TimeInterval,
+        presentationSize: CGSize
+    ) -> TimeInterval {
+        let safeConfigured = max(configuredSeconds, CustomPlayerSettings.minForwardBufferDuration)
+        switch formatResolution(size: presentationSize) {
+        case "4K":
+            return min(safeConfigured, 12.0)
+        case "2K":
+            return min(safeConfigured, 18.0)
+        default:
+            return min(safeConfigured, 25.0)
+        }
+    }
+
+    static func isRecoverableDecoderErrorCode(_ code: Int) -> Bool {
+        switch code {
+        case -11819, // AVErrorMediaServicesWereReset
+             -11847, // AVErrorDecodeFailed
+             -12902, // kVTInvalidSessionErr
+             -12903, // kVTAllocationFailedErr
+             -12909, // kVTVideoDecoderBadDataErr
+             -12911, // kVTVideoDecoderMalfunctionErr
+             -12918: // kVTVideoDecoderReferenceMissingErr
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func formatErrorLogHint(statusCode: Int, domain: String?) -> String? {
+        if statusCode > 0 {
+            return "HTTP \(statusCode)"
+        }
+        if let domain = domain, !domain.isEmpty {
+            return domain
+        }
+        return nil
+    }
 }
 
 final class CustomPlayerSettings {
