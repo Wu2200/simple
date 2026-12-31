@@ -329,6 +329,20 @@ struct CustomPlayerMediaItem: Equatable {
         }
         return String(format: "%.2f MB/s", mbPerSec)
     }
+
+    static func formatResolution(size: CGSize) -> String {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+            return ""
+        }
+        let shortEdge = Int(min(size.width, size.height).rounded())
+        let longEdge = Int(max(size.width, size.height).rounded())
+        guard shortEdge >= 144 else { return "" }
+        if shortEdge >= 2100 || longEdge >= 3800 { return "4K" }
+        if shortEdge >= 1400 || longEdge >= 2500 { return "2K" }
+        if shortEdge >= 1000 || longEdge >= 1900 { return "1080P" }
+        if shortEdge >= 700 || longEdge >= 1260 { return "720P" }
+        return "\(shortEdge)P"
+    }
 }
 
 final class CustomPlayerSettings {
