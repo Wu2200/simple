@@ -1089,7 +1089,19 @@ extension TabItem {
 
                 try {
                     \(escapedCode)
-                } catch(e) {}
+                } catch(e) {
+                    try {
+                        if (window.__simple_debug_probe__ && window.__simple_debug_probe__.active &&
+                            window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.DebugBridge) {
+                            var __sbErrMsg = (e && e.message) ? e.message : String(e);
+                            window.webkit.messageHandlers.DebugBridge.postMessage({
+                                kind: 'userscript',
+                                level: 'error',
+                                message: '[' + scriptName + '] ' + __sbErrMsg
+                            });
+                        }
+                    } catch(_) {}
+                }
             };
 
             var __runAt = \(runAtLiteral);
