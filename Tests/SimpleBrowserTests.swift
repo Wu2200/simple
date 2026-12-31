@@ -1631,4 +1631,23 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(mgr.sessionHistory.map(\.url), [track2.url])
         mgr.stop()
     }
+
+    func testAudioVolumeBoostProcessorGainAndSoftLimiter() {
+        XCTAssertEqual(AudioVolumeBoostProcessor.clampedMultiplier(0.2), 1.0)
+        XCTAssertEqual(AudioVolumeBoostProcessor.clampedMultiplier(12.0), 8.0)
+        XCTAssertEqual(AudioVolumeBoostProcessor.clampedMultiplier(.nan), 1.0)
+        XCTAssertEqual(AudioVolumeBoostProcessor.formatMultiplier(2.0), "2×")
+        XCTAssertEqual(AudioVolumeBoostProcessor.formatMultiplier(8.0), "8×")
+        XCTAssertEqual(AudioVolumeBoostProcessor.decibelString(for: 1.0), "0 dB")
+        XCTAssertEqual(AudioVolumeBoostProcessor.decibelString(for: 2.0), "+6.0 dB")
+
+        // Below threshold passes linearly; high boost is soft-limited strictly within [-1, 1]
+        XCTAssertEqual(AudioVolumeBoostProcessor.applyGainAndSoftLimit(0.2, boost: 2.0), 0.4, accuracy: 0.0001)
+        let boostedPos = AudioVolumeBoostProcessor.applyGainAndSoftLimit(0.5, boost: 8.0)
+        let boostedNeg = AudioVolumeBoostProcessor.applyGainAndSoftLimit(-0.5, boost: 8.0)
+        XCTAssertGreaterThan(boostedPos, 0.95)
+        XCTAssertLessThanOrEqual(boostedPos, 1.0)
+        XCTAssertLessThan(boostedNeg, -0.95)
+        XCTAssertGreaterThanOrEqual(boostedNeg, -1.0)
+    }
 }
