@@ -292,6 +292,7 @@ final class CustomPlayerControlsView: UIView {
     var onClose: (() -> Void)?
     var onTogglePlay: (() -> Void)?
     var onTogglePiP: (() -> Void)?
+    var onToggleFullscreen: (() -> Void)?
     var onRetry: (() -> Void)?
     var onSelectRate: ((Float) -> Void)?
     var onToggleSpeedPicker: ((Bool) -> Void)?
@@ -321,8 +322,23 @@ final class CustomPlayerControlsView: UIView {
     let speedButton = UIButton(type: .system)
     private let sourceGlass = PlayerGlassCapsuleView()
     let sourceListButton = UIButton(type: .system)
+    private let fullscreenGlass = PlayerGlassCapsuleView()
+    let fullscreenButton = UIButton(type: .system)
 
-    // Floating horizontal speed picker (never covers speedButton in landscape or portrait)
+    // Dynamic layout constraints for small-window vs fullscreen chrome
+    private var topLeadingConstraint: NSLayoutConstraint?
+    private var topTrailingConstraint: NSLayoutConstraint?
+    private var topInsetConstraint: NSLayoutConstraint?
+    private var topBottomConstraint: NSLayoutConstraint?
+    private var progressLeadingConstraint: NSLayoutConstraint?
+    private var progressTrailingConstraint: NSLayoutConstraint?
+    private var controlsLeadingConstraint: NSLayoutConstraint?
+    private var controlsTrailingConstraint: NSLayoutConstraint?
+    private var controlsBottomConstraint: NSLayoutConstraint?
+    private var hudTopConstraint: NSLayoutConstraint?
+    private var speedBoostTopConstraint: NSLayoutConstraint?
+
+    // Floating horizontal speed picker (never covers speedButton in landscape, portrait, or window mode)
     let speedPickerGlass = PlayerGlassCapsuleView()
     private let speedPickerStack = UIStackView()
     private var speedOptionButtons: [(rate: Float, button: UIButton)] = []
@@ -418,7 +434,7 @@ final class CustomPlayerControlsView: UIView {
         addSubview(topBar)
 
         closeGlass.translatesAutoresizingMaskIntoConstraints = false
-        styleIconButton(closeButton, symbolName: "chevron.left", pointSize: 16, weight: .bold)
+        styleIconButton(closeButton, symbolName: "xmark", pointSize: 14, weight: .bold)
         closeButton.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
         closeGlass.contentView.addSubview(closeButton)
 
@@ -461,39 +477,48 @@ final class CustomPlayerControlsView: UIView {
         topBar.addSubview(titleStack)
         topBar.addSubview(topActionsGlass)
 
+        let topLeading = closeGlass.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 12)
+        let topTrailing = topActionsGlass.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -12)
+        let topInset = closeGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 10)
+        let topBottom = closeGlass.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -10)
+        topLeadingConstraint = topLeading
+        topTrailingConstraint = topTrailing
+        topInsetConstraint = topInset
+        topBottomConstraint = topBottom
+
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: topAnchor),
             topBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            closeGlass.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            closeGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 16),
-            closeGlass.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -14),
-            closeGlass.widthAnchor.constraint(equalToConstant: 38),
-            closeGlass.heightAnchor.constraint(equalToConstant: 38),
+            topLeading,
+            topInset,
+            topBottom,
+            closeGlass.widthAnchor.constraint(equalToConstant: 36),
+            closeGlass.heightAnchor.constraint(equalToConstant: 36),
 
             closeButton.topAnchor.constraint(equalTo: closeGlass.contentView.topAnchor),
             closeButton.bottomAnchor.constraint(equalTo: closeGlass.contentView.bottomAnchor),
             closeButton.leadingAnchor.constraint(equalTo: closeGlass.contentView.leadingAnchor),
             closeButton.trailingAnchor.constraint(equalTo: closeGlass.contentView.trailingAnchor),
 
-            titleStack.leadingAnchor.constraint(equalTo: closeGlass.trailingAnchor, constant: 14),
+            titleStack.leadingAnchor.constraint(equalTo: closeGlass.trailingAnchor, constant: 10),
             titleStack.centerYAnchor.constraint(equalTo: closeGlass.centerYAnchor),
-            titleStack.trailingAnchor.constraint(lessThanOrEqualTo: topActionsGlass.leadingAnchor, constant: -12),
+            titleStack.trailingAnchor.constraint(lessThanOrEqualTo: topActionsGlass.leadingAnchor, constant: -10),
 
-            topActionsGlass.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            topTrailing,
             topActionsGlass.centerYAnchor.constraint(equalTo: closeGlass.centerYAnchor),
-            topActionsGlass.heightAnchor.constraint(equalToConstant: 38),
+            topActionsGlass.heightAnchor.constraint(equalToConstant: 36),
 
-            rightStack.leadingAnchor.constraint(equalTo: topActionsGlass.contentView.leadingAnchor, constant: 6),
-            rightStack.trailingAnchor.constraint(equalTo: topActionsGlass.contentView.trailingAnchor, constant: -6),
+            rightStack.leadingAnchor.constraint(equalTo: topActionsGlass.contentView.leadingAnchor, constant: 5),
+            rightStack.trailingAnchor.constraint(equalTo: topActionsGlass.contentView.trailingAnchor, constant: -5),
             rightStack.topAnchor.constraint(equalTo: topActionsGlass.contentView.topAnchor),
             rightStack.bottomAnchor.constraint(equalTo: topActionsGlass.contentView.bottomAnchor),
 
-            pipButton.widthAnchor.constraint(equalToConstant: 34),
-            pipButton.heightAnchor.constraint(equalToConstant: 34),
-            moreButton.widthAnchor.constraint(equalToConstant: 34),
-            moreButton.heightAnchor.constraint(equalToConstant: 34)
+            pipButton.widthAnchor.constraint(equalToConstant: 32),
+            pipButton.heightAnchor.constraint(equalToConstant: 32),
+            moreButton.widthAnchor.constraint(equalToConstant: 32),
+            moreButton.heightAnchor.constraint(equalToConstant: 32)
         ])
     }
 
@@ -502,6 +527,7 @@ final class CustomPlayerControlsView: UIView {
         addSubview(bottomBar)
 
         playGlass.translatesAutoresizingMaskIntoConstraints = false
+        playGlass.contentView.backgroundColor = UIColor(red: 0.52, green: 0.55, blue: 0.60, alpha: 0.36)
         styleIconButton(playPauseButton, symbolName: "pause.fill", pointSize: 17, weight: .bold)
         playPauseButton.addAction(UIAction { [weak self] _ in self?.onTogglePlay?() }, for: .touchUpInside)
         playGlass.contentView.addSubview(playPauseButton)
@@ -511,7 +537,7 @@ final class CustomPlayerControlsView: UIView {
         speedButton.setTitle("1.0×", for: .normal)
         speedButton.setTitleColor(.white, for: .normal)
         speedButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
-        speedButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 13, bottom: 0, right: 13)
+        speedButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         speedButton.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             self.setSpeedPickerVisible(!self.isSpeedPickerVisible, animated: true)
@@ -525,14 +551,19 @@ final class CustomPlayerControlsView: UIView {
         sourceListButton.setTitle("选集", for: .normal)
         sourceListButton.setTitleColor(.white, for: .normal)
         sourceListButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        sourceListButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 13, bottom: 0, right: 13)
+        sourceListButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         sourceListButton.showsMenuAsPrimaryAction = true
         sourceGlass.contentView.addSubview(sourceListButton)
 
-        let rightStack = UIStackView(arrangedSubviews: [sourceGlass, speedGlass])
+        fullscreenGlass.translatesAutoresizingMaskIntoConstraints = false
+        styleIconButton(fullscreenButton, symbolName: "arrow.up.left.and.arrow.down.right", pointSize: 14, weight: .semibold)
+        fullscreenButton.addAction(UIAction { [weak self] _ in self?.onToggleFullscreen?() }, for: .touchUpInside)
+        fullscreenGlass.contentView.addSubview(fullscreenButton)
+
+        let rightStack = UIStackView(arrangedSubviews: [sourceGlass, speedGlass, fullscreenGlass])
         rightStack.axis = .horizontal
         rightStack.alignment = .center
-        rightStack.spacing = 10
+        rightStack.spacing = 8
 
         let controlsRow = UIStackView(arrangedSubviews: [playGlass, UIView(), rightStack])
         controlsRow.translatesAutoresizingMaskIntoConstraints = false
@@ -562,31 +593,42 @@ final class CustomPlayerControlsView: UIView {
         progressRow.translatesAutoresizingMaskIntoConstraints = false
         progressRow.axis = .horizontal
         progressRow.alignment = .center
-        progressRow.spacing = 12
+        progressRow.spacing = 10
 
         bottomBar.addSubview(progressRow)
         bottomBar.addSubview(controlsRow)
+
+        let progLeading = progressRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 12)
+        let progTrailing = progressRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -12)
+        let ctrlLeading = controlsRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 12)
+        let ctrlTrailing = controlsRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -12)
+        let ctrlBottom = controlsRow.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -10)
+        progressLeadingConstraint = progLeading
+        progressTrailingConstraint = progTrailing
+        controlsLeadingConstraint = ctrlLeading
+        controlsTrailingConstraint = ctrlTrailing
+        controlsBottomConstraint = ctrlBottom
 
         NSLayoutConstraint.activate([
             bottomBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: trailingAnchor),
             bottomBar.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            progressRow.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 16),
-            progressRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            progressRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            progressRow.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 14),
+            progLeading,
+            progTrailing,
 
             controlsRow.topAnchor.constraint(equalTo: progressRow.bottomAnchor, constant: 4),
-            controlsRow.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            controlsRow.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
-            controlsRow.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -2),
+            ctrlLeading,
+            ctrlTrailing,
+            ctrlBottom,
 
             slider.heightAnchor.constraint(equalToConstant: 24),
-            currentTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
-            durationLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
+            currentTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 40),
+            durationLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 40),
 
-            playGlass.widthAnchor.constraint(equalToConstant: 42),
-            playGlass.heightAnchor.constraint(equalToConstant: 42),
+            playGlass.widthAnchor.constraint(equalToConstant: 40),
+            playGlass.heightAnchor.constraint(equalToConstant: 40),
             playPauseButton.topAnchor.constraint(equalTo: playGlass.contentView.topAnchor),
             playPauseButton.bottomAnchor.constraint(equalTo: playGlass.contentView.bottomAnchor),
             playPauseButton.leadingAnchor.constraint(equalTo: playGlass.contentView.leadingAnchor),
@@ -602,7 +644,14 @@ final class CustomPlayerControlsView: UIView {
             speedButton.topAnchor.constraint(equalTo: speedGlass.contentView.topAnchor),
             speedButton.bottomAnchor.constraint(equalTo: speedGlass.contentView.bottomAnchor),
             speedButton.leadingAnchor.constraint(equalTo: speedGlass.contentView.leadingAnchor),
-            speedButton.trailingAnchor.constraint(equalTo: speedGlass.contentView.trailingAnchor)
+            speedButton.trailingAnchor.constraint(equalTo: speedGlass.contentView.trailingAnchor),
+
+            fullscreenGlass.widthAnchor.constraint(equalToConstant: 36),
+            fullscreenGlass.heightAnchor.constraint(equalToConstant: 36),
+            fullscreenButton.topAnchor.constraint(equalTo: fullscreenGlass.contentView.topAnchor),
+            fullscreenButton.bottomAnchor.constraint(equalTo: fullscreenGlass.contentView.bottomAnchor),
+            fullscreenButton.leadingAnchor.constraint(equalTo: fullscreenGlass.contentView.leadingAnchor),
+            fullscreenButton.trailingAnchor.constraint(equalTo: fullscreenGlass.contentView.trailingAnchor)
         ])
     }
 
@@ -623,8 +672,8 @@ final class CustomPlayerControlsView: UIView {
             let btn = UIButton(type: .system)
             btn.translatesAutoresizingMaskIntoConstraints = false
             btn.setTitle(Self.formatRateText(rate), for: .normal)
-            btn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
-            btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 7, bottom: 0, right: 7)
+            btn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 5.5, bottom: 0, right: 5.5)
             btn.setContentHuggingPriority(.required, for: .horizontal)
             btn.setContentCompressionResistancePriority(.required, for: .horizontal)
             btn.layer.cornerRadius = 15
@@ -702,6 +751,7 @@ final class CustomPlayerControlsView: UIView {
         addSubview(loadingIndicator)
 
         centerPlayGlass.translatesAutoresizingMaskIntoConstraints = false
+        centerPlayGlass.contentView.backgroundColor = UIColor(red: 0.52, green: 0.55, blue: 0.60, alpha: 0.36)
         centerPlayGlass.isHidden = true
         styleIconButton(centerPlayButton, symbolName: "play.fill", pointSize: 24, weight: .bold)
         centerPlayButton.addAction(UIAction { [weak self] _ in self?.onTogglePlay?() }, for: .touchUpInside)
@@ -740,20 +790,22 @@ final class CustomPlayerControlsView: UIView {
         hudStack.spacing = 10
         hudGlass.contentView.addSubview(hudStack)
 
+        let hudTop = hudGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 52)
+        hudTopConstraint = hudTop
         NSLayoutConstraint.activate([
             loadingIndicator.centerXAnchor.constraint(equalTo: centerXAnchor),
             loadingIndicator.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             centerPlayGlass.centerXAnchor.constraint(equalTo: centerXAnchor),
             centerPlayGlass.centerYAnchor.constraint(equalTo: centerYAnchor),
-            centerPlayGlass.widthAnchor.constraint(equalToConstant: 66),
-            centerPlayGlass.heightAnchor.constraint(equalToConstant: 66),
+            centerPlayGlass.widthAnchor.constraint(equalToConstant: 62),
+            centerPlayGlass.heightAnchor.constraint(equalToConstant: 62),
             centerPlayButton.topAnchor.constraint(equalTo: centerPlayGlass.contentView.topAnchor),
             centerPlayButton.bottomAnchor.constraint(equalTo: centerPlayGlass.contentView.bottomAnchor),
             centerPlayButton.leadingAnchor.constraint(equalTo: centerPlayGlass.contentView.leadingAnchor),
             centerPlayButton.trailingAnchor.constraint(equalTo: centerPlayGlass.contentView.trailingAnchor),
 
-            hudGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 66),
+            hudTop,
             hudGlass.centerXAnchor.constraint(equalTo: centerXAnchor),
             hudGlass.heightAnchor.constraint(equalToConstant: 36),
 
@@ -809,8 +861,10 @@ final class CustomPlayerControlsView: UIView {
         speedBoostGlass.contentView.addSubview(speedBoostLabel)
         addSubview(speedBoostGlass)
 
+        let boostTop = speedBoostGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 52)
+        speedBoostTopConstraint = boostTop
         NSLayoutConstraint.activate([
-            speedBoostGlass.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 66),
+            boostTop,
             speedBoostGlass.centerXAnchor.constraint(equalTo: centerXAnchor),
             speedBoostGlass.heightAnchor.constraint(equalToConstant: 32),
 
@@ -931,6 +985,32 @@ final class CustomPlayerControlsView: UIView {
             entry.button.backgroundColor = isSelected ? .white : .clear
             entry.button.setTitleColor(isSelected ? darkInk : UIColor.white.withAlphaComponent(0.88), for: .normal)
         }
+    }
+
+    func applyLayoutMode(isFullscreen: Bool) {
+        let hMargin: CGFloat = isFullscreen ? 24 : 12
+        topLeadingConstraint?.constant = hMargin
+        topTrailingConstraint?.constant = -hMargin
+        topInsetConstraint?.constant = isFullscreen ? 16 : 10
+        topBottomConstraint?.constant = isFullscreen ? -14 : -10
+        progressLeadingConstraint?.constant = hMargin
+        progressTrailingConstraint?.constant = -hMargin
+        controlsLeadingConstraint?.constant = hMargin
+        controlsTrailingConstraint?.constant = -hMargin
+        controlsBottomConstraint?.constant = isFullscreen ? -2 : -10
+        hudTopConstraint?.constant = isFullscreen ? 66 : 52
+        speedBoostTopConstraint?.constant = isFullscreen ? 66 : 52
+
+        let fsSymbol = isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        fullscreenButton.setImage(
+            UIImage(systemName: fsSymbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)),
+            for: .normal
+        )
+        let closeSymbol = isFullscreen ? "chevron.left" : "xmark"
+        closeButton.setImage(
+            UIImage(systemName: closeSymbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: isFullscreen ? 16 : 14, weight: .bold)),
+            for: .normal
+        )
     }
 
     func updatePiPIcon(isActive: Bool) {
