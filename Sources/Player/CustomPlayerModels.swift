@@ -1011,6 +1011,10 @@ enum CustomPlayerScript {
             var overlayHost = null;
             var overlayBtn = null;
             var overlayStateKey = '';
+            var seenMediaUrls = {};
+            var lastDetectedUrls = [];
+            var lastRenderedCount = 0;
+            var lastRenderedIsAudio = false;
             var updateRaf = null;
             var pollTimer = null;
             var lastAutoOpenTime = 0;
@@ -1419,12 +1423,16 @@ enum CustomPlayerScript {
                     '.sb-btn.sb-detected{padding:0 12px 0 13px;background:rgba(42,46,54,0.78);' +
                     'border:1px solid rgba(255,255,255,0.34);color:#fff;' +
                     'backdrop-filter:blur(24px) saturate(165%);-webkit-backdrop-filter:blur(24px) saturate(165%);' +
-                    'box-shadow:0 10px 28px rgba(0,0,0,0.38),0 0 0 1px rgba(52,199,89,0.26);}' +
+                    'box-shadow:0 10px 28px rgba(0,0,0,0.38);}' +
+                    '.sb-btn.sb-detected.sb-has-new{box-shadow:0 10px 28px rgba(0,0,0,0.38),0 0 0 1px rgba(52,199,89,0.28);}' +
                     '.sb-btn:active{transform:scale(0.93);}' +
                     '.sb-icon-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;}' +
                     '.sb-icon{width:17px;height:17px;display:block;fill:currentColor;}' +
                     '.sb-dot{position:absolute;top:-2px;right:-3px;width:8px;height:8px;border-radius:50%;' +
-                    'background:#34C759;box-shadow:0 0 0 2px rgba(34,38,45,0.92),0 0 8px rgba(52,199,89,0.9);display:none;}' +
+                    'background:#B4BCC8;box-shadow:0 0 0 2px rgba(34,38,45,0.92);display:none;' +
+                    'transition:background 0.2s ease,box-shadow 0.2s ease;}' +
+                    '.sb-btn.sb-detected.sb-has-new .sb-dot{background:#34C759;box-shadow:0 0 0 2px rgba(34,38,45,0.92),0 0 8px rgba(52,199,89,0.9);}' +
+                    '.sb-btn.sb-detected.sb-seen .sb-dot{background:#B4BCC8;box-shadow:0 0 0 2px rgba(34,38,45,0.92);}' +
                     '.sb-btn.sb-detected .sb-dot{display:block;}' +
                     '.sb-label{display:none;letter-spacing:0.2px;}' +
                     '.sb-btn.sb-detected .sb-label{display:inline;}' +
@@ -1448,6 +1456,7 @@ enum CustomPlayerScript {
                     if (Date.now() < suppressClickUntil) {
                         return;
                     }
+                    markCurrentMediaSeen();
                     var liveTarget = (trackedMedia && trackedMedia.isConnected) ? trackedMedia : findBestVisibleMedia();
                     if (liveTarget && openCustomPlayerForMedia(liveTarget, true)) {
                         return;
@@ -1557,7 +1566,24 @@ enum CustomPlayerScript {
                 }
             }
 
-            function renderOverlayState(detectedCount, isAudio, mediaEl) {
+            function markCurrentMediaSeen() {
+                for (var i = 0; i < lastDetectedUrls.length; i++) {
+                    if (lastDetectedUrls[i]) {
+                        seenMediaUrls[lastDetectedUrls[i]] = true;
+                    }
+                }
+                if (trackedMedia) {
+                    var tInfo = extractSourceInfo(trackedMedia);
+                    if (tInfo && tInfo.url) {
+                        seenMediaUrls[tInfo.url] = true;
+                    }
+                }
+                if (lastRenderedCount > 0) {
+                    renderOverlayState(lastRenderedCount, lastRenderedIsAudio, trackedMedia, false);
+                }
+            }
+
+            function renderOverlayState(detectedCount, isAudio, mediaEl, hasNewMedia) {
                 if (!IS_TOP_FRAME || !config.showFloatingButton || detectedCount <= 0) {
                     hideOverlay();
                     return;
@@ -1565,12 +1591,15 @@ enum CustomPlayerScript {
                 var host = ensureOverlay();
                 if (!host || !overlayBtn) return;
                 trackedMedia = mediaEl || null;
+                lastRenderedCount = detectedCount;
+                lastRenderedIsAudio = isAudio;
                 host.style.display = 'block';
 
-                var nextKey = detectedCount + ':' + (isAudio ? 'a' : 'v');
+                var stateFlag = hasNewMedia ? 'n' : 's';
+                var nextKey = detectedCount + ':' + (isAudio ? 'a' : 'v') + ':' + stateFlag;
                 if (overlayStateKey !== nextKey) {
                     overlayStateKey = nextKey;
-                    overlayBtn.className = 'sb-btn sb-detected';
+                    overlayBtn.className = hasNewMedia ? 'sb-btn sb-detected sb-has-new' : 'sb-btn sb-detected sb-seen';
                     var iconSvg = isAudio
                         ? '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M12.5 2.5v7.6a2.2 2.2 0 1 1-1.2-1.96V4.9L6 6.2v5.4a2.2 2.2 0 1 1-1.2-1.96V4.6l7.7-2.1z"/></svg>'
                         : '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4.2 2.4l9.2 5.6-9.2 5.6V2.4z"/></svg>';
@@ -1591,6 +1620,12 @@ enum CustomPlayerScript {
                     return;
                 }
                 var all = collectAllMedia();
+                var detectedUrls = [];
+                for (var i = 0; i < all.length; i++) {
+                    if (all[i] && all[i].url) {
+                        detectedUrls.push(all[i].url);
+                    }
+                }
                 var count = all.length;
                 var best = findBestVisibleMedia();
                 var isAudio = false;
@@ -1606,9 +1641,20 @@ enum CustomPlayerScript {
                     if (perfFallback) {
                         count = 1;
                         isAudio = perfFallback.kind === 'audio';
+                        if (perfFallback.url) {
+                            detectedUrls.push(perfFallback.url);
+                        }
                     }
                 }
-                renderOverlayState(count, isAudio, best);
+                lastDetectedUrls = detectedUrls;
+                var hasNewMedia = false;
+                for (var j = 0; j < detectedUrls.length; j++) {
+                    if (!seenMediaUrls[detectedUrls[j]]) {
+                        hasNewMedia = true;
+                        break;
+                    }
+                }
+                renderOverlayState(count, isAudio, best, hasNewMedia);
             }
 
             function positionOverlayForMedia(el) {
