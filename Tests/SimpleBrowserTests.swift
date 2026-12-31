@@ -1579,7 +1579,72 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(script.contains("frameMedia"))
         XCTAssertTrue(script.contains("openExternal"))
         XCTAssertTrue(script.contains("__simple_player_set_external_media__"))
+        XCTAssertTrue(script.contains("isPreviewVideoURL"))
+        XCTAssertTrue(script.contains("isPreviewVideoElement"))
+        XCTAssertTrue(script.contains("isLowResolutionVideoElement"))
+        XCTAssertTrue(script.contains("MIN_VIDEO_SHORT_EDGE = 481"))
         XCTAssertFalse(script.contains("5500"))
+    }
+
+    func testCustomPlayerSniffFilteringForPreviewAndLowRes() {
+        // Preview hosts, paths, and query parameters
+        XCTAssertTrue(CustomPlayerMediaItem.isPreviewURL(URL(string: "https://thumb-v1.example.com/12345.mp4")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isPreviewURL(URL(string: "https://cdn.example.com/video_previews/clip.mp4")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isPreviewURL(URL(string: "https://cdn.example.com/videos/abc_preview.webm")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isPreviewURL(URL(string: "https://cdn.example.com/videos/abc.mp4?preview=1")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isPreviewURL(URL(string: "https://cdn.example.com/videos/abc.mp4?type=hover_preview")!))
+        XCTAssertFalse(CustomPlayerMediaItem.isPreviewURL(URL(string: "https://cdn.example.com/videos/123456/master.m3u8")!))
+
+        // Low-resolution URL detection (<= 480p filtered; >= 540p, multi-bitrate HLS, unknown kept)
+        XCTAssertTrue(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/480p.mp4")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/clip_360p.mp4")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/240p.av1.mp4")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/144p/index.m3u8")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/854x480/play.mp4")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/480x854.mp4")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video.mp4?quality=480")!))
+        XCTAssertTrue(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video.mp4?res=360p")!))
+
+        XCTAssertFalse(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/540p.mp4")!))
+        XCTAssertFalse(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/720p.mp4")!))
+        XCTAssertFalse(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/1080p.mp4")!))
+        XCTAssertFalse(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/1280x536.mp4")!))
+        XCTAssertFalse(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/720x1280.mp4")!))
+        XCTAssertFalse(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/144p,240p,480p,720p,1080p.m3u8")!))
+        XCTAssertFalse(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/123480.mp4")!))
+        XCTAssertFalse(CustomPlayerMediaItem.isLowResolutionURL(URL(string: "https://cdn.example.com/video/4k/master.m3u8")!))
+
+        // Combined sniffing filter prioritizes decoded dimensions and never filters audio
+        XCTAssertFalse(CustomPlayerMediaItem.shouldFilterFromSniffing(
+            url: URL(string: "https://cdn.example.com/preview_240p.mp3")!,
+            isAudio: true,
+            videoWidth: 0,
+            videoHeight: 0
+        ))
+        XCTAssertTrue(CustomPlayerMediaItem.shouldFilterFromSniffing(
+            url: URL(string: "https://cdn.example.com/video/main.mp4")!,
+            isAudio: false,
+            videoWidth: 854,
+            videoHeight: 480
+        ))
+        XCTAssertTrue(CustomPlayerMediaItem.shouldFilterFromSniffing(
+            url: URL(string: "https://cdn.example.com/video/main.mp4")!,
+            isAudio: false,
+            videoWidth: 480,
+            videoHeight: 854
+        ))
+        XCTAssertFalse(CustomPlayerMediaItem.shouldFilterFromSniffing(
+            url: URL(string: "https://cdn.example.com/video/480p_alias.mp4")!,
+            isAudio: false,
+            videoWidth: 1280,
+            videoHeight: 720
+        ))
+        XCTAssertFalse(CustomPlayerMediaItem.shouldFilterFromSniffing(
+            url: URL(string: "https://cdn.example.com/video/main.mp4")!,
+            isAudio: false,
+            videoWidth: 0,
+            videoHeight: 0
+        ))
     }
 
     func testCustomPlayerExternalFrameMediaStore() {
