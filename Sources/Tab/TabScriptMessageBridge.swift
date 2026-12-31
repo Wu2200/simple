@@ -153,6 +153,7 @@ extension TabItem: WKScriptMessageHandler {
             }
             if playerAction == "open" {
                 let isManual = (body["manual"] as? Bool) ?? false
+                let allowFiltered = (body["allowFiltered"] as? Bool) ?? false
                 let mainHost = webView.url?.host ?? url?.host
                 if !isManual && !CustomPlayerSettings.shared.shouldEnable(forHost: mainHost) {
                     return
@@ -164,7 +165,7 @@ extension TabItem: WKScriptMessageHandler {
                 let fallbackTitle = webView.title ?? title
                 let ua = webView.customUserAgent ?? UserAgentStore.shared.getSelectedUA()
                 guard let itemDict = body["item"] as? [String: Any],
-                      let primaryItem = CustomPlayerMediaItem.parse(
+                      var primaryItem = CustomPlayerMediaItem.parse(
                           from: itemDict,
                           fallbackPageURL: fallbackPageURL,
                           fallbackTitle: fallbackTitle,
@@ -173,6 +174,14 @@ extension TabItem: WKScriptMessageHandler {
                     delegate?.tabRequestShowToast("无法解析视频地址")
                     return
                 }
+                let primaryIntrinsicW = CGFloat(max(0, (itemDict["videoWidth"] as? NSNumber)?.doubleValue ?? 0))
+                let primaryIntrinsicH = CGFloat(max(0, (itemDict["videoHeight"] as? NSNumber)?.doubleValue ?? 0))
+                let primaryFiltered = !allowFiltered && CustomPlayerMediaItem.shouldFilterFromSniffing(
+                    url: primaryItem.url,
+                    isAudio: primaryItem.isAudioOnly,
+                    videoWidth: primaryIntrinsicW,
+                    videoHeight: primaryIntrinsicH
+                )
                 var parsedCandidates: [CustomPlayerMediaItem] = []
                 if let rawList = body["candidates"] as? [[String: Any]] {
                     for entry in rawList {
@@ -184,7 +193,7 @@ extension TabItem: WKScriptMessageHandler {
                         ) {
                             let intrinsicW = CGFloat(max(0, (entry["videoWidth"] as? NSNumber)?.doubleValue ?? 0))
                             let intrinsicH = CGFloat(max(0, (entry["videoHeight"] as? NSNumber)?.doubleValue ?? 0))
-                            if candidate.url != primaryItem.url && CustomPlayerMediaItem.shouldFilterFromSniffing(
+                            if (!allowFiltered || candidate.url != primaryItem.url) && CustomPlayerMediaItem.shouldFilterFromSniffing(
                                 url: candidate.url,
                                 isAudio: candidate.isAudioOnly,
                                 videoWidth: intrinsicW,
@@ -198,10 +207,18 @@ extension TabItem: WKScriptMessageHandler {
                         }
                     }
                 }
+                parsedCandidates = externalFrameMedia.mergedCandidates(with: parsedCandidates)
+                if primaryFiltered {
+                    if let replacement = parsedCandidates.first {
+                        primaryItem = replacement
+                    } else {
+                        delegate?.tabRequestShowToast("当前页面未检测到符合条件的视频")
+                        return
+                    }
+                }
                 if parsedCandidates.isEmpty {
                     parsedCandidates = [primaryItem]
                 }
-                parsedCandidates = externalFrameMedia.mergedCandidates(with: parsedCandidates)
                 delegate?.tabRequestOpenCustomPlayer(self, item: primaryItem, candidates: parsedCandidates)
                 return
             }
