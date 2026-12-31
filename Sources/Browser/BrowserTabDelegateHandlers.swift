@@ -420,8 +420,14 @@ extension BrowserViewController {
                 ownerTabID: tab.id,
                 cookieHeaderProvider: self.makeCookieHeaderProvider(for: tab)
             )
+            let originTabURL = item.isLocalPlaybackURL ? nil : tab.url
             playerVC.onCloseSyncTime = { [weak tab] time in
-                tab?.syncCustomPlayerTime(time)
+                guard let tab = tab,
+                      !tab.isOnHome,
+                      !tab.isDisplayingFailurePage,
+                      let originTabURL = originTabURL,
+                      tab.url == originTabURL else { return }
+                tab.syncCustomPlayerTime(time)
             }
             playerVC.onDidClose = { [weak self, weak playerVC] in
                 guard let self = self else { return }
@@ -434,8 +440,8 @@ extension BrowserViewController {
                     self.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
                 }
             }
-            playerVC.onSwitchToAudioMode = { [weak self, weak tab, weak playerVC] audioItem, list in
-                guard let self = self, let tab = tab else { return }
+            playerVC.onSwitchToAudioMode = { [weak self, weak playerVC] audioItem, list in
+                guard let self = self else { return }
                 if self.activeVideoPlayerVC === playerVC {
                     self.activeVideoPlayerVC = nil
                 }
@@ -444,7 +450,8 @@ extension BrowserViewController {
                 if #available(iOS 16.0, *) {
                     self.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
                 }
-                self.presentCustomAudioPlayer(tab: tab, item: audioItem, candidates: list, animateMiniBar: true)
+                guard !self.tabs.isEmpty else { return }
+                self.presentCustomAudioPlayer(tab: self.activeTab, item: audioItem, candidates: list, animateMiniBar: true)
             }
 
             self.addChild(playerVC)
