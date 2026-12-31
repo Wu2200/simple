@@ -303,6 +303,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     @objc private func handleSettingsUpdated() {
+        playerItem?.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
         rebuildMenus()
     }
 
@@ -410,7 +411,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
 
         let avItem = AVPlayerItem(asset: asset)
-        avItem.preferredForwardBufferDuration = 12
+        avItem.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
         let avPlayer = AVPlayer(playerItem: avItem)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
 
@@ -799,6 +800,45 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 self.scheduleAutoHide()
             })
         }
+
+        let bufferSeconds = Int(CustomPlayerSettings.shared.forwardBufferDuration.rounded())
+        actions.append(UIAction(
+            title: "缓存时间（\(bufferSeconds) 秒）",
+            image: UIImage(systemName: "timer")
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.cancelAutoHide()
+            CustomPlayerSettings.shared.presentForwardBufferDurationPrompt(
+                from: self,
+                onSaved: { [weak self] seconds in
+                    guard let self = self else { return }
+                    self.playerItem?.preferredForwardBufferDuration = seconds
+                    self.rebuildMoreMenu()
+                    self.controlsView.showHUD(
+                        iconName: "timer",
+                        text: "缓存时间已设为 \(Int(seconds.rounded())) 秒",
+                        progress: nil,
+                        autoHideAfter: 1.2
+                    )
+                    self.scheduleAutoHide()
+                },
+                onInvalid: { [weak self] in
+                    guard let self = self else { return }
+                    let minVal = Int(CustomPlayerSettings.minForwardBufferDuration.rounded())
+                    let maxVal = Int(CustomPlayerSettings.maxForwardBufferDuration.rounded())
+                    self.controlsView.showHUD(
+                        iconName: "exclamationmark.triangle",
+                        text: "请输入 \(minVal)–\(maxVal) 秒",
+                        progress: nil,
+                        autoHideAfter: 1.5
+                    )
+                    self.scheduleAutoHide()
+                },
+                onCancel: { [weak self] in
+                    self?.scheduleAutoHide()
+                }
+            )
+        })
 
         actions.append(UIAction(
             title: "播放器设置",
