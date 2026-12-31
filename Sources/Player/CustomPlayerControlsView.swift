@@ -290,6 +290,7 @@ final class CustomPlayerSlider: UIControl {
 final class CustomPlayerControlsView: UIView {
     // Callbacks
     var onClose: (() -> Void)?
+    var onCloseWindow: (() -> Void)?
     var onTogglePlay: (() -> Void)?
     var onTogglePiP: (() -> Void)?
     var onToggleFullscreen: (() -> Void)?
@@ -318,9 +319,11 @@ final class CustomPlayerControlsView: UIView {
     let pipButton = UIButton(type: .system)
     let moreButton = UIButton(type: .system)
 
-    // Compact small-window top-right speed capsule (shown ONLY when !isFullscreen)
+    // Compact small-window chrome (top-left speed, top-right close X, bottom-right fullscreen)
     private let miniSpeedGlass = PlayerGlassCapsuleView()
     private let miniSpeedLabel = UILabel()
+    private let miniCloseGlass = PlayerGlassCapsuleView()
+    let miniCloseButton = UIButton(type: .system)
     private var isNetworkSpeedHidden = false
 
     // Bottom bar items (speed moved into `...` menu; small window shows only fullscreen button)
@@ -587,14 +590,37 @@ final class CustomPlayerControlsView: UIView {
         miniSpeedGlass.contentView.addSubview(miniSpeedLabel)
         addSubview(miniSpeedGlass)
 
+        miniCloseGlass.translatesAutoresizingMaskIntoConstraints = false
+        styleIconButton(miniCloseButton, symbolName: "xmark", pointSize: 10.5, weight: .bold)
+        miniCloseButton.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            if let closeWin = self.onCloseWindow {
+                closeWin()
+            } else {
+                self.onClose?()
+            }
+        }, for: .touchUpInside)
+        miniCloseGlass.contentView.addSubview(miniCloseButton)
+        addSubview(miniCloseGlass)
+
         NSLayoutConstraint.activate([
             miniSpeedGlass.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            miniSpeedGlass.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            miniSpeedGlass.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             miniSpeedGlass.heightAnchor.constraint(equalToConstant: 20),
 
             miniSpeedLabel.leadingAnchor.constraint(equalTo: miniSpeedGlass.contentView.leadingAnchor, constant: 8),
             miniSpeedLabel.trailingAnchor.constraint(equalTo: miniSpeedGlass.contentView.trailingAnchor, constant: -8),
-            miniSpeedLabel.centerYAnchor.constraint(equalTo: miniSpeedGlass.contentView.centerYAnchor)
+            miniSpeedLabel.centerYAnchor.constraint(equalTo: miniSpeedGlass.contentView.centerYAnchor),
+
+            miniCloseGlass.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            miniCloseGlass.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            miniCloseGlass.widthAnchor.constraint(equalToConstant: 24),
+            miniCloseGlass.heightAnchor.constraint(equalToConstant: 24),
+
+            miniCloseButton.topAnchor.constraint(equalTo: miniCloseGlass.contentView.topAnchor),
+            miniCloseButton.bottomAnchor.constraint(equalTo: miniCloseGlass.contentView.bottomAnchor),
+            miniCloseButton.leadingAnchor.constraint(equalTo: miniCloseGlass.contentView.leadingAnchor),
+            miniCloseButton.trailingAnchor.constraint(equalTo: miniCloseGlass.contentView.trailingAnchor)
         ])
     }
 
@@ -872,7 +898,14 @@ final class CustomPlayerControlsView: UIView {
         errorCloseButton.backgroundColor = UIColor.white.withAlphaComponent(0.18)
         errorCloseButton.layer.cornerRadius = 17
         errorCloseButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 18, bottom: 8, right: 18)
-        errorCloseButton.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
+        errorCloseButton.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            if let closeWin = self.onCloseWindow {
+                closeWin()
+            } else {
+                self.onClose?()
+            }
+        }, for: .touchUpInside)
 
         let errorButtonsStack = UIStackView(arrangedSubviews: [errorCloseButton, errorRetryButton])
         errorButtonsStack.translatesAutoresizingMaskIntoConstraints = false
@@ -923,12 +956,14 @@ final class CustomPlayerControlsView: UIView {
                 self.topBar.alpha = 0
                 self.bottomBar.alpha = 1
                 self.miniSpeedGlass.alpha = self.isNetworkSpeedHidden ? 0 : targetAlpha
+                self.miniCloseGlass.alpha = targetAlpha
                 self.fullscreenGlass.alpha = targetAlpha
                 self.centerPlayGlass.alpha = 0
             } else {
                 self.topBar.alpha = targetAlpha
                 self.bottomBar.alpha = targetAlpha
                 self.miniSpeedGlass.alpha = 0
+                self.miniCloseGlass.alpha = 0
                 self.fullscreenGlass.alpha = 1
                 self.centerPlayGlass.alpha = (!visible || self.centerPlayGlass.isHidden) ? 0 : 1
             }
@@ -936,9 +971,11 @@ final class CustomPlayerControlsView: UIView {
         let finish: (Bool) -> Void = { _ in
             if self.isCompactWindowMode {
                 self.topBar.isUserInteractionEnabled = false
+                self.miniCloseGlass.isUserInteractionEnabled = visible
                 self.bottomBar.isUserInteractionEnabled = visible
             } else {
                 self.topBar.isUserInteractionEnabled = visible
+                self.miniCloseGlass.isUserInteractionEnabled = false
                 self.bottomBar.isUserInteractionEnabled = visible
             }
         }
@@ -983,6 +1020,9 @@ final class CustomPlayerControlsView: UIView {
 
         miniSpeedGlass.isHidden = isFullscreen || isNetworkSpeedHidden
         miniSpeedGlass.alpha = (!isFullscreen && !isNetworkSpeedHidden && areControlsVisible) ? 1 : 0
+        miniCloseGlass.isHidden = isFullscreen
+        miniCloseGlass.alpha = (!isFullscreen && areControlsVisible) ? 1 : 0
+        miniCloseGlass.isUserInteractionEnabled = !isFullscreen && areControlsVisible
         fullscreenGlass.alpha = areControlsVisible ? 1 : 0
 
         if isFullscreen {
