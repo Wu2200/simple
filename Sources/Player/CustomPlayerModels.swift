@@ -213,8 +213,14 @@ struct CustomPlayerMediaItem: Equatable {
         return url.absoluteString.lowercased().contains(".m3u8")
     }
 
+    var isLocalPlaybackURL: Bool {
+        if url.isFileURL { return true }
+        let host = url.host?.lowercased() ?? ""
+        return host == "127.0.0.1" || host == "localhost"
+    }
+
     var canDownload: Bool {
-        guard !isLive else { return false }
+        guard !isLive, !isLocalPlaybackURL else { return false }
         return url.scheme?.lowercased().hasPrefix("http") == true
     }
 
@@ -261,7 +267,7 @@ struct CustomPlayerMediaItem: Equatable {
     var formatBadgeText: String {
         let ext = url.pathExtension.uppercased()
         if isLive { return "LIVE" }
-        if ext == "MOVPKG" { return "离线" }
+        if ext == "MOVPKG" || (isLocalPlaybackURL && isLikelyHLS) { return "离线" }
         if !ext.isEmpty && ext.count <= 5 {
             if ext == "M3U8" || ext == "M3U" { return "HLS" }
             return ext
