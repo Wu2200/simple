@@ -274,11 +274,6 @@ final class AudioPlaybackManager {
         notifyState()
     }
 
-    func pauseIfOwnedByOtherTab(activeTabID: UUID) {
-        guard let ownerID = ownerTabID, ownerID != activeTabID else { return }
-        pause()
-    }
-
     func stopIfOwned(by tabID: UUID) {
         guard ownerTabID == tabID else { return }
         stop()
