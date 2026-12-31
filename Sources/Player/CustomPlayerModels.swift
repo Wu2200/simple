@@ -1265,7 +1265,7 @@ enum CustomPlayerScript {
             }
 
             function renderOverlayState(detectedCount, isAudio, mediaEl) {
-                if (!IS_TOP_FRAME || !config.showFloatingButton) {
+                if (!IS_TOP_FRAME || !config.showFloatingButton || detectedCount <= 0) {
                     hideOverlay();
                     return;
                 }
@@ -1281,28 +1281,16 @@ enum CustomPlayerScript {
                 if (overlayStateKey === nextKey) return;
                 overlayStateKey = nextKey;
 
-                if (detectedCount > 0) {
-                    overlayBtn.className = 'sb-btn sb-detected';
-                    var iconSvg = isAudio
-                        ? '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M12.5 2.5v7.6a2.2 2.2 0 1 1-1.2-1.96V4.9L6 6.2v5.4a2.2 2.2 0 1 1-1.2-1.96V4.6l7.7-2.1z"/></svg>'
-                        : '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4.2 2.4l9.2 5.6-9.2 5.6V2.4z"/></svg>';
-                    var labelText = isAudio ? '音频' : '播放';
-                    overlayBtn.innerHTML =
-                        '<span class="sb-icon-wrap">' + iconSvg + '<span class="sb-dot"></span></span>' +
-                        '<span class="sb-label">' + labelText + '</span>' +
-                        '<span class="sb-badge">' + (detectedCount > 9 ? '9+' : String(detectedCount)) + '</span>';
-                    overlayBtn.setAttribute('aria-label', '已嗅探到 ' + detectedCount + ' 个媒体资源，点击播放');
-                } else {
-                    overlayBtn.className = 'sb-btn';
-                    overlayBtn.innerHTML =
-                        '<span class="sb-icon-wrap">' +
-                            '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4.2 2.4l9.2 5.6-9.2 5.6V2.4z"/></svg>' +
-                            '<span class="sb-dot"></span>' +
-                        '</span>' +
-                        '<span class="sb-label">播放</span>' +
-                        '<span class="sb-badge">0</span>';
-                    overlayBtn.setAttribute('aria-label', '未检测到媒体资源，点击扫描');
-                }
+                overlayBtn.className = 'sb-btn sb-detected';
+                var iconSvg = isAudio
+                    ? '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M12.5 2.5v7.6a2.2 2.2 0 1 1-1.2-1.96V4.9L6 6.2v5.4a2.2 2.2 0 1 1-1.2-1.96V4.6l7.7-2.1z"/></svg>'
+                    : '<svg class="sb-icon" viewBox="0 0 16 16"><path d="M4.2 2.4l9.2 5.6-9.2 5.6V2.4z"/></svg>';
+                var labelText = isAudio ? '音频' : '播放';
+                overlayBtn.innerHTML =
+                    '<span class="sb-icon-wrap">' + iconSvg + '<span class="sb-dot"></span></span>' +
+                    '<span class="sb-label">' + labelText + '</span>' +
+                    '<span class="sb-badge">' + (detectedCount > 9 ? '9+' : String(detectedCount)) + '</span>';
+                overlayBtn.setAttribute('aria-label', '已嗅探到 ' + detectedCount + ' 个媒体资源，点击播放');
             }
 
             function refreshPersistentOverlay() {
