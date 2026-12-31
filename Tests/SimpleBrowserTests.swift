@@ -1576,7 +1576,77 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(script.contains("markCurrentMediaSeen"))
         XCTAssertTrue(script.contains("sb-badge"))
         XCTAssertTrue(script.contains("noMedia"))
+        XCTAssertTrue(script.contains("frameMedia"))
+        XCTAssertTrue(script.contains("openExternal"))
+        XCTAssertTrue(script.contains("__simple_player_set_external_media__"))
         XCTAssertFalse(script.contains("5500"))
+    }
+
+    func testCustomPlayerExternalFrameMediaStore() {
+        var store = CustomPlayerExternalMediaStore()
+        XCTAssertTrue(store.isEmpty)
+        XCTAssertNil(store.preferredItem())
+
+        let iframeA = URL(string: "https://player-a.example.net/embed/1")!
+        let iframeB = URL(string: "https://player-b.example.org/embed/2")!
+        let audioItem = CustomPlayerMediaItem.parse(
+            from: ["url": "https://cdn.example.net/bg.mp3", "tagName": "AUDIO"],
+            fallbackPageURL: iframeA
+        )!
+        let videoItem = CustomPlayerMediaItem.parse(
+            from: ["url": "https://cdn.example.org/movie.m3u8", "tagName": "VIDEO"],
+            fallbackPageURL: iframeB
+        )!
+        let duplicateVideoItem = CustomPlayerMediaItem.parse(
+            from: ["url": "https://cdn.example.org/movie.m3u8", "tagName": "VIDEO"],
+            fallbackPageURL: iframeA
+        )!
+
+        // Empty update on unknown frame is a no-op
+        XCTAssertFalse(store.update(frameKey: "a", entries: []))
+        XCTAssertTrue(store.update(frameKey: "a", entries: [
+            .init(item: audioItem, isPlaying: false)
+        ]))
+        XCTAssertEqual(store.preferredItem()?.url, audioItem.url)
+
+        // Repeating identical update returns false (no redundant JS sync)
+        XCTAssertFalse(store.update(frameKey: "a", entries: [
+            .init(item: audioItem, isPlaying: false)
+        ]))
+
+        // Video preferred over paused audio; playing preferred over paused video
+        XCTAssertTrue(store.update(frameKey: "b", entries: [
+            .init(item: videoItem, isPlaying: false),
+            .init(item: duplicateVideoItem, isPlaying: false)
+        ]))
+        XCTAssertEqual(store.allItems().count, 2)
+        XCTAssertEqual(store.preferredItem()?.url, videoItem.url)
+
+        XCTAssertTrue(store.update(frameKey: "a", entries: [
+            .init(item: audioItem, isPlaying: true)
+        ]))
+        XCTAssertEqual(store.preferredItem()?.url, audioItem.url)
+
+        // Merging with main-frame candidates deduplicates by URL
+        let mainVideo = CustomPlayerMediaItem.parse(
+            from: ["url": "https://main.example.com/intro.mp4", "tagName": "VIDEO"],
+            fallbackPageURL: URL(string: "https://main.example.com")!
+        )!
+        let merged = store.mergedCandidates(with: [mainVideo, videoItem])
+        XCTAssertEqual(merged.map(\.url), [mainVideo.url, videoItem.url, audioItem.url])
+
+        // Summary JSON round-trips cleanly
+        let json = store.summaryJSONString()
+        XCTAssertTrue(json.contains(audioItem.url.absoluteString))
+        XCTAssertTrue(json.contains(videoItem.url.absoluteString))
+
+        // Clearing a single frame removes only its entries
+        XCTAssertTrue(store.update(frameKey: "a", entries: []))
+        XCTAssertEqual(store.allItems().map(\.url), [videoItem.url])
+
+        store.clear()
+        XCTAssertTrue(store.isEmpty)
+        XCTAssertEqual(store.summaryJSONString(), "[]")
     }
 
     func testCustomPlayerWindowLayoutAndEdgeDragZone() {
