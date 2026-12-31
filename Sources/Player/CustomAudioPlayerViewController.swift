@@ -16,10 +16,31 @@ final class AudioPlaybackManager {
     }
 
     private(set) var candidates: [CustomPlayerMediaItem] = []
+    private var sessionHistoryByTab: [UUID: [CustomPlayerMediaItem]] = [:]
     private(set) var currentIndex: Int = 0
     private(set) var ownerTabID: UUID?
     var currentItem: CustomPlayerMediaItem? {
         candidates.indices.contains(currentIndex) ? candidates[currentIndex] : nil
+    }
+    var sessionHistory: [CustomPlayerMediaItem] {
+        if let tabID = ownerTabID, let list = sessionHistoryByTab[tabID], !list.isEmpty {
+            return list
+        }
+        return candidates
+    }
+
+    func clearSessionHistory(for tabID: UUID) {
+        sessionHistoryByTab.removeValue(forKey: tabID)
+        if ownerTabID == tabID {
+            if let current = currentItem {
+                candidates = [current]
+                currentIndex = 0
+            } else {
+                candidates = []
+                currentIndex = 0
+            }
+            notifyState()
+        }
     }
 
     private(set) var currentTime: TimeInterval = 0
@@ -86,17 +107,27 @@ final class AudioPlaybackManager {
     ) {
         self.ownerTabID = ownerTabID
         self.cookieHeaderProvider = cookieHeaderProvider
-        if candidates.isEmpty {
-            self.candidates = [item]
-            self.currentIndex = 0
-        } else {
-            self.candidates = candidates
-            if let idx = candidates.firstIndex(where: { $0.url == item.url }) {
-                self.currentIndex = idx
-            } else {
-                self.candidates.insert(item, at: 0)
-                self.currentIndex = 0
+
+        var incoming: [CustomPlayerMediaItem] = candidates.isEmpty ? [item] : candidates
+        if !incoming.contains(where: { $0.url == item.url }) {
+            incoming.insert(item, at: 0)
+        }
+
+        if let tabID = ownerTabID {
+            var history = sessionHistoryByTab[tabID] ?? []
+            for entry in incoming {
+                if let existingIdx = history.firstIndex(where: { $0.url == entry.url }) {
+                    history[existingIdx] = entry
+                } else {
+                    history.append(entry)
+                }
             }
+            sessionHistoryByTab[tabID] = history
+            self.candidates = history
+            self.currentIndex = history.firstIndex(where: { $0.url == item.url }) ?? 0
+        } else {
+            self.candidates = incoming
+            self.currentIndex = incoming.firstIndex(where: { $0.url == item.url }) ?? 0
         }
         setupAudioSessionAndRemoteCommands()
         loadCurrentItem()
@@ -610,6 +641,7 @@ final class CustomMiniAudioBarView: UIVisualEffectView, UIGestureRecognizerDeleg
     var onTapExpand: (() -> Void)?
     var onTapClose: (() -> Void)?
     var onDragStateChanged: ((UIPanGestureRecognizer) -> Void)?
+    var onVisibilityChanged: ((Bool) -> Void)?
 
     private let artworkView = UIImageView()
     private let titleLabel = UILabel()
@@ -790,7 +822,7 @@ final class CustomMiniAudioBarView: UIVisualEffectView, UIGestureRecognizerDeleg
         let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleBarPan(_:)))
         dragPan.maximumNumberOfTouches = 1
         dragPan.delegate = self
-        addGestureRecognizer(dragPan)
+        contentView.addGestureRecognizer(dragPan)
         tap.require(toFail: dragPan)
 
         NSLayoutConstraint.activate([
@@ -850,10 +882,18 @@ final class CustomMiniAudioBarView: UIVisualEffectView, UIGestureRecognizerDeleg
               let ownerID = mgr.ownerTabID,
               let activeID = activeTabID,
               ownerID == activeID else {
+            let wasVisible = !isHidden
             isHidden = true
+            if wasVisible {
+                onVisibilityChanged?(false)
+            }
             return
         }
+        let wasHidden = isHidden
         isHidden = false
+        if wasHidden {
+            onVisibilityChanged?(true)
+        }
         let isDark = item.prefersDarkAudioTheme
         overrideUserInterfaceStyle = isDark ? .dark : .light
         effect = UIBlurEffect(style: isDark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
@@ -1583,7 +1623,9 @@ final class CustomAudioPlayerViewController: UIViewController {
             )
         }
 
-        let hasMultiple = mgr.candidates.count > 1
+        let historyList = mgr.sessionHistory
+        let hasHistory = !historyList.isEmpty
+        let hasMultiple = historyList.count > 1
         prevButton.setImage(
             UIImage(systemName: hasMultiple ? "backward.end.fill" : "gobackward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: hasMultiple ? 24 : 28, weight: .medium)),
             for: .normal
@@ -1592,8 +1634,8 @@ final class CustomAudioPlayerViewController: UIViewController {
             UIImage(systemName: hasMultiple ? "forward.end.fill" : "goforward.15", withConfiguration: UIImage.SymbolConfiguration(pointSize: hasMultiple ? 24 : 28, weight: .medium)),
             for: .normal
         )
-        listButton.alpha = hasMultiple ? 1.0 : 0.35
-        listButton.isEnabled = hasMultiple
+        listButton.alpha = hasHistory ? 1.0 : 0.35
+        listButton.isEnabled = hasHistory
 
         let primaryInk = isDarkTheme ? UIColor.white : UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 1.0)
         let secondaryInk = isDarkTheme ? UIColor.white.withAlphaComponent(0.75) : UIColor.black.withAlphaComponent(0.56)
@@ -1651,13 +1693,19 @@ final class CustomAudioPlayerViewController: UIViewController {
         ]
         sleepButton.menu = UIMenu(title: "定时关闭", children: sleepActions)
 
-        if mgr.candidates.count > 1 {
-            let listActions = mgr.candidates.enumerated().map { idx, candidate in
-                UIAction(title: candidate.title, state: idx == mgr.currentIndex ? .on : .off) { _ in
+        let history = mgr.sessionHistory
+        if !history.isEmpty {
+            let listActions = history.enumerated().map { idx, entry -> UIAction in
+                let isCurrent = (idx == mgr.currentIndex)
+                return UIAction(
+                    title: entry.title,
+                    subtitle: entry.metadataSubtitle,
+                    state: isCurrent ? .on : .off
+                ) { _ in
                     mgr.selectTrack(at: idx)
                 }
             }
-            listButton.menu = UIMenu(title: "音频列表", children: listActions)
+            listButton.menu = UIMenu(title: "本次播放历史", children: listActions)
         } else {
             listButton.menu = nil
         }
