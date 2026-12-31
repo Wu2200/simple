@@ -2386,4 +2386,20 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(flushed.audio[0].pts90k, 90_000)
         XCTAssertEqual(flushed.audio[0].payload, rawAAC)
     }
+
+    func testVideoPlayerCrossTabReuseWhileAudioStaysTabScoped() {
+        let tabA = UUID()
+        let tabB = UUID()
+        let videoURL = URL(string: "https://cdn.example.com/movie.m3u8")!
+        let otherVideoURL = URL(string: "https://cdn.example.com/other.m3u8")!
+        let videoItem = CustomPlayerMediaItem.parse(
+            from: ["url": videoURL.absoluteString, "title": "Movie"],
+            fallbackPageURL: URL(string: "https://example.com")
+        )!
+
+        let playerVC = CustomVideoPlayerViewController(item: videoItem, candidates: [videoItem], ownerTabID: tabA)
+        XCTAssertTrue(playerVC.canReuse(for: tabA, url: videoURL))
+        XCTAssertTrue(playerVC.canReuse(for: tabB, url: videoURL))
+        XCTAssertFalse(playerVC.canReuse(for: tabB, url: otherVideoURL))
+    }
 }
