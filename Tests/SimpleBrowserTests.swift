@@ -1398,6 +1398,38 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 1080, height: 1920)), "1080P")
     }
 
+    func testAddressSuggestionMatcherBookmarksAndHistory() {
+        let bookmarks = [
+            BookmarkItem(title: "工作", urlString: "", isFolder: true),
+            BookmarkItem(title: "GitHub 首页", urlString: "https://github.com/Wu2200/simple", isFolder: false),
+            BookmarkItem(title: "Apple 开发者", urlString: "https://developer.apple.com/documentation", isFolder: false)
+        ]
+        let history = [
+            BrowserHistoryItem(id: "h1", title: "GitHub Simple Repo", urlString: "https://github.com/Wu2200/simple/", visitedAt: Date()),
+            BrowserHistoryItem(id: "h2", title: "GitHub Trending", urlString: "https://github.com/trending", visitedAt: Date().addingTimeInterval(-60)),
+            BrowserHistoryItem(id: "h3", title: "无关网页", urlString: "https://example.org", visitedAt: Date().addingTimeInterval(-120))
+        ]
+
+        // Empty query returns no suggestions
+        XCTAssertTrue(AddressSuggestionMatcher.match(query: "   ", bookmarks: bookmarks, history: history).isEmpty)
+
+        // Keyword matches both bookmark and history, deduplicates identical URL preferring bookmark, ignores folders
+        let githubMatches = AddressSuggestionMatcher.match(query: "github", bookmarks: bookmarks, history: history)
+        XCTAssertEqual(githubMatches.count, 2)
+        XCTAssertEqual(githubMatches[0].kind, .bookmark)
+        XCTAssertEqual(githubMatches[0].title, "GitHub 首页")
+        XCTAssertEqual(githubMatches[1].kind, .history)
+        XCTAssertEqual(githubMatches[1].urlString, "https://github.com/trending")
+
+        // Multi-token AND matching across title and URL
+        let multiMatches = AddressSuggestionMatcher.match(query: "apple doc", bookmarks: bookmarks, history: history)
+        XCTAssertEqual(multiMatches.count, 1)
+        XCTAssertEqual(multiMatches[0].title, "Apple 开发者")
+
+        // Case-insensitive host/path subtitle stripping
+        XCTAssertEqual(githubMatches[0].subtitle, "github.com/Wu2200/simple")
+    }
+
     func testCustomPlayerSettingsAndProgressStore() {
         let suiteName = "SimpleBrowserCustomPlayerTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
