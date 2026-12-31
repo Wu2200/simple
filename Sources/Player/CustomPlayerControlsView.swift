@@ -224,6 +224,7 @@ final class CustomPlayerSlider: UIControl {
         let thumbCenterX = horizontalInset + usableWidth * CGFloat(value)
         thumbView.frame = CGRect(x: thumbCenterX - thumbSize / 2, y: centerY - thumbSize / 2, width: thumbSize, height: thumbSize)
         thumbView.layer.cornerRadius = thumbSize / 2
+        thumbView.layer.shadowPath = UIBezierPath(ovalIn: thumbView.bounds).cgPath
 
         let labelSize = previewLabel.sizeThatFits(CGSize(width: 180, height: 28))
         let pillW = max(62, labelSize.width + 20)
@@ -544,6 +545,7 @@ final class FloatingSeekProgressView: UIView {
 
         trackBgView.frame = CGRect(x: inset, y: centerY - trackH / 2, width: usableW, height: trackH)
         trackBgView.layer.cornerRadius = trackH / 2
+        trackBgView.layer.shadowPath = UIBezierPath(roundedRect: trackBgView.bounds, cornerRadius: trackH / 2).cgPath
 
         bufferedView.frame = CGRect(x: inset, y: centerY - trackH / 2, width: usableW * CGFloat(bufferedProgress), height: trackH)
         bufferedView.layer.cornerRadius = trackH / 2
@@ -556,12 +558,14 @@ final class FloatingSeekProgressView: UIView {
         let tickX = inset + usableW * CGFloat(startProgress)
         originTickView.frame = CGRect(x: tickX - 0.75, y: centerY - tickH / 2, width: 1.5, height: tickH)
         originTickView.layer.cornerRadius = 0.75
+        originTickView.layer.shadowPath = UIBezierPath(roundedRect: originTickView.bounds, cornerRadius: 0.75).cgPath
         originTickView.isHidden = abs(currentProgress - startProgress) < 0.008
 
         let thumbX = inset + usableW * CGFloat(currentProgress)
         let thumbSize: CGFloat = isCompactMode ? 9.0 : 11.0
         thumbView.frame = CGRect(x: thumbX - thumbSize / 2, y: centerY - thumbSize / 2, width: thumbSize, height: thumbSize)
         thumbView.layer.cornerRadius = thumbSize / 2
+        thumbView.layer.shadowPath = UIBezierPath(ovalIn: thumbView.bounds).cgPath
 
         CATransaction.commit()
     }
@@ -575,6 +579,7 @@ final class CustomPlayerControlsView: UIView {
     var onTogglePiP: (() -> Void)?
     var onToggleFullscreen: (() -> Void)?
     var onRetry: (() -> Void)?
+    var onControlsVisibilityChanged: ((Bool) -> Void)?
 
     // Chrome containers
     private let topGradientLayer = CAGradientLayer()
@@ -688,24 +693,29 @@ final class CustomPlayerControlsView: UIView {
     }
 
     private func setupGradients() {
+        // Multi-stop ease-out scrims reduce banding and dark-scene muddiness
         topGradientLayer.colors = [
             UIColor.black.withAlphaComponent(0.68).cgColor,
-            UIColor.black.withAlphaComponent(0.36).cgColor,
-            UIColor.black.withAlphaComponent(0.10).cgColor,
+            UIColor.black.withAlphaComponent(0.46).cgColor,
+            UIColor.black.withAlphaComponent(0.26).cgColor,
+            UIColor.black.withAlphaComponent(0.11).cgColor,
+            UIColor.black.withAlphaComponent(0.03).cgColor,
             UIColor.clear.cgColor
         ]
-        topGradientLayer.locations = [0.0, 0.42, 0.78, 1.0]
+        topGradientLayer.locations = [0.0, 0.22, 0.46, 0.68, 0.86, 1.0]
         topGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         topGradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         topBar.layer.insertSublayer(topGradientLayer, at: 0)
 
         bottomGradientLayer.colors = [
             UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.03).cgColor,
             UIColor.black.withAlphaComponent(0.12).cgColor,
-            UIColor.black.withAlphaComponent(0.45).cgColor,
+            UIColor.black.withAlphaComponent(0.29).cgColor,
+            UIColor.black.withAlphaComponent(0.52).cgColor,
             UIColor.black.withAlphaComponent(0.76).cgColor
         ]
-        bottomGradientLayer.locations = [0.0, 0.25, 0.62, 1.0]
+        bottomGradientLayer.locations = [0.0, 0.16, 0.36, 0.58, 0.80, 1.0]
         bottomGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         bottomGradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         bottomBar.layer.insertSublayer(bottomGradientLayer, at: 0)
@@ -1224,11 +1234,15 @@ final class CustomPlayerControlsView: UIView {
     // MARK: - State updates
 
     func setControlsVisible(_ visible: Bool, animated: Bool = true) {
+        let visibilityChanged = (areControlsVisible != visible)
         areControlsVisible = visible
         let targetAlpha: CGFloat = visible ? 1.0 : 0.0
 
         if visible {
             floatingSeekView.hide(after: 0, animated: false)
+        }
+        if visibilityChanged {
+            onControlsVisibilityChanged?(visible)
         }
 
         let apply = {
