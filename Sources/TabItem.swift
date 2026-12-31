@@ -159,6 +159,14 @@ final class TabItem: NSObject {
         userContentController.add(WeakScriptMessageHandler(target: self), name: "HistoryBridge")
         userContentController.add(WeakScriptMessageHandler(target: self), name: "ResourceBridge")
         userContentController.add(WeakScriptMessageHandler(target: self), name: "DebugBridge")
+        userContentController.add(WeakScriptMessageHandler(target: self), name: "PlayerBridge")
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCustomPlayerSettingsUpdatedNotification(_:)),
+            name: CustomPlayerSettings.didUpdateNotification,
+            object: nil
+        )
 
         NotificationCenter.default.addObserver(
             self,
@@ -276,6 +284,7 @@ final class TabItem: NSObject {
             wv.configuration.userContentController.removeScriptMessageHandler(forName: "HistoryBridge")
             wv.configuration.userContentController.removeScriptMessageHandler(forName: "ResourceBridge")
             wv.configuration.userContentController.removeScriptMessageHandler(forName: "DebugBridge")
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "PlayerBridge")
             wv.load(URLRequest(url: URL(string: "about:blank")!))
             wv.removeFromSuperview()
         }
@@ -515,6 +524,7 @@ final class TabItem: NSObject {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "HistoryBridge")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "ResourceBridge")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "DebugBridge")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "PlayerBridge")
         webView.load(URLRequest(url: URL(string: "about:blank")!))
         webView.removeFromSuperview()
         snapshot = nil
