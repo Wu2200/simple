@@ -98,6 +98,8 @@ extension BrowserViewController {
         activeTabIndex = index
 
         let tab = activeTab
+        AudioPlaybackManager.shared.pauseIfOwnedByOtherTab(activeTabID: tab.id)
+        miniAudioBar.setActiveTabID(tab.id)
         tab.webView.translatesAutoresizingMaskIntoConstraints = false
         webContainer.addSubview(tab.webView)
 
