@@ -17,6 +17,7 @@ final class AudioPlaybackManager {
 
     private(set) var candidates: [CustomPlayerMediaItem] = []
     private(set) var currentIndex: Int = 0
+    private(set) var ownerTabID: UUID?
     var currentItem: CustomPlayerMediaItem? {
         candidates.indices.contains(currentIndex) ? candidates[currentIndex] : nil
     }
@@ -80,8 +81,10 @@ final class AudioPlaybackManager {
     func play(
         item: CustomPlayerMediaItem,
         candidates: [CustomPlayerMediaItem] = [],
+        ownerTabID: UUID? = nil,
         cookieHeaderProvider: ((URL, @escaping (String?) -> Void) -> Void)? = nil
     ) {
+        self.ownerTabID = ownerTabID
         self.cookieHeaderProvider = cookieHeaderProvider
         if candidates.isEmpty {
             self.candidates = [item]
@@ -218,12 +221,31 @@ final class AudioPlaybackManager {
         notifyState()
     }
 
+    func pause() {
+        guard let player = player, player.rate > 0 || isPlaying else { return }
+        player.pause()
+        isPlaying = false
+        updateNowPlayingInfo()
+        notifyState()
+    }
+
+    func pauseIfOwnedByOtherTab(activeTabID: UUID) {
+        guard let ownerID = ownerTabID, ownerID != activeTabID else { return }
+        pause()
+    }
+
+    func stopIfOwned(by tabID: UUID) {
+        guard ownerTabID == tabID else { return }
+        stop()
+    }
+
     func stop() {
         saveCurrentProgress()
         let finalTime = pendingSeekTarget ?? currentTime
         let syncCallback = CustomPlayerSettings.shared.syncProgressBack ? onCloseSyncTime : nil
         onCloseSyncTime = nil
         teardownPlayer()
+        ownerTabID = nil
         candidates = []
         currentIndex = 0
         currentTime = 0
@@ -596,6 +618,12 @@ final class CustomMiniAudioBarView: UIVisualEffectView {
     private let progressTrack = UIView()
     private let progressFill = UIView()
     private var progressWidthConstraint: NSLayoutConstraint?
+    private var activeTabID: UUID?
+
+    func setActiveTabID(_ tabID: UUID?) {
+        activeTabID = tabID
+        syncState()
+    }
 
     init() {
         super.init(effect: UIBlurEffect(style: .systemChromeMaterialDark))
@@ -726,7 +754,10 @@ final class CustomMiniAudioBarView: UIVisualEffectView {
 
     @objc private func syncState() {
         let mgr = AudioPlaybackManager.shared
-        guard let item = mgr.currentItem else {
+        guard let item = mgr.currentItem,
+              let ownerID = mgr.ownerTabID,
+              let activeID = activeTabID,
+              ownerID == activeID else {
             isHidden = true
             return
         }
