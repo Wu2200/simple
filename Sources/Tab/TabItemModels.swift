@@ -9,6 +9,7 @@ protocol TabItemDelegate: AnyObject {
     func tabRequestCreatePopupTab(_ tab: TabItem, configuration: WKWebViewConfiguration, navigationAction: WKNavigationAction) -> WKWebView?
     func tabRequestCloseTab(_ tab: TabItem)
     func tabProcessTerminated(_ tab: TabItem)
+    func tabDidReplaceWebView(_ tab: TabItem, oldWebView: WKWebView)
     func tabRequestGoBack(_ tab: TabItem)
     func tabRequestShowToast(_ message: String)
     func tabRequestCustomContextMenu(title: String, url: URL?, imageURLString: String?)
