@@ -282,13 +282,22 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             var actions: [UIAction] = []
 
-            if file.offlineHLSRecord != nil {
+            if let hlsRecord = file.offlineHLSRecord {
                 actions.append(UIAction(
                     title: "播放",
                     image: UIImage(systemName: "play.fill")
                 ) { _ in
                     self?.playDownloadedMedia(file)
                 })
+                if hlsRecord.isLocalHLSPackage {
+                    let exportTitle = hlsRecord.isAudioOnly ? "导出为 M4A" : "导出为 MP4"
+                    actions.append(UIAction(
+                        title: exportTitle,
+                        image: UIImage(systemName: "square.and.arrow.up")
+                    ) { _ in
+                        self?.exportOfflineHLS(record: hlsRecord, sourceView: cell)
+                    })
+                }
                 actions.append(UIAction(
                     title: "删除",
                     image: UIImage(systemName: "trash"),
@@ -558,6 +567,86 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         }
     }
 
+    private func exportOfflineHLS(record: OfflineHLSAssetRecord, sourceView: UIView) {
+        guard let dir = DownloadCoordinator.shared.resolveOfflineHLSStorageURL(record) else {
+            showToastNotice("未找到离线分片目录")
+            return
+        }
+        let targetFormat = record.isAudioOnly ? "M4A" : "MP4"
+        let progressAlert = UIAlertController(
+            title: "正在导出 \(targetFormat)",
+            message: "无损封装中 0%…",
+            preferredStyle: .alert
+        )
+        present(progressAlert, animated: true)
+
+        HLSMediaExporter.exportOfflineHLS(
+            record: record,
+            directory: dir,
+            onProgress: { [weak progressAlert] progress in
+                let pct = Int((min(max(progress, 0), 1) * 100).rounded())
+                progressAlert?.message = "无损封装中 \(pct)%…"
+            },
+            completion: { [weak self, weak progressAlert] result in
+                guard let self = self else { return }
+                let handleResult = {
+                    switch result {
+                    case .success(let exportResult):
+                        self.loadDownloadedFiles()
+                        let fileItem = DownloadedItem(
+                            name: exportResult.fileURL.lastPathComponent,
+                            url: exportResult.fileURL,
+                            sizeString: "",
+                            dateString: "",
+                            date: Date(),
+                            isDirectory: false,
+                            offlineHLSRecord: nil
+                        )
+                        let upperFmt = exportResult.formatExtension.uppercased()
+                        let msg = exportResult.note ?? "已保存为 \(exportResult.fileURL.lastPathComponent)"
+                        let doneAlert = UIAlertController(title: "导出完成（\(upperFmt)）", message: msg, preferredStyle: .alert)
+                        doneAlert.addAction(UIAlertAction(title: "分享 / 保存", style: .default) { [weak self] _ in
+                            self?.shareFile(fileItem, sourceView: sourceView)
+                        })
+                        if exportResult.formatExtension.lowercased() == "mp4",
+                           UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(exportResult.fileURL.path) {
+                            doneAlert.addAction(UIAlertAction(title: "保存到相册", style: .default) { [weak self] _ in
+                                guard let self = self else { return }
+                                UISaveVideoAtPathToSavedPhotosAlbum(
+                                    exportResult.fileURL.path,
+                                    self,
+                                    #selector(self.handleVideoSaved(_:didFinishSavingWithError:contextInfo:)),
+                                    nil
+                                )
+                            })
+                        }
+                        doneAlert.addAction(UIAlertAction(title: "完成", style: .cancel))
+                        self.present(doneAlert, animated: true)
+                    case .failure(let error):
+                        let errAlert = UIAlertController(title: "导出失败", message: error.localizedDescription, preferredStyle: .alert)
+                        errAlert.addAction(UIAlertAction(title: "好", style: .default))
+                        self.present(errAlert, animated: true)
+                    }
+                }
+                if let alert = progressAlert, alert.presentingViewController != nil {
+                    alert.dismiss(animated: true, completion: handleResult)
+                } else {
+                    handleResult()
+                }
+            }
+        )
+    }
+
+    @objc private func handleVideoSaved(_ videoPath: String, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer?) {
+        DispatchQueue.main.async { [weak self] in
+            if let error = error {
+                self?.showToastNotice("保存相册失败：\(error.localizedDescription)")
+            } else {
+                self?.showToastNotice("已保存到相册")
+            }
+        }
+    }
+
     private func deleteFile(_ file: DownloadedItem) {
         if let record = file.offlineHLSRecord {
             DownloadCoordinator.shared.deleteOfflineHLSAsset(id: record.id)
@@ -596,13 +685,23 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         }
         contextualActions.append(deleteAction)
 
-        if file.offlineHLSRecord != nil {
+        if let hlsRecord = file.offlineHLSRecord {
             let playAction = UIContextualAction(style: .normal, title: "播放") { [weak self] _, _, completion in
                 self?.playDownloadedMedia(file)
                 completion(true)
             }
             playAction.backgroundColor = .systemIndigo
             contextualActions.append(playAction)
+
+            if hlsRecord.isLocalHLSPackage {
+                let exportAction = UIContextualAction(style: .normal, title: "导出") { [weak self] _, _, completion in
+                    let cell = self?.tableView.cellForRow(at: indexPath) ?? self?.view ?? UIView()
+                    self?.exportOfflineHLS(record: hlsRecord, sourceView: cell)
+                    completion(true)
+                }
+                exportAction.backgroundColor = .systemBlue
+                contextualActions.append(exportAction)
+            }
             return UISwipeActionsConfiguration(actions: contextualActions)
         }
 
