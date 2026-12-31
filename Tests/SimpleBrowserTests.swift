@@ -1386,6 +1386,16 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: 1.5 * 1024 * 1024), "1.50 MB/s")
         XCTAssertEqual(CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: 12.4 * 1024 * 1024), "12.4 MB/s")
         XCTAssertEqual(CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: 120 * 1024 * 1024), "120 MB/s")
+
+        // Resolution label formatting
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: .zero), "")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 854, height: 480)), "480P")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 1280, height: 720)), "720P")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 1920, height: 1080)), "1080P")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 2560, height: 1440)), "2K")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 3840, height: 2160)), "4K")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 1920, height: 804)), "1080P")
+        XCTAssertEqual(CustomPlayerMediaItem.formatResolution(size: CGSize(width: 1080, height: 1920)), "1080P")
     }
 
     func testCustomPlayerSettingsAndProgressStore() {
