@@ -221,31 +221,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         loadCurrentItem()
     }
 
-    func setActiveTabID(_ tabID: UUID) {
-        guard !isTransitioningOut else { return }
-        let isOwner = (tabID == ownerTabID)
-        view.isHidden = !isOwner
-        if isOwner {
-            controlsView.updatePlayingState(isPlaying: isPlaying, isBuffering: player?.timeControlStatus == .waitingToPlayAtSpecifiedRate)
-            if controlsView.areControlsVisible && isPlaying {
-                scheduleAutoHide()
-            }
-        } else {
-            cancelAutoHide()
-        }
-    }
-
     var currentMediaURL: URL { currentItem.url }
 
     func canReuse(for tabID: UUID, url: URL) -> Bool {
-        guard !isTransitioningOut else { return false }
-        return CustomPlayerMediaItem.isSameActivePlayback(
-            existingTabID: ownerTabID,
-            existingURL: currentItem.url,
-            existingFailed: playerItem?.status == .failed,
-            requestedTabID: tabID,
-            requestedURL: url
-        )
+        guard !isTransitioningOut, playerItem?.status != .failed else { return false }
+        return currentItem.url == url
     }
 
     func mergeCandidates(_ incoming: [CustomPlayerMediaItem]) {
@@ -684,12 +664,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleStopForTabNotification(_:)),
-            name: CustomVideoPlayerLifecycle.stopForTabNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
             selector: #selector(handleBatteryStatusChanged),
             name: UIDevice.batteryLevelDidChangeNotification,
             object: nil
@@ -802,11 +776,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             symbol = "battery.0"
         }
         controlsView.updateBatteryStatus(percentText: "\(pct)%", symbolName: symbol)
-    }
-
-    @objc private func handleStopForTabNotification(_ notification: Notification) {
-        guard let tabID = notification.userInfo?["tabID"] as? UUID, tabID == ownerTabID else { return }
-        closePlayer(animated: false)
     }
 
     @objc private func handleAppWillResignActive() {
