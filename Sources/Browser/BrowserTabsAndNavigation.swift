@@ -82,6 +82,18 @@ extension BrowserViewController {
         }
     }
 
+    func mountWebView(_ webView: WKWebView) {
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webContainer.addSubview(webView)
+
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: webContainer.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: webContainer.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: webContainer.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: webContainer.bottomAnchor)
+        ])
+    }
+
     func switchTab(to index: Int) {
         guard tabs.indices.contains(index) else {
             return
@@ -100,15 +112,7 @@ extension BrowserViewController {
         let tab = activeTab
         miniAudioBar.setActiveTabID(tab.id)
         activeVideoPlayerVC?.setActiveTabID(tab.id)
-        tab.webView.translatesAutoresizingMaskIntoConstraints = false
-        webContainer.addSubview(tab.webView)
-
-        NSLayoutConstraint.activate([
-            tab.webView.topAnchor.constraint(equalTo: webContainer.topAnchor),
-            tab.webView.leadingAnchor.constraint(equalTo: webContainer.leadingAnchor),
-            tab.webView.trailingAnchor.constraint(equalTo: webContainer.trailingAnchor),
-            tab.webView.bottomAnchor.constraint(equalTo: webContainer.bottomAnchor)
-        ])
+        mountWebView(tab.webView)
 
         bindProgressObservation(to: tab.webView)
 
@@ -454,6 +458,15 @@ extension BrowserViewController {
             updateAddressRightButtons()
         } else {
             activeTab.reloadFromTop()
+        }
+    }
+
+    @objc func handleReloadLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        guard homeView.alpha < 0.5 else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if activeTab.forceRebuildAndReload() {
+            showToastNotice("已强制重启并刷新")
         }
     }
 
