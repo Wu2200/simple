@@ -1490,4 +1490,29 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertNil(mgr.ownerTabID)
         XCTAssertTrue(miniBar.isHidden)
     }
+
+    func testCustomPlayerPageThemeAndPersistentFloatingButtonScript() {
+        let pageURL = URL(string: "https://example.com/audio")!
+        let defaultItem = CustomPlayerMediaItem.parse(from: ["url": "https://cdn.example.com/a.mp3"], fallbackPageURL: pageURL)
+        XCTAssertEqual(defaultItem?.pageTheme, .light)
+        XCTAssertFalse(defaultItem?.prefersDarkAudioTheme ?? true)
+
+        let darkItem = CustomPlayerMediaItem.parse(from: ["url": "https://cdn.example.com/b.mp3", "pageTheme": "dark"], fallbackPageURL: pageURL)
+        XCTAssertEqual(darkItem?.pageTheme, .dark)
+        XCTAssertTrue(darkItem?.prefersDarkAudioTheme ?? false)
+        XCTAssertTrue(darkItem?.withMediaKind(.video).prefersDarkAudioTheme ?? false)
+        XCTAssertTrue(darkItem?.withInitialTime(12).prefersDarkAudioTheme ?? false)
+
+        let lightItem = CustomPlayerMediaItem.parse(from: ["url": "https://cdn.example.com/c.mp3", "pageTheme": "light"], fallbackPageURL: pageURL)
+        XCTAssertEqual(lightItem?.pageTheme, .light)
+        XCTAssertFalse(lightItem?.prefersDarkAudioTheme ?? true)
+
+        let script = CustomPlayerScript.makeUserScriptSource(interceptFullscreen: true, showFloatingButton: true)
+        XCTAssertTrue(script.contains("detectPageTheme"))
+        XCTAssertTrue(script.contains("IS_TOP_FRAME"))
+        XCTAssertTrue(script.contains("sb-detected"))
+        XCTAssertTrue(script.contains("sb-badge"))
+        XCTAssertTrue(script.contains("noMedia"))
+        XCTAssertFalse(script.contains("5500"))
+    }
 }
