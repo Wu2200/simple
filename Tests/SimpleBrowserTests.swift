@@ -1967,4 +1967,26 @@ final class SimpleBrowserTests: XCTestCase {
             requestedURL: video1
         ))
     }
+
+    func testAudioBufferedRangesAndAheadCalculation() {
+        let disjoint: [(start: TimeInterval, duration: TimeInterval)] = [
+            (0, 120),
+            (300, 60)
+        ]
+        XCTAssertEqual(CustomPlayerMediaItem.effectiveBufferedEnd(ranges: disjoint, playhead: 30), 120)
+        XCTAssertEqual(CustomPlayerMediaItem.effectiveBufferedEnd(ranges: disjoint, playhead: 310), 360)
+        XCTAssertNil(CustomPlayerMediaItem.effectiveBufferedEnd(ranges: disjoint, playhead: 200))
+
+        XCTAssertEqual(CustomPlayerMediaItem.bufferedDurationAhead(ranges: disjoint, playhead: 30), 90)
+        XCTAssertEqual(CustomPlayerMediaItem.bufferedDurationAhead(ranges: disjoint, playhead: 310), 50)
+        XCTAssertEqual(CustomPlayerMediaItem.bufferedDurationAhead(ranges: disjoint, playhead: 200), 0)
+
+        let invalid: [(start: TimeInterval, duration: TimeInterval)] = [
+            (0, .nan),
+            (10, 0),
+            (20, -5)
+        ]
+        XCTAssertNil(CustomPlayerMediaItem.effectiveBufferedEnd(ranges: invalid, playhead: 0))
+        XCTAssertEqual(CustomPlayerMediaItem.bufferedDurationAhead(ranges: invalid, playhead: 0), 0)
+    }
 }
