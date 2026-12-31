@@ -196,6 +196,20 @@ extension BrowserViewController {
         topController.present(alert, animated: true, completion: nil)
     }
 
+    func tabDidReplaceWebView(_ tab: TabItem, oldWebView: WKWebView) {
+        oldWebView.removeFromSuperview()
+        guard !tabs.isEmpty, tabs.indices.contains(activeTabIndex), tab.id == activeTab.id else {
+            return
+        }
+        mountWebView(tab.webView)
+        bindProgressObservation(to: tab.webView)
+        resetProgress()
+        progressView.alpha = 1
+        progressView.setProgress(0.08, animated: false)
+        updateUIState()
+        updateAddressRightButtons()
+    }
+
     func tabProcessTerminated(_ tab: TabItem) {
         guard !tabs.isEmpty else { return }
 
@@ -241,10 +255,10 @@ extension BrowserViewController {
         if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
             AdBlockManager.shared.performWhenReady { [weak tab] in
                 guard let tab = tab else { return }
-                tab.reloadFromTop()
+                tab.reloadFromTop(checkLiveness: false)
             }
         } else {
-            tab.reloadFromTop()
+            tab.reloadFromTop(checkLiveness: false)
         }
     }
 
