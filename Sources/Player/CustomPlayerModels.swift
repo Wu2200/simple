@@ -213,9 +213,55 @@ struct CustomPlayerMediaItem: Equatable {
         return url.absoluteString.lowercased().contains(".m3u8")
     }
 
+    var canDownload: Bool {
+        guard !isLive else { return false }
+        return url.scheme?.lowercased().hasPrefix("http") == true
+    }
+
+    func buildRequestHeaders(cookieHeader: String?) -> [String: String] {
+        var headers = customHeaders
+        if let ua = userAgent, !ua.isEmpty, headers["User-Agent"] == nil {
+            headers["User-Agent"] = ua
+        }
+        if let ref = referer, !ref.isEmpty, headers["Referer"] == nil {
+            headers["Referer"] = ref
+        }
+        if let origin = origin, !origin.isEmpty, headers["Origin"] == nil {
+            headers["Origin"] = origin
+        }
+        if let cookie = cookieHeader, !cookie.isEmpty, headers["Cookie"] == nil {
+            headers["Cookie"] = cookie
+        }
+        return headers
+    }
+
+    static func sanitizedDownloadFilename(title: String, url: URL, defaultExt: String) -> String {
+        let ext = url.pathExtension.isEmpty ? defaultExt : url.pathExtension
+        let safeTitle = title
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if safeTitle.isEmpty {
+            return defaultExt == "mp3" ? "audio.\(ext)" : "video.\(ext)"
+        }
+        if safeTitle.lowercased().hasSuffix(".\(ext.lowercased())") {
+            return safeTitle
+        }
+        return "\(safeTitle).\(ext)"
+    }
+
+    static func isPlayableLocalMedia(url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if ext == "movpkg" { return true }
+        return audioExtensions.contains(ext) || ["mp4", "mov", "m4v"].contains(ext)
+    }
+
     var formatBadgeText: String {
         let ext = url.pathExtension.uppercased()
         if isLive { return "LIVE" }
+        if ext == "MOVPKG" { return "离线" }
         if !ext.isEmpty && ext.count <= 5 {
             if ext == "M3U8" || ext == "M3U" { return "HLS" }
             return ext
