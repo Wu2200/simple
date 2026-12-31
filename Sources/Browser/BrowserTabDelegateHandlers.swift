@@ -364,7 +364,7 @@ extension BrowserViewController {
         }
         playerVC.onSwitchToAudioMode = { [weak self, weak tab] audioItem, list in
             guard let self = self, let tab = tab else { return }
-            self.presentCustomAudioPlayer(tab: tab, item: audioItem, candidates: list)
+            self.presentCustomAudioPlayer(tab: tab, item: audioItem, candidates: list, animateMiniBar: true)
         }
 
         if let presented = presentedViewController {
@@ -376,7 +376,7 @@ extension BrowserViewController {
         }
     }
 
-    func presentCustomAudioPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem], presentSheet: Bool = false) {
+    func presentCustomAudioPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem], presentSheet: Bool = false, animateMiniBar: Bool = false) {
         let mgr = AudioPlaybackManager.shared
         mgr.onCloseSyncTime = { [weak tab] time in
             tab?.syncCustomPlayerTime(time)
@@ -388,6 +388,9 @@ extension BrowserViewController {
             ownerTabID: tab.id,
             cookieHeaderProvider: makeCookieHeaderProvider(for: tab)
         )
+        if animateMiniBar {
+            miniAudioBar.playAppearAnimation()
+        }
         if presentSheet {
             presentCurrentAudioPlayerSheet(sourceTab: tab)
         }
