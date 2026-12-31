@@ -311,6 +311,8 @@ final class CustomPlayerControlsView: UIView {
     private let topActionsGlass = PlayerGlassCapsuleView()
     let pipButton = UIButton(type: .system)
     let moreButton = UIButton(type: .system)
+    private let networkSpeedGlass = PlayerGlassCapsuleView()
+    private let networkSpeedLabel = UILabel()
 
     // Bottom bar items (NO skip/lock/rotate buttons; times flank lower scrubber)
     let slider = CustomPlayerSlider()
@@ -473,9 +475,19 @@ final class CustomPlayerControlsView: UIView {
         rightStack.spacing = 4
         topActionsGlass.contentView.addSubview(rightStack)
 
+        networkSpeedGlass.translatesAutoresizingMaskIntoConstraints = false
+        networkSpeedGlass.isUserInteractionEnabled = false
+        networkSpeedLabel.translatesAutoresizingMaskIntoConstraints = false
+        networkSpeedLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        networkSpeedLabel.textColor = UIColor.white.withAlphaComponent(0.92)
+        networkSpeedLabel.text = "0.00 MB/s"
+        networkSpeedLabel.textAlignment = .center
+        networkSpeedGlass.contentView.addSubview(networkSpeedLabel)
+
         topBar.addSubview(closeGlass)
         topBar.addSubview(titleStack)
         topBar.addSubview(topActionsGlass)
+        topBar.addSubview(networkSpeedGlass)
 
         let topLeading = closeGlass.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 12)
         let topTrailing = topActionsGlass.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -12)
@@ -518,7 +530,15 @@ final class CustomPlayerControlsView: UIView {
             pipButton.widthAnchor.constraint(equalToConstant: 32),
             pipButton.heightAnchor.constraint(equalToConstant: 32),
             moreButton.widthAnchor.constraint(equalToConstant: 32),
-            moreButton.heightAnchor.constraint(equalToConstant: 32)
+            moreButton.heightAnchor.constraint(equalToConstant: 32),
+
+            networkSpeedGlass.topAnchor.constraint(equalTo: topActionsGlass.bottomAnchor, constant: 6),
+            networkSpeedGlass.trailingAnchor.constraint(equalTo: topActionsGlass.trailingAnchor),
+            networkSpeedGlass.heightAnchor.constraint(equalToConstant: 22),
+
+            networkSpeedLabel.leadingAnchor.constraint(equalTo: networkSpeedGlass.contentView.leadingAnchor, constant: 9),
+            networkSpeedLabel.trailingAnchor.constraint(equalTo: networkSpeedGlass.contentView.trailingAnchor, constant: -9),
+            networkSpeedLabel.centerYAnchor.constraint(equalTo: networkSpeedGlass.contentView.centerYAnchor)
         ])
     }
 
@@ -1011,6 +1031,13 @@ final class CustomPlayerControlsView: UIView {
             UIImage(systemName: closeSymbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: isFullscreen ? 16 : 14, weight: .bold)),
             for: .normal
         )
+    }
+
+    func updateNetworkSpeed(bytesPerSecond: Double, isHidden: Bool = false) {
+        networkSpeedGlass.isHidden = isHidden
+        if !isHidden {
+            networkSpeedLabel.text = CustomPlayerMediaItem.formatNetworkSpeed(bytesPerSecond: bytesPerSecond)
+        }
     }
 
     func updatePiPIcon(isActive: Bool) {
