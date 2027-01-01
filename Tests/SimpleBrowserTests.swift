@@ -2568,5 +2568,25 @@ final class SimpleBrowserTests: XCTestCase {
         )
         XCTAssertEqual(cappedBuf.preferredForward, 3.0, accuracy: 0.001)
         XCTAssertEqual(cappedBuf.maxBuffer, 12.0, accuracy: 0.001)
+
+        XCTAssertEqual(CustomPlayerMediaItem.ksPlayerVideoFrameMaxCount(naturalSize: CGSize(width: 3840, height: 2160), isLive: false), 6)
+        XCTAssertEqual(CustomPlayerMediaItem.ksPlayerVideoFrameMaxCount(naturalSize: CGSize(width: 2560, height: 1440), isLive: false), 10)
+        XCTAssertEqual(CustomPlayerMediaItem.ksPlayerVideoFrameMaxCount(naturalSize: CGSize(width: 1920, height: 1080), isLive: false), 16)
+        XCTAssertEqual(CustomPlayerMediaItem.ksPlayerVideoFrameMaxCount(naturalSize: CGSize(width: 3840, height: 2160), isLive: true), 4)
+
+        let muted = CustomPlayerMediaItem.volumeHUDDescriptor(for: 0)
+        XCTAssertEqual(muted.iconName, "speaker.slash.fill")
+        XCTAssertEqual(muted.text, "音量 0%")
+        XCTAssertEqual(muted.progress, 0, accuracy: 0.001)
+
+        let mid = CustomPlayerMediaItem.volumeHUDDescriptor(for: 0.5)
+        XCTAssertEqual(mid.iconName, "speaker.wave.2.fill")
+        XCTAssertEqual(mid.text, "音量 50%")
+        XCTAssertEqual(mid.progress, 0.5, accuracy: 0.001)
+
+        let full = CustomPlayerMediaItem.volumeHUDDescriptor(for: 1.2)
+        XCTAssertEqual(full.iconName, "speaker.wave.3.fill")
+        XCTAssertEqual(full.text, "音量 100%")
+        XCTAssertEqual(full.progress, 1.0, accuracy: 0.001)
     }
 }
