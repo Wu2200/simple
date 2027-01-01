@@ -2552,6 +2552,8 @@ final class SimpleBrowserTests: XCTestCase {
             TabItem.resolveReloadStrategy(
                 targetURL: pageURL,
                 webViewURL: pageURL,
+                hasCommittedCurrentPage: true,
+                hasCurrentBackForwardItem: true,
                 isDisplayingFailurePage: false,
                 isReloadAfterTermination: false
             ),
@@ -2561,6 +2563,30 @@ final class SimpleBrowserTests: XCTestCase {
             TabItem.resolveReloadStrategy(
                 targetURL: pageURL,
                 webViewURL: pageURL,
+                hasCommittedCurrentPage: false,
+                hasCurrentBackForwardItem: true,
+                isDisplayingFailurePage: false,
+                isReloadAfterTermination: false
+            ),
+            .loadIgnoringLocalCache(pageURL)
+        )
+        XCTAssertEqual(
+            TabItem.resolveReloadStrategy(
+                targetURL: pageURL,
+                webViewURL: pageURL,
+                hasCommittedCurrentPage: true,
+                hasCurrentBackForwardItem: false,
+                isDisplayingFailurePage: false,
+                isReloadAfterTermination: false
+            ),
+            .loadIgnoringLocalCache(pageURL)
+        )
+        XCTAssertEqual(
+            TabItem.resolveReloadStrategy(
+                targetURL: pageURL,
+                webViewURL: pageURL,
+                hasCommittedCurrentPage: true,
+                hasCurrentBackForwardItem: true,
                 isDisplayingFailurePage: false,
                 isReloadAfterTermination: false,
                 forceFreshRequest: true
@@ -2571,6 +2597,8 @@ final class SimpleBrowserTests: XCTestCase {
             TabItem.resolveReloadStrategy(
                 targetURL: pageURL,
                 webViewURL: otherURL,
+                hasCommittedCurrentPage: true,
+                hasCurrentBackForwardItem: true,
                 isDisplayingFailurePage: false,
                 isReloadAfterTermination: false
             ),
@@ -2580,6 +2608,8 @@ final class SimpleBrowserTests: XCTestCase {
             TabItem.resolveReloadStrategy(
                 targetURL: pageURL,
                 webViewURL: pageURL,
+                hasCommittedCurrentPage: true,
+                hasCurrentBackForwardItem: true,
                 isDisplayingFailurePage: true,
                 isReloadAfterTermination: false
             ),
@@ -2589,6 +2619,8 @@ final class SimpleBrowserTests: XCTestCase {
             TabItem.resolveReloadStrategy(
                 targetURL: pageURL,
                 webViewURL: pageURL,
+                hasCommittedCurrentPage: true,
+                hasCurrentBackForwardItem: true,
                 isDisplayingFailurePage: false,
                 isReloadAfterTermination: true
             ),
@@ -2598,11 +2630,23 @@ final class SimpleBrowserTests: XCTestCase {
             TabItem.resolveReloadStrategy(
                 targetURL: nil,
                 webViewURL: nil,
+                hasCommittedCurrentPage: false,
+                hasCurrentBackForwardItem: false,
                 isDisplayingFailurePage: false,
                 isReloadAfterTermination: false
             ),
             .reloadFallback
         )
+
+        let dormantTab = TabItem(initialHost: "example.com", isDormant: true)
+        XCTAssertTrue(dormantTab.isDormantRestoreTab)
+        dormantTab.restoreSession(url: pageURL, title: "Example")
+        XCTAssertTrue(dormantTab.hasPendingRestoreURL)
+        let restored = dormantTab.consumePendingRestoreURL()
+        XCTAssertEqual(restored, pageURL)
+        XCTAssertFalse(dormantTab.hasPendingRestoreURL)
+        XCTAssertFalse(dormantTab.isDormantRestoreTab)
+        dormantTab.destroy()
 
         let normalTypes = WebsiteCleaner.cacheDataTypes(includeServiceWorkers: false)
         XCTAssertTrue(normalTypes.contains(WKWebsiteDataTypeDiskCache))
