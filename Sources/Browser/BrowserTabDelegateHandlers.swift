@@ -83,6 +83,14 @@ extension BrowserViewController {
             })
         }
 
+        let copyableText = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !copyableText.isEmpty {
+            alert.addAction(UIAlertAction(title: "拷贝文字", style: .default) { [weak self] _ in
+                UIPasteboard.general.string = copyableText
+                self?.showToastNotice("已拷贝文字")
+            })
+        }
+
         if let imgStr = imageURLString, !imgStr.isEmpty {
             alert.addAction(UIAlertAction(title: "保存图片到相册", style: .default) { [weak self] _ in
                 self?.activeTab.saveImageToPhotos(from: imgStr)
