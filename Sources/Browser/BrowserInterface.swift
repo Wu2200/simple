@@ -128,13 +128,6 @@ extension BrowserViewController {
             for: .touchUpInside
         )
 
-        let longPressReload = UILongPressGestureRecognizer(
-            target: self,
-            action: #selector(handleReloadLongPress(_:))
-        )
-        longPressReload.minimumPressDuration = 0.45
-        reloadButton.addGestureRecognizer(longPressReload)
-
         clearButton.translatesAutoresizingMaskIntoConstraints = false
         clearButton.tintColor = UIColor(red: 0.48, green: 0.48, blue: 0.51, alpha: 1.0)
         clearButton.setImage(
