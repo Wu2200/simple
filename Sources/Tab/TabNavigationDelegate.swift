@@ -273,7 +273,6 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
             )
         }
         ensureCoreScripts()
-        ensureCosmeticRulesAppliedOnCurrentPage()
         applyDesktopViewAdaptationIfNeeded()
         injectInlineVideoHelper()
         if !hasInjectedScriptsForCurrentPage {
@@ -330,7 +329,6 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
             )
         }
         injectAndRunUserScripts()
-        ensureCosmeticRulesAppliedOnCurrentPage()
         if !externalFrameMedia.isEmpty {
             syncExternalFrameMediaToMainFrame()
         }
