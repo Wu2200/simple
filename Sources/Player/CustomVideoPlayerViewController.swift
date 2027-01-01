@@ -3,7 +3,6 @@ import AVKit
 import MediaPlayer
 import Network
 import UIKit
-import VLCKitSPM
 
 private final class PlayerRenderView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -171,9 +170,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var windowDragStartOrigin: CGPoint = .zero
     private var windowDragPan: UIPanGestureRecognizer?
     private var contentPanGesture: UIPanGestureRecognizer?
-    private var singleTapGesture: UITapGestureRecognizer?
-    private var doubleTapGesture: UITapGestureRecognizer?
-    private var longPressGesture: UILongPressGestureRecognizer?
     private var currentVideoAspectRatio: CGFloat = 16.0 / 9.0
 
     var isPlayerFullscreen: Bool { isFullscreen }
@@ -192,18 +188,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
-    private var activeEngine: CustomVideoPlayerEngine = CustomPlayerSettings.shared.videoPlayerEngine
-    private var isUsingVLC: Bool { activeEngine == .vlc }
-    private var hasActivePlayer: Bool { isUsingVLC ? (vlcController != nil) : (player != nil) }
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
-    private var vlcController: VLCEngineController?
-    private var vlcTimeTimer: Timer?
-    private var vlcIsBuffering = false
-    private var lastVLCSnapshot: VLCPlaybackSnapshot?
-    private var lastDisplayedVLCBadge: String?
-    private var lastVLCDecodedVideo: Int = 0
-    private var lastVLCDecodedAdvanceTimestamp: TimeInterval = 0
     private var timeObserverToken: Any?
     private var statusObservation: NSKeyValueObservation?
     private var bufferEmptyObservation: NSKeyValueObservation?
@@ -340,7 +326,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                     iconName: hud.iconName,
                     text: hud.text,
                     progress: hud.progress,
-                    autoHideAfter: 1.2
+                    autoHideAfter: 1.0
                 )
             }
         }
@@ -446,7 +432,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.setControlsVisible(true, animated: true)
         controlsView.updatePlayingState(
             isPlaying: isPlaying,
-            isBuffering: isBufferingNow
+            isBuffering: player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
         )
         controlsView.showHUD(
             iconName: isPlaying ? "play.fill" : "pause.fill",
@@ -598,7 +584,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         renderView.translatesAutoresizingMaskIntoConstraints = false
         renderView.backgroundColor = .black
-        renderView.isUserInteractionEnabled = false
         renderView.playerLayer.videoGravity = .resizeAspect
         videoCardView.addSubview(renderView)
 
@@ -720,7 +705,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.backdropView.backgroundColor = fullscreen ? .black : .clear
             self.controlsView.hideFloatingSeek(after: 0, animated: false)
             self.controlsView.applyLayoutMode(isFullscreen: fullscreen, forceVisible: fullscreen)
-            self.videoCardView.bringSubviewToFront(self.controlsView)
             self.view.layoutIfNeeded()
             self.updateVideoShadowPath()
         }
@@ -832,12 +816,10 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
         singleTap.numberOfTapsRequired = 1
         singleTap.delegate = self
-        singleTapGesture = singleTap
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
         doubleTap.delegate = self
-        doubleTapGesture = doubleTap
         singleTap.require(toFail: doubleTap)
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -853,7 +835,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.35
         longPress.delegate = self
-        longPressGesture = longPress
 
         videoShadowView.addGestureRecognizer(dragPan)
         videoCardView.addGestureRecognizer(singleTap)
@@ -1069,19 +1050,19 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     @objc private func handleMemoryWarning() {
-        guard !isTransitioningOut, hasActivePlayer else { return }
+        guard !isTransitioningOut, let item = playerItem else { return }
         let effectiveCap = CustomPlayerMediaItem.memoryPressureBufferCap(
             configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
             presentationSize: currentPresentationSize
         )
         isMemoryPressureBufferCapped = true
         cappedForwardBufferDuration = effectiveCap
-        playerItem?.preferredForwardBufferDuration = effectiveCap
+        item.preferredForwardBufferDuration = effectiveCap
     }
 
     @objc private func handleMediaServicesWereReset() {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, !self.isTransitioningOut, self.hasActivePlayer else { return }
+            guard let self = self, !self.isTransitioningOut, self.player != nil else { return }
             self.lastDiagnosis = .mediaServicesReset
             self.setupAudioSession()
             let resumeAt = self.pendingSeekTarget ?? self.currentTime
@@ -1104,9 +1085,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             case .ended:
                 let optVal = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let options = AVAudioSession.InterruptionOptions(rawValue: optVal)
-                if options.contains(.shouldResume), self.wantsPlayback, self.hasActivePlayer {
+                if options.contains(.shouldResume), self.wantsPlayback, let player = self.player {
                     self.setupAudioSession()
-                    self.resumeActiveEnginePlayback()
+                    player.playImmediately(atRate: self.currentRate)
                     self.scheduleStallRecoveryIfNeeded(targetTime: self.pendingSeekTarget ?? self.currentTime)
                 }
             @unknown default:
@@ -1129,7 +1110,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         if abs(currentRate - persistedRate) > 0.001 {
             currentRate = persistedRate
             if isPlaying && !isLongPressSpeedActive {
-                applyActiveEngineRate(persistedRate)
+                player?.rate = persistedRate
             }
         }
         rebuildMenus()
@@ -1211,22 +1192,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         presentationSizeObservation?.invalidate()
         presentationSizeObservation = nil
         destroyPiPController()
-        vlcTimeTimer?.invalidate()
-        vlcTimeTimer = nil
-        vlcIsBuffering = false
-        lastVLCSnapshot = nil
-        lastDisplayedVLCBadge = nil
-        lastVLCDecodedVideo = 0
-        lastVLCDecodedAdvanceTimestamp = 0
-        if let vlc = vlcController {
-            vlc.onStateChanged = nil
-            vlc.onTimeChanged = nil
-            vlc.renderView.removeFromSuperview()
-            vlc.shutdown()
-        }
-        vlcController = nil
-        renderView.isHidden = false
-
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         renderView.player = nil
@@ -1270,10 +1235,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.updateResolution("")
 
         let itemToLoad = currentItem
-        activeEngine = CustomPlayerSettings.shared.videoPlayerEngine
         let startPlayback: (String?) -> Void = { [weak self] cookieHeader in
             guard let self = self, !self.isTransitioningOut, self.currentItem.url == itemToLoad.url else { return }
-            self.startActiveEngine(for: itemToLoad, cookieHeader: cookieHeader, autoPlay: true)
+            self.startAVPlayer(for: itemToLoad, cookieHeader: cookieHeader, autoPlay: true)
         }
 
         if let provider = cookieHeaderProvider, !itemToLoad.isLocalPlaybackURL {
@@ -1323,7 +1287,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 return
             }
             self.isRebuildingPlayer = false
-            self.startActiveEngine(for: itemToLoad, cookieHeader: cookieHeader, autoPlay: autoPlay)
+            self.startAVPlayer(for: itemToLoad, cookieHeader: cookieHeader, autoPlay: autoPlay)
         }
 
         if let provider = cookieHeaderProvider, !itemToLoad.isLocalPlaybackURL {
@@ -1337,296 +1301,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
-    private func startActiveEngine(for item: CustomPlayerMediaItem, cookieHeader: String?, autoPlay: Bool = true) {
-        if isUsingVLC {
-            startVLCPlayer(for: item, cookieHeader: cookieHeader, autoPlay: autoPlay)
-        } else {
-            startAVPlayer(for: item, cookieHeader: cookieHeader, autoPlay: autoPlay)
-        }
-    }
-
-    private func applyActiveEngineRate(_ rate: Float) {
-        if isUsingVLC {
-            vlcController?.setRate(rate)
-        } else {
-            player?.rate = rate
-        }
-    }
-
-    private func resumeActiveEnginePlayback() {
-        if isUsingVLC {
-            guard let vlc = vlcController else { return }
-            vlc.setRate(currentRate)
-            vlc.play()
-        } else {
-            player?.playImmediately(atRate: currentRate)
-        }
-    }
-
-    private func startVLCPlayer(for item: CustomPlayerMediaItem, cookieHeader: String?, autoPlay: Bool = true) {
-        lastCookieHeader = cookieHeader
-        let headers = item.isLocalPlaybackURL ? [:] : item.buildRequestHeaders(cookieHeader: cookieHeader)
-        let networkCachingMs = CustomPlayerMediaItem.vlcNetworkCachingMilliseconds(
-            configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
-            memoryPressureCapped: isMemoryPressureBufferCapped,
-            cappedSeconds: cappedForwardBufferDuration
-        )
-
-        let vlc = VLCEngineController()
-        let vlcView = vlc.renderView
-        vlcView.isUserInteractionEnabled = false
-        vlcView.translatesAutoresizingMaskIntoConstraints = false
-        videoCardView.insertSubview(vlcView, belowSubview: controlsView)
-        videoCardView.bringSubviewToFront(controlsView)
-        NSLayoutConstraint.activate([
-            vlcView.topAnchor.constraint(equalTo: videoCardView.topAnchor),
-            vlcView.leadingAnchor.constraint(equalTo: videoCardView.leadingAnchor),
-            vlcView.trailingAnchor.constraint(equalTo: videoCardView.trailingAnchor),
-            vlcView.bottomAnchor.constraint(equalTo: videoCardView.bottomAnchor)
-        ])
-        vlcView.layoutIfNeeded()
-        renderView.isHidden = true
-
-        vlc.onStateChanged = { [weak self, weak vlc] state in
-            guard let self = self, let vlc = vlc, vlc === self.vlcController, !self.isTransitioningOut else { return }
-            self.handleVLCStateChanged(vlc, state: state)
-        }
-        vlc.onTimeChanged = { [weak self, weak vlc] seconds in
-            guard let self = self, let vlc = vlc, vlc === self.vlcController, !self.isTransitioningOut else { return }
-            self.handleVLCTimeUpdate(seconds)
-        }
-
-        self.vlcController = vlc
-        self.vlcIsBuffering = true
-        self.lastVLCSnapshot = nil
-        self.lastDisplayedVLCBadge = nil
-        self.lastVLCDecodedVideo = 0
-        self.lastVLCDecodedAdvanceTimestamp = 0
-        self.wantsPlayback = autoPlay
-
-        setupPiP()
-        resetNetworkSpeedCounters()
-        updateNetworkSpeedSamplingState()
-        controlsView.slider.bufferedValue = 0
-
-        vlc.start(
-            url: item.url,
-            headers: headers,
-            networkCachingMs: networkCachingMs,
-            initialRate: currentRate,
-            isFillMode: isFillMode,
-            autoPlay: autoPlay
-        )
-
-        startVLCTimeTimer()
-        if autoPlay {
-            startPlaybackHealthTimer()
-            scheduleStallRecoveryIfNeeded(targetTime: pendingRecoveryResumeTime ?? currentTime, delay: 10.0)
-        }
-    }
-
-    private func isVLCActivelyAdvancing(now: TimeInterval = CACurrentMediaTime()) -> Bool {
-        let playheadRecent = lastPlayheadAdvanceTimestamp > 0 && (now - lastPlayheadAdvanceTimestamp) < 2.5
-        let decodeRecent = lastVLCDecodedAdvanceTimestamp > 0 && (now - lastVLCDecodedAdvanceTimestamp) < 2.5
-        return playheadRecent || decodeRecent
-    }
-
-    private func markVLCAsActivelyPlaying() {
-        let wasBuffering = vlcIsBuffering
-        vlcIsBuffering = false
-        stallRetryCount = 0
-        isStallRecovering = false
-        stallSinceTimestamp = nil
-        cancelStallRecovery()
-        controlsView.hideError()
-        controlsView.loadingIndicator.stopAnimating()
-        controlsView.updatePlayingState(isPlaying: true, isBuffering: false)
-        if wasBuffering {
-            updateNetworkSpeedSamplingState()
-        }
-    }
-
-    private func handleVLCStateChanged(_ vlc: VLCEngineController, state: VLCMediaPlayerState) {
-        let snap = vlc.snapshot()
-        lastVLCSnapshot = snap
-
-        switch state {
-        case .opening, .buffering:
-            // MobileVLCKit frequently stays in or emits spurious .buffering events while frames are actively decoding
-            if vlc.hasStartedPlaying || isVLCActivelyAdvancing() {
-                break
-            }
-            vlcIsBuffering = true
-            controlsView.loadingIndicator.startAnimating()
-            controlsView.updatePlayingState(isPlaying: false, isBuffering: true)
-            if wantsPlayback {
-                scheduleStallRecoveryIfNeeded(targetTime: pendingSeekTarget ?? currentTime, delay: 8.0)
-            }
-        case .playing:
-            vlcIsBuffering = false
-            stallRetryCount = 0
-            isStallRecovering = false
-            cancelStallRecovery()
-            controlsView.hideError()
-            controlsView.loadingIndicator.stopAnimating()
-            if snap.duration > 0 {
-                currentDuration = snap.duration
-                controlsView.durationLabel.text = CustomPlayerMediaItem.formatTime(snap.duration)
-            } else if currentItem.isLive {
-                currentDuration = 0
-                controlsView.durationLabel.text = "直播"
-            }
-            applyInitialResumeSeekIfNeeded()
-            updateVideoMetadataFromVLC(snap)
-            controlsView.updatePlayingState(isPlaying: true, isBuffering: false)
-            scheduleAutoHide()
-        case .paused:
-            if wantsPlayback && isVLCActivelyAdvancing() {
-                break
-            }
-            vlcIsBuffering = false
-            controlsView.loadingIndicator.stopAnimating()
-            controlsView.updatePlayingState(isPlaying: false, isBuffering: false)
-        case .ended:
-            wantsPlayback = false
-            cancelStallRecovery()
-            stopPlaybackHealthTimer()
-            isSeekInFlight = false
-            pendingSeekTarget = nil
-            seekFallbackWorkItem?.cancel()
-            seekFallbackWorkItem = nil
-            CustomPlayerProgressStore.shared.saveProgress(0, duration: currentDuration, for: currentItem.url)
-            controlsView.loadingIndicator.stopAnimating()
-            controlsView.updatePlayingState(isPlaying: false, isBuffering: false)
-            controlsView.setControlsVisible(true, animated: true)
-            cancelAutoHide()
-        case .error:
-            let offlineRemote = !currentItem.isLocalPlaybackURL && !isNetworkSatisfied
-            if offlineRemote {
-                recordDiagnosis(.noNetwork)
-            }
-            if !offlineRemote,
-               !CustomPlayerMediaItem.isFatalNetworkDiagnosis(lastDiagnosis),
-               wantsPlayback,
-               autoRebuildCount < maxAutoRebuildCount {
-                autoRebuildCount += 1
-                rebuildPlayerPreservingPosition(
-                    at: pendingSeekTarget ?? currentTime,
-                    autoPlay: true,
-                    hudText: "播放中断，正在恢复…"
-                )
-            } else {
-                wantsPlayback = false
-                cancelStallRecovery()
-                stopPlaybackHealthTimer()
-                let msg = lastDiagnosis != .unknown
-                    ? CustomPlayerMediaItem.diagnosisMessage(for: lastDiagnosis, fallbackHint: lastErrorLogHint)
-                    : "VLC 播放失败，请重试或切换回系统 AVPlayer"
-                controlsView.showError(msg)
-            }
-        case .stopped, .esAdded:
-            break
-        @unknown default:
-            break
-        }
-        updateNetworkSpeedSamplingState()
-    }
-
-    private func handleVLCTimeUpdate(_ sec: TimeInterval) {
-        guard !isScrubbing, sec.isFinite, sec >= 0 else { return }
-        if let pending = pendingSeekTarget {
-            if abs(sec - pending) <= max(CustomPlayerMediaItem.seekLandingTolerance, 1.5) {
-                isSeekInFlight = false
-                pendingSeekTarget = nil
-                seekFallbackWorkItem?.cancel()
-                seekFallbackWorkItem = nil
-            } else {
-                return
-            }
-        }
-        if lastHealthPlayhead < 0 || abs(sec - lastHealthPlayhead) >= 0.25 {
-            lastHealthPlayhead = sec
-            lastPlayheadAdvanceTimestamp = CACurrentMediaTime()
-            stallSinceTimestamp = nil
-            if wantsPlayback && !(vlcController?.isPausedRequested ?? true) {
-                markVLCAsActivelyPlaying()
-            }
-            if autoRebuildCount > 0 && abs(sec - lastRebuildOriginTime) >= 3.0 {
-                autoRebuildCount = 0
-                lastDiagnosis = .unknown
-                lastErrorLogHint = nil
-            } else if autoRebuildCount == 0 && stallRetryCount == 0 {
-                lastDiagnosis = .unknown
-                lastErrorLogHint = nil
-            }
-        }
-        currentTime = sec
-        syncVisiblePlaybackTimeUI()
-    }
-
-    private func startVLCTimeTimer() {
-        vlcTimeTimer?.invalidate()
-        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
-            self?.handleVLCTimeTick()
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        vlcTimeTimer = timer
-    }
-
-    private func handleVLCTimeTick() {
-        guard let vlc = vlcController else { return }
-        let snap = vlc.snapshot()
-        lastVLCSnapshot = snap
-
-        if snap.decodedVideo > lastVLCDecodedVideo {
-            lastVLCDecodedVideo = snap.decodedVideo
-            lastVLCDecodedAdvanceTimestamp = CACurrentMediaTime()
-            if wantsPlayback && !vlc.isPausedRequested {
-                markVLCAsActivelyPlaying()
-            }
-        }
-
-        if snap.duration > 0 && abs(snap.duration - currentDuration) > 0.5 {
-            currentDuration = snap.duration
-            controlsView.durationLabel.text = CustomPlayerMediaItem.formatTime(snap.duration)
-        }
-        if snap.timePos > 0 {
-            handleVLCTimeUpdate(snap.timePos)
-        }
-        if snap.videoSize.width > 0 && snap.videoSize.height > 0 {
-            updateVideoMetadataFromVLC(snap)
-        }
-    }
-
-    private func updateVideoMetadataFromVLC(_ snap: VLCPlaybackSnapshot) {
-        let size = snap.videoSize
-        guard size.width > 0 && size.height > 0 else { return }
-        let resText = CustomPlayerMediaItem.formatResolution(size: size)
-        let badge = CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: resText, lostPictures: snap.lostPictures)
-        let sizeUnchanged = abs(size.width - currentPresentationSize.width) < 1
-            && abs(size.height - currentPresentationSize.height) < 1
-            && hasKnownPresentationSize
-        if sizeUnchanged && badge == lastDisplayedVLCBadge {
-            return
-        }
-        hasKnownPresentationSize = true
-        currentPresentationSize = size
-        lastDisplayedVLCBadge = badge
-        let ratio = min(max(size.width / size.height, 0.56), 2.1)
-        if abs(ratio - currentVideoAspectRatio) > 0.08 {
-            currentVideoAspectRatio = ratio
-            if !isFullscreen && !isTransitioningOut {
-                updateWindowCardLayout()
-                UIView.animate(withDuration: 0.25) {
-                    self.view.layoutIfNeeded()
-                }
-            }
-        }
-        controlsView.updateResolution(badge)
-    }
-
     private func startAVPlayer(for item: CustomPlayerMediaItem, cookieHeader: String?, autoPlay: Bool = true) {
-        renderView.isHidden = false
         self.lastCookieHeader = cookieHeader
         let headers = item.buildRequestHeaders(cookieHeader: cookieHeader)
 
@@ -1672,8 +1347,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func updateNetworkSpeedSamplingState() {
-        let isBuffering = isBufferingNow
-        let shouldRun = hasActivePlayer
+        let isBuffering = player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        let shouldRun = playerItem != nil
             && !isTransitioningOut
             && !isAppInBackground
             && !currentItem.isLocalPlaybackURL
@@ -1697,9 +1372,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func currentAccessLogTotalBytes() -> Int64 {
-        if isUsingVLC {
-            return max(0, lastVLCSnapshot?.bytesRead ?? 0)
-        }
         guard let events = playerItem?.accessLog()?.events else { return 0 }
         var totalBytes: Int64 = 0
         for event in events where event.numberOfBytesTransferred > 0 {
@@ -1717,10 +1389,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func currentBufferedAhead(for playhead: TimeInterval) -> TimeInterval {
-        if isUsingVLC {
-            return 0
-        }
-        return CustomPlayerMediaItem.bufferedDurationAhead(
+        CustomPlayerMediaItem.bufferedDurationAhead(
             ranges: loadedRangeTuples(from: playerItem),
             playhead: playhead
         )
@@ -1728,9 +1397,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func updateBufferedProgressUI(for playhead: TimeInterval) {
         guard currentDuration > 0 else { return }
-        if isUsingVLC {
-            return
-        }
         let ranges = loadedRangeTuples(from: playerItem)
         if let end = CustomPlayerMediaItem.effectiveBufferedEnd(ranges: ranges, playhead: playhead) {
             let progress = Float(min(max(end / currentDuration, 0), 1))
@@ -1743,7 +1409,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func startPlaybackHealthTimer() {
         playbackHealthTimer?.invalidate()
-        lastHealthPlayhead = isUsingVLC ? (lastVLCSnapshot?.timePos ?? -1) : (player?.currentTime().seconds ?? -1)
+        lastHealthPlayhead = player?.currentTime().seconds ?? -1
         let playhead = pendingSeekTarget ?? currentTime
         lastHealthBufferedAhead = currentBufferedAhead(for: playhead)
         lastHealthBytesTransferred = currentAccessLogTotalBytes()
@@ -1774,40 +1440,21 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
               !isTransitioningOut,
               !isAppInBackground,
               !isScrubbing,
-              !isRebuildingPlayer else {
+              !isRebuildingPlayer,
+              let player = player,
+              let item = playerItem,
+              item.status == .readyToPlay else {
             return
         }
 
-        let isEngineReady: Bool
-        let isWaiting: Bool
-        let isActivelyPlaying: Bool
-        let rawPlayhead: TimeInterval
-
-        if isUsingVLC {
-            guard let vlc = vlcController, (vlc.hasStartedPlaying || isVLCActivelyAdvancing()), let snap = lastVLCSnapshot else { return }
-            if isVLCActivelyAdvancing() {
-                stallSinceTimestamp = nil
-                return
-            }
-            isEngineReady = true
-            isActivelyPlaying = snap.isPlaying && snap.state == .playing
-            isWaiting = !isActivelyPlaying && (vlcIsBuffering || snap.state == .buffering || snap.state == .opening)
-            rawPlayhead = snap.timePos
-        } else {
-            guard let player = player, let item = playerItem, item.status == .readyToPlay else { return }
-            isEngineReady = true
-            let status = player.timeControlStatus
-            isWaiting = status == .waitingToPlayAtSpecifiedRate
-            isActivelyPlaying = status == .playing
-            rawPlayhead = player.currentTime().seconds
-        }
-
-        guard isEngineReady, isWaiting || isActivelyPlaying else {
+        let status = player.timeControlStatus
+        guard status == .waitingToPlayAtSpecifiedRate || status == .playing else {
             stallSinceTimestamp = nil
             return
         }
 
         let now = CACurrentMediaTime()
+        let rawPlayhead = player.currentTime().seconds
         let enginePlayhead = (rawPlayhead.isFinite && rawPlayhead >= 0) ? rawPlayhead : currentTime
         let uiPlayhead = pendingSeekTarget ?? currentTime
         let bufferedAhead = currentBufferedAhead(for: uiPlayhead)
@@ -1836,7 +1483,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         if bytesGrew || bufferGrew {
             lastHealthBufferedAhead = bufferedAhead
             lastHealthBytesTransferred = max(lastHealthBytesTransferred, totalBytes)
-            if isWaiting && bufferedAhead < 10.0 && frozenDuration < 12.0 {
+            if status == .waitingToPlayAtSpecifiedRate && bufferedAhead < 10.0 && frozenDuration < 12.0 {
                 stallSinceTimestamp = nil
                 return
             }
@@ -1851,7 +1498,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let stalledFor = now - (stallSinceTimestamp ?? now)
         if stalledFor >= 3.0 && !isSeekInFlight && stallRecoveryWorkItem == nil && !isProbingConnectivity {
             // Decoder hang (has buffer ahead and still frozen) or network stall with zero progress
-            let isLikelyDecoderFreeze = (isActivelyPlaying && bufferedAhead >= 6.0 && stalledFor >= 6.0)
+            let isLikelyDecoderFreeze = (status == .playing && bufferedAhead >= 6.0 && stalledFor >= 6.0)
             if isLikelyDecoderFreeze {
                 lastDiagnosis = .decoderFreeze
                 triggerStallRecoveryStep(targetTime: uiPlayhead, forceRebuild: true)
