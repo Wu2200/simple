@@ -671,9 +671,10 @@ extension TabItem {
 
     @objc func handleAdBlockRulesAppliedNotification(_ notification: Notification) {
         guard let targetWebView = notification.object as? WKWebView, targetWebView == self.webView else { return }
+        guard !isDormantRestoreTab else { return }
         let host = (notification.userInfo?["host"] as? String) ?? navigationActionURL?.host ?? url?.host ?? webView.url?.host
         lastAppliedAdBlockActive = AdBlockManager.shared.shouldBlock(for: host)
-        rebuildUserContentScripts(forHost: host, force: true)
+        rebuildUserContentScripts(forHost: host, force: false)
     }
 
     @objc func handleUserScriptsUpdatedNotification(_ notification: Notification) {
@@ -781,6 +782,7 @@ extension TabItem {
     }
 
     func applyDebugMonitoringState(enabled: Bool) {
+        guard !isDormantRestoreTab else { return }
         rebuildUserContentScripts(force: false)
         guard !isOnHome, !isDisplayingFailurePage, let currentURL = webView.url, currentURL.absoluteString != "about:blank" else {
             return
