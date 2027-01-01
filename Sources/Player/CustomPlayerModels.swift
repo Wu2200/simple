@@ -7,6 +7,46 @@ enum CustomPlayerMediaKind: String, Equatable {
     case audio
 }
 
+enum CustomVideoPlayerEngine: String, CaseIterable, Equatable {
+    case avPlayer = "avPlayer"
+    case ksMEPlayer = "ksMEPlayer"
+
+    var displayName: String {
+        switch self {
+        case .avPlayer:
+            return "系统 AVPlayer"
+        case .ksMEPlayer:
+            return "FFmpeg (KSPlayer)"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .avPlayer:
+            return "AVPlayer"
+        case .ksMEPlayer:
+            return "FFmpeg"
+        }
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .avPlayer:
+            return "系统 AVPlayer（默认）"
+        case .ksMEPlayer:
+            return "FFmpeg（KSPlayer）"
+        }
+    }
+
+    static func resolve(from raw: String?) -> CustomVideoPlayerEngine {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let engine = CustomVideoPlayerEngine(rawValue: raw) else {
+            return .avPlayer
+        }
+        return engine
+    }
+}
+
 enum CustomPlayerPageTheme: String, Equatable {
     case light
     case dark
@@ -239,6 +279,37 @@ struct CustomPlayerMediaItem: Equatable {
             headers["Cookie"] = cookie
         }
         return headers
+    }
+
+    static func buildKSPlayerHeaderConfiguration(from headers: [String: String]) -> (userAgent: String?, extraHeaders: [String: String]) {
+        var userAgent: String?
+        var extraHeaders: [String: String] = [:]
+        for (key, value) in headers {
+            let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedKey.isEmpty, !trimmedValue.isEmpty else { continue }
+            if trimmedKey.lowercased() == "user-agent" {
+                userAgent = trimmedValue
+            } else {
+                extraHeaders[trimmedKey] = trimmedValue
+            }
+        }
+        return (userAgent, extraHeaders)
+    }
+
+    static func ksPlayerBufferDurations(
+        configuredSeconds: Double,
+        memoryPressureCapped: Bool,
+        cappedSeconds: Double
+    ) -> (preferredForward: TimeInterval, maxBuffer: TimeInterval) {
+        let base = configuredSeconds.isFinite && configuredSeconds > 0
+            ? configuredSeconds
+            : CustomPlayerSettings.defaultForwardBufferDuration
+        let cap = cappedSeconds.isFinite && cappedSeconds > 0 ? cappedSeconds : 12.0
+        let effective = max(3.0, memoryPressureCapped ? min(base, cap) : base)
+        let preferredForward = min(max(0.5, effective), 3.0)
+        let maxBuffer = max(effective, preferredForward)
+        return (preferredForward, maxBuffer)
     }
 
     static func sanitizedDownloadFilename(title: String, url: URL, defaultExt: String) -> String {
@@ -762,6 +833,7 @@ final class CustomPlayerSettings {
         static let autoRotateLandscape = "simple_custom_player_auto_rotate_landscape_v2"
         static let syncProgressBack = "simple_custom_player_sync_progress_back_v1"
         static let forwardBufferDuration = "simple_custom_player_forward_buffer_duration_v1"
+        static let videoPlayerEngine = "simple_custom_player_video_engine_v1"
         static let floatingButtonPosX = "simple_custom_player_floating_btn_pos_x_v1"
         static let floatingButtonPosY = "simple_custom_player_floating_btn_pos_y_v1"
         static let miniAudioBarPosX = "simple_custom_player_mini_audio_pos_x_v1"
@@ -913,6 +985,14 @@ final class CustomPlayerSettings {
         }
         set {
             defaults.set(Self.sanitizedForwardBufferDuration(newValue), forKey: Keys.forwardBufferDuration)
+            notifyChanged()
+        }
+    }
+
+    var videoPlayerEngine: CustomVideoPlayerEngine {
+        get { CustomVideoPlayerEngine.resolve(from: defaults.string(forKey: Keys.videoPlayerEngine)) }
+        set {
+            defaults.set(newValue.rawValue, forKey: Keys.videoPlayerEngine)
             notifyChanged()
         }
     }
