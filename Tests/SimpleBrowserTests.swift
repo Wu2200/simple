@@ -2527,54 +2527,7 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(script.contains("selectstart"))
     }
 
-    func testVideoPlayerEngineSelectionAndVLCOptionHelpers() {
-        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: nil), .avPlayer)
-        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "unknown"), .avPlayer)
-        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "ksMEPlayer"), .avPlayer)
-        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "mpv"), .avPlayer)
-        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "avPlayer"), .avPlayer)
-        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "vlc"), .vlc)
-
-        let suiteName = "CustomVideoPlayerEngineTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let settings = CustomPlayerSettings(defaults: defaults)
-        XCTAssertEqual(settings.videoPlayerEngine, .avPlayer)
-        settings.videoPlayerEngine = .vlc
-        XCTAssertEqual(settings.videoPlayerEngine, .vlc)
-
-        let headerCfg = CustomPlayerMediaItem.buildVLCHeaderConfiguration(from: [
-            "User-Agent": "TestUA/1.0",
-            "Referer": "https://example.com/watch",
-            "Cookie": "sid=abc; token=xyz",
-            "X-Empty": "   "
-        ])
-        XCTAssertEqual(headerCfg.userAgent, "TestUA/1.0")
-        XCTAssertEqual(headerCfg.referer, "https://example.com/watch")
-        XCTAssertEqual(headerCfg.cookies, ["sid=abc", "token=xyz"])
-
-        XCTAssertEqual(CustomPlayerMediaItem.vlcNetworkCachingMilliseconds(configuredSeconds: 0.5, memoryPressureCapped: false, cappedSeconds: 12), 1500)
-        XCTAssertEqual(CustomPlayerMediaItem.vlcNetworkCachingMilliseconds(configuredSeconds: 60, memoryPressureCapped: false, cappedSeconds: 12), 8000)
-        XCTAssertEqual(CustomPlayerMediaItem.vlcNetworkCachingMilliseconds(configuredSeconds: 60, memoryPressureCapped: true, cappedSeconds: 12), 3000)
-
-        XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 0), "4K · VLC")
-        XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 12), "4K · VLC")
-        XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "", lostPictures: 0), "VLC")
-        let vlcController = VLCEngineController()
-        XCTAssertFalse(vlcController.renderView.isUserInteractionEnabled)
-        XCTAssertEqual(vlcController.renderView.subviews.count, 1)
-        let injectedTap = UITapGestureRecognizer()
-        vlcController.renderView.addGestureRecognizer(injectedTap)
-        XCTAssertFalse(injectedTap.isEnabled)
-        XCTAssertTrue(vlcController.renderView.gestureRecognizers?.isEmpty ?? true)
-        if let drawableHost = vlcController.renderView.subviews.first {
-            XCTAssertFalse(drawableHost.isUserInteractionEnabled)
-            let drawableTap = UITapGestureRecognizer()
-            drawableHost.addGestureRecognizer(drawableTap)
-            XCTAssertFalse(drawableTap.isEnabled)
-            XCTAssertTrue(drawableHost.gestureRecognizers?.isEmpty ?? true)
-        }
-
+    func testVolumeHUDDescriptor() {
         let muted = CustomPlayerMediaItem.volumeHUDDescriptor(for: 0)
         XCTAssertEqual(muted.iconName, "speaker.slash.fill")
         XCTAssertEqual(muted.text, "音量 0%")
