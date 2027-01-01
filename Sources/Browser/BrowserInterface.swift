@@ -238,8 +238,8 @@ extension BrowserViewController {
             self.load(url: item.url)
         }
         NSLayoutConstraint.activate([
-            addressSuggestionsView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            addressSuggestionsView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            addressSuggestionsView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            addressSuggestionsView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             addressSuggestionsView.bottomAnchor.constraint(equalTo: bottomPanel.topAnchor, constant: -8),
             addressSuggestionsView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
         ])
@@ -329,11 +329,11 @@ extension BrowserViewController {
                 constant: 8
             ),
             addressContainer.leadingAnchor.constraint(
-                equalTo: bottomPanel.leadingAnchor,
+                equalTo: bottomPanel.safeAreaLayoutGuide.leadingAnchor,
                 constant: 14
             ),
             addressContainer.trailingAnchor.constraint(
-                equalTo: bottomPanel.trailingAnchor,
+                equalTo: bottomPanel.safeAreaLayoutGuide.trailingAnchor,
                 constant: -14
             ),
             addressContainer.heightAnchor.constraint(equalToConstant: 44),
@@ -422,11 +422,11 @@ extension BrowserViewController {
                 constant: 4
             ),
             navigationStack.leadingAnchor.constraint(
-                equalTo: bottomPanel.leadingAnchor,
+                equalTo: bottomPanel.safeAreaLayoutGuide.leadingAnchor,
                 constant: 12
             ),
             navigationStack.trailingAnchor.constraint(
-                equalTo: bottomPanel.trailingAnchor,
+                equalTo: bottomPanel.safeAreaLayoutGuide.trailingAnchor,
                 constant: -12
             ),
             navigationStack.bottomAnchor.constraint(
