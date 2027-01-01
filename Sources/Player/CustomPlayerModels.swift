@@ -586,14 +586,164 @@ struct CustomPlayerMediaItem: Equatable {
         }
     }
 
-    static func formatErrorLogHint(statusCode: Int, domain: String?) -> String? {
+    enum PlaybackStallDiagnosis: Equatable {
+        case unknown
+        case noNetwork
+        case captivePortal
+        case networkTimeout
+        case dnsFailure
+        case cannotConnect
+        case sslOrHijacked
+        case httpError(Int)
+        case decoderFreeze
+        case mediaServicesReset
+    }
+
+    static func classifyErrorCode(_ code: Int, domain: String? = nil) -> PlaybackStallDiagnosis {
+        if code >= 400 && code < 600 {
+            return .httpError(code)
+        }
+        switch code {
+        case NSURLErrorNotConnectedToInternet,
+             NSURLErrorDataNotAllowed,
+             NSURLErrorInternationalRoamingOff:
+            return .noNetwork
+        case NSURLErrorTimedOut:
+            return .networkTimeout
+        case NSURLErrorCannotFindHost:
+            return .dnsFailure
+        case NSURLErrorCannotConnectToHost,
+             NSURLErrorNetworkConnectionLost:
+            return .cannotConnect
+        case NSURLErrorSecureConnectionFailed,
+             NSURLErrorServerCertificateHasBadDate,
+             NSURLErrorServerCertificateUntrusted,
+             NSURLErrorServerCertificateHasUnknownRoot,
+             NSURLErrorServerCertificateNotYetValid,
+             NSURLErrorAppTransportSecurityRequiresSecureConnection:
+            return .sslOrHijacked
+        case -11819:
+            return .mediaServicesReset
+        default:
+            if isRecoverableDecoderErrorCode(code) {
+                return .decoderFreeze
+            }
+            return .unknown
+        }
+    }
+
+    static func classifyErrorComment(_ comment: String?) -> PlaybackStallDiagnosis? {
+        guard let raw = comment?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        if lower.contains("offline") || lower.contains("not connected to the internet") {
+            return .noNetwork
+        }
+        if lower.contains("timed out") || lower.contains("timeout") {
+            return .networkTimeout
+        }
+        if lower.contains("cannot find host") || lower.contains("dns") || lower.contains("host name could not be found") {
+            return .dnsFailure
+        }
+        if lower.contains("could not connect to the server") || lower.contains("connection was lost") {
+            return .cannotConnect
+        }
+        if lower.contains("ssl") || lower.contains("certificate") || lower.contains("secure connection") {
+            return .sslOrHijacked
+        }
+        return nil
+    }
+
+    static func classifyHTTPProbeResult(
+        statusCode: Int?,
+        contentType: String?,
+        errorCode: Int?
+    ) -> PlaybackStallDiagnosis {
+        if let errorCode = errorCode {
+            return classifyErrorCode(errorCode, domain: nil)
+        }
+        guard let code = statusCode else {
+            return .unknown
+        }
+        if code >= 400 && code < 600 {
+            return .httpError(code)
+        }
+        if code >= 200 && code < 400, let ct = contentType?.lowercased() {
+            if ct.contains("text/html") || ct.contains("application/xhtml") {
+                return .captivePortal
+            }
+        }
+        return .unknown
+    }
+
+    static func isFatalNetworkDiagnosis(_ diagnosis: PlaybackStallDiagnosis) -> Bool {
+        switch diagnosis {
+        case .noNetwork, .captivePortal, .dnsFailure, .sslOrHijacked:
+            return true
+        case .httpError(let code):
+            return code == 401 || code == 403 || code == 404 || code == 410 || code == 451
+        default:
+            return false
+        }
+    }
+
+    static func formatErrorLogHint(statusCode: Int, domain: String?, comment: String? = nil) -> String? {
         if statusCode > 0 {
             return "HTTP \(statusCode)"
+        }
+        if statusCode < 0 {
+            if let domain = domain, !domain.isEmpty {
+                return "\(domain) \(statusCode)"
+            }
+            return "\(statusCode)"
         }
         if let domain = domain, !domain.isEmpty {
             return domain
         }
+        if let comment = comment?.trimmingCharacters(in: .whitespacesAndNewlines), !comment.isEmpty {
+            return String(comment.prefix(60))
+        }
         return nil
+    }
+
+    static func diagnosisMessage(for diagnosis: PlaybackStallDiagnosis, fallbackHint: String? = nil) -> String {
+        switch diagnosis {
+        case .noNetwork:
+            return "网络未连接或 Wi-Fi 无法上网，请检查网络或欠费状态后重试"
+        case .captivePortal:
+            return "网络返回了网页而非视频（可能是 Wi-Fi 欠费/需登录验证，或视频链接已失效）"
+        case .networkTimeout:
+            return "网络连接超时，请检查 Wi-Fi/流量信号后重试"
+        case .dnsFailure:
+            return "无法解析视频地址（DNS 失败，可能是网络异常或欠费断网）"
+        case .cannotConnect:
+            return "无法连接到视频服务器，请检查网络后重试"
+        case .sslOrHijacked:
+            return "安全连接失败（证书异常，可能是 Wi-Fi 欠费跳转或网络被拦截）"
+        case .httpError(let code):
+            switch code {
+            case 401, 403:
+                return "视频访问被拒绝（HTTP \(code)，可能是链接过期或防盗链限制）"
+            case 404, 410:
+                return "视频链接已失效或不存在（HTTP \(code)）"
+            case 429:
+                return "请求过于频繁，请稍后重试（HTTP 429）"
+            case 500...599:
+                return "视频服务器异常（HTTP \(code)），请稍后重试"
+            default:
+                return "视频请求失败（HTTP \(code)），请重试"
+            }
+        case .decoderFreeze:
+            return "疑似视频解码器卡死（已有缓冲但画面不动），请点击重试"
+        case .mediaServicesReset:
+            return "系统媒体服务被重置，请点击重试"
+        case .unknown:
+            if let hint = fallbackHint, !hint.isEmpty {
+                return "视频加载卡住（\(hint)），请重试"
+            }
+            return "视频加载卡住或解码异常，请点击重试"
+        }
     }
 }
 
