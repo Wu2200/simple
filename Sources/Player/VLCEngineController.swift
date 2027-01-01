@@ -17,10 +17,16 @@ private final class NonInteractiveVLCRenderView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         nil
     }
+
+    override func addGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
+        // Block MobileVLCKit's ios.m vout from injecting its internal tapRecognizer onto the drawable or its superview
+        gestureRecognizer.isEnabled = false
+    }
 }
 
 final class VLCEngineController: NSObject, VLCMediaPlayerDelegate {
     let renderView: UIView = NonInteractiveVLCRenderView()
+    private let drawableHostView = NonInteractiveVLCRenderView()
 
     var onStateChanged: ((VLCMediaPlayerState) -> Void)?
     var onTimeChanged: ((TimeInterval) -> Void)?
@@ -38,6 +44,20 @@ final class VLCEngineController: NSObject, VLCMediaPlayerDelegate {
         renderView.clipsToBounds = true
         // Prevent MobileVLCKit's internal video subview from capturing touches and blocking player gestures/menu
         renderView.isUserInteractionEnabled = false
+
+        // Wrap VLC's drawable inside renderView so ios.m's `[viewContainer.superview addGestureRecognizer:tapRecognizer]`
+        // lands on renderView (which drops it) instead of videoCardView.
+        drawableHostView.translatesAutoresizingMaskIntoConstraints = false
+        drawableHostView.backgroundColor = .black
+        drawableHostView.clipsToBounds = true
+        drawableHostView.isUserInteractionEnabled = false
+        renderView.addSubview(drawableHostView)
+        NSLayoutConstraint.activate([
+            drawableHostView.topAnchor.constraint(equalTo: renderView.topAnchor),
+            drawableHostView.leadingAnchor.constraint(equalTo: renderView.leadingAnchor),
+            drawableHostView.trailingAnchor.constraint(equalTo: renderView.trailingAnchor),
+            drawableHostView.bottomAnchor.constraint(equalTo: renderView.bottomAnchor)
+        ])
     }
 
     func start(
@@ -66,9 +86,10 @@ final class VLCEngineController: NSObject, VLCMediaPlayerDelegate {
         }
 
         // Always allocate a fresh VLCMediaPlayer instance to avoid VLC drawable-recycle black screen bugs
+        renderView.layoutIfNeeded()
         let vlcPlayer = VLCMediaPlayer(options: options)
         vlcPlayer.delegate = self
-        vlcPlayer.drawable = renderView
+        vlcPlayer.drawable = drawableHostView
 
         let vlcMedia = VLCMedia(url: url)
         vlcMedia.addOption(":network-caching=\(networkCachingMs)")
