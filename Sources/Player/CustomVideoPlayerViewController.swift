@@ -1863,7 +1863,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func scheduleStallRecoveryIfNeeded(targetTime: TimeInterval, delay: TimeInterval = 4.0) {
         cancelStallRecovery()
-        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, !isProbingConnectivity, hasActivePlayer else { return }
+        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, !isProbingConnectivity, playerItem != nil else { return }
         let snapshotAhead = currentBufferedAhead(for: targetTime)
         let snapshotBytes = currentAccessLogTotalBytes()
         let gen = seekGeneration
@@ -1874,38 +1874,19 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                   !self.isTransitioningOut,
                   !self.isRebuildingPlayer,
                   !self.isProbingConnectivity,
-                  self.hasActivePlayer else {
+                  let player = self.player,
+                  let item = self.playerItem else {
                 return
             }
             self.stallRecoveryWorkItem = nil
 
-            let isWaiting: Bool
-            let isActivelyPlaying: Bool
-            let enginePlayhead: TimeInterval
-            let isBufferEmpty: Bool
-            if self.isUsingVLC {
-                guard let vlc = self.vlcController, let snap = self.lastVLCSnapshot else { return }
-                if self.isVLCActivelyAdvancing() {
-                    return
-                }
-                isActivelyPlaying = snap.isPlaying && snap.state == .playing
-                isWaiting = !isActivelyPlaying && (self.vlcIsBuffering || snap.state == .buffering || snap.state == .opening)
-                enginePlayhead = snap.timePos
-                isBufferEmpty = false
-            } else {
-                guard let player = self.player, let item = self.playerItem else { return }
-                let status = player.timeControlStatus
-                isWaiting = status == .waitingToPlayAtSpecifiedRate
-                isActivelyPlaying = status == .playing
-                enginePlayhead = player.currentTime().seconds
-                isBufferEmpty = item.isPlaybackBufferEmpty
-            }
-
-            guard isWaiting || isActivelyPlaying else {
+            let status = player.timeControlStatus
+            guard status == .waitingToPlayAtSpecifiedRate || status == .playing else {
                 return
             }
-            if isActivelyPlaying && self.lastHealthPlayhead >= 0 {
-                if enginePlayhead.isFinite && abs(enginePlayhead - self.lastHealthPlayhead) >= 0.3 {
+            if status == .playing && self.lastHealthPlayhead >= 0 {
+                let sec = player.currentTime().seconds
+                if sec.isFinite && abs(sec - self.lastHealthPlayhead) >= 0.3 {
                     return
                 }
             }
@@ -1915,8 +1896,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             let currentBytes = self.currentAccessLogTotalBytes()
             let frozenDuration = self.lastPlayheadAdvanceTimestamp > 0 ? (CACurrentMediaTime() - self.lastPlayheadAdvanceTimestamp) : 0
             if (currentAhead > snapshotAhead + 0.5 || currentBytes > snapshotBytes + 65_536)
-                && !isBufferEmpty
-                && isWaiting
+                && !item.isPlaybackBufferEmpty
+                && status == .waitingToPlayAtSpecifiedRate
                 && frozenDuration < 12.0 {
                 self.scheduleStallRecoveryIfNeeded(targetTime: playhead, delay: 4.5)
                 return
@@ -1929,7 +1910,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func triggerStallRecoveryStep(targetTime: TimeInterval, forceRebuild: Bool) {
-        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, !isProbingConnectivity, hasActivePlayer else { return }
+        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, !isProbingConnectivity,
+              let player = player, let item = playerItem else { return }
 
         if !forceRebuild && !currentItem.isLocalPlaybackURL && !isNetworkSatisfied {
             lastDiagnosis = .noNetwork
@@ -1955,48 +1937,32 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         isStallRecovering = true
         if stallRetryCount == 1 {
             if !isSeekInFlight {
-                resumeActiveEnginePlayback()
+                player.playImmediately(atRate: currentRate)
             }
             scheduleStallRecoveryIfNeeded(targetTime: targetTime, delay: 4.5)
         } else {
             let clampedTarget = currentDuration > 0
                 ? min(max(targetTime, 0), max(0, currentDuration - 0.5))
                 : max(targetTime, 0)
+            let cmTarget = CMTime(seconds: clampedTarget, preferredTimescale: 600)
+            let relaxed = CMTime(seconds: 1.0, preferredTimescale: 600)
             seekGeneration += 1
             let retryGen = seekGeneration
             pendingSeekTarget = clampedTarget
             currentTime = clampedTarget
             isSeekInFlight = true
             scheduleSeekSafetyFallback(for: retryGen)
-
-            if isUsingVLC, let vlc = vlcController {
-                vlc.seek(to: clampedTarget)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            item.cancelPendingSeeks()
+            player.seek(to: cmTarget, toleranceBefore: relaxed, toleranceAfter: relaxed) { [weak self] _ in
+                DispatchQueue.main.async {
                     guard let self = self, self.seekGeneration == retryGen else { return }
                     self.isSeekInFlight = false
                     self.pendingSeekTarget = nil
                     self.seekFallbackWorkItem?.cancel()
                     self.seekFallbackWorkItem = nil
-                    if self.wantsPlayback {
-                        self.resumeActiveEnginePlayback()
+                    if self.wantsPlayback, let p = self.player {
+                        p.playImmediately(atRate: self.currentRate)
                         self.scheduleStallRecoveryIfNeeded(targetTime: clampedTarget, delay: 6.0)
-                    }
-                }
-            } else if let player = player, let item = playerItem {
-                let cmTarget = CMTime(seconds: clampedTarget, preferredTimescale: 600)
-                let relaxed = CMTime(seconds: 1.0, preferredTimescale: 600)
-                item.cancelPendingSeeks()
-                player.seek(to: cmTarget, toleranceBefore: relaxed, toleranceAfter: relaxed) { [weak self] _ in
-                    DispatchQueue.main.async {
-                        guard let self = self, self.seekGeneration == retryGen else { return }
-                        self.isSeekInFlight = false
-                        self.pendingSeekTarget = nil
-                        self.seekFallbackWorkItem?.cancel()
-                        self.seekFallbackWorkItem = nil
-                        if self.wantsPlayback, let p = self.player {
-                            p.playImmediately(atRate: self.currentRate)
-                            self.scheduleStallRecoveryIfNeeded(targetTime: clampedTarget, delay: 6.0)
-                        }
                     }
                 }
             }
@@ -2097,7 +2063,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func sampleNetworkSpeed() {
-        guard hasActivePlayer, !currentItem.isLocalPlaybackURL else {
+        guard let item = playerItem, !currentItem.isLocalPlaybackURL else {
             controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: true)
             return
         }
@@ -2108,38 +2074,26 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         var totalBytes: Int64 = 0
         var lastObservedBitrate: Double = 0
-        var likelyToKeepUp = true
-        var instantBytesPerSec: Double = 0
-        if isUsingVLC {
-            totalBytes = max(0, lastVLCSnapshot?.bytesRead ?? 0)
-            if totalBytes > lastSampledBytesTransferred {
-                instantBytesPerSec = Double(totalBytes - lastSampledBytesTransferred) / elapsed
-                lastSampledBytesTransferred = totalBytes
-            } else if totalBytes < lastSampledBytesTransferred {
-                lastSampledBytesTransferred = totalBytes
-            }
-        } else if let item = playerItem {
-            likelyToKeepUp = item.isPlaybackLikelyToKeepUp
-            if let events = item.accessLog()?.events {
-                for event in events {
-                    if event.numberOfBytesTransferred > 0 {
-                        totalBytes += event.numberOfBytesTransferred
-                    }
-                }
-                if let last = events.last, last.observedBitrate.isFinite, last.observedBitrate > 0 {
-                    lastObservedBitrate = last.observedBitrate
+        if let events = item.accessLog()?.events {
+            for event in events {
+                if event.numberOfBytesTransferred > 0 {
+                    totalBytes += event.numberOfBytesTransferred
                 }
             }
-            if totalBytes > lastSampledBytesTransferred {
-                instantBytesPerSec = Double(totalBytes - lastSampledBytesTransferred) / elapsed
-                lastSampledBytesTransferred = totalBytes
-            } else if totalBytes < lastSampledBytesTransferred {
-                lastSampledBytesTransferred = totalBytes
-            } else if !likelyToKeepUp && lastObservedBitrate > 0 {
-                instantBytesPerSec = lastObservedBitrate / 8.0
+            if let last = events.last, last.observedBitrate.isFinite, last.observedBitrate > 0 {
+                lastObservedBitrate = last.observedBitrate
             }
         }
 
+        var instantBytesPerSec: Double = 0
+        if totalBytes > lastSampledBytesTransferred {
+            instantBytesPerSec = Double(totalBytes - lastSampledBytesTransferred) / elapsed
+            lastSampledBytesTransferred = totalBytes
+        } else if totalBytes < lastSampledBytesTransferred {
+            lastSampledBytesTransferred = totalBytes
+        } else if !item.isPlaybackLikelyToKeepUp && lastObservedBitrate > 0 {
+            instantBytesPerSec = lastObservedBitrate / 8.0
+        }
         if instantBytesPerSec > 0 {
             if smoothedBytesPerSecond <= 0 {
                 smoothedBytesPerSecond = instantBytesPerSec
@@ -2160,12 +2114,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         destroyPiPController()
         controlsView.pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
         controlsView.pipButton.isEnabled = true
-        controlsView.pipButton.alpha = isUsingVLC ? 0.45 : 1.0
+        controlsView.pipButton.alpha = 1.0
     }
 
     @discardableResult
     private func ensurePiPControllerPrepared() -> AVPictureInPictureController? {
-        guard !isUsingVLC else { return nil }
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
         // Hard guard: never attach AVPictureInPictureController until the user explicitly taps PiP,
         // otherwise iOS SpringBoard auto-starts PiP when swiping Home from a fullscreen AVPlayerLayer.
@@ -2564,9 +2517,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             return "视频链接已失效或无法访问"
         }
         if nsError.code == -11828 || nsError.code == -11850 {
-            if !isUsingVLC {
-                return "暂不支持该视频格式或编码，可在右上角切换为 VLC 内核"
-            }
             return "暂不支持该视频格式或编码"
         }
         if lastDiagnosis != .unknown {
@@ -2581,37 +2531,16 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     // MARK: - Playback Actions
 
     private var isPlaying: Bool {
-        if isUsingVLC {
-            return wantsPlayback && vlcController != nil && !vlcIsBuffering && !(vlcController?.isPausedRequested ?? true)
-        }
-        return (player?.timeControlStatus == .playing) || ((player?.rate ?? 0) > 0)
-    }
-
-    private var isBufferingNow: Bool {
-        if isUsingVLC {
-            return vlcController != nil && vlcIsBuffering
-        }
-        return player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        (player?.timeControlStatus == .playing) || ((player?.rate ?? 0) > 0)
     }
 
     private func togglePlayPause() {
-        guard hasActivePlayer else { return }
-        let currentlyActive: Bool
-        if isUsingVLC {
-            currentlyActive = wantsPlayback && (!(vlcController?.isPausedRequested ?? true) || vlcIsBuffering)
-        } else {
-            currentlyActive = wantsPlayback && ((player?.rate ?? 0) > 0 || player?.timeControlStatus == .waitingToPlayAtSpecifiedRate)
-        }
-
-        if currentlyActive {
+        guard let player = player else { return }
+        if wantsPlayback && (player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate) {
             wantsPlayback = false
             cancelStallRecovery()
             stopPlaybackHealthTimer()
-            if isUsingVLC {
-                vlcController?.pause()
-            } else {
-                player?.pause()
-            }
+            player.pause()
             controlsView.updatePlayingState(isPlaying: false, isBuffering: false)
             controlsView.setControlsVisible(true, animated: true)
             cancelAutoHide()
@@ -2623,7 +2552,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             stallRetryCount = 0
             stallSinceTimestamp = nil
             startPlaybackHealthTimer()
-            resumeActiveEnginePlayback()
+            player.playImmediately(atRate: currentRate)
             scheduleStallRecoveryIfNeeded(targetTime: pendingSeekTarget ?? currentTime)
             controlsView.updatePlayingState(isPlaying: true, isBuffering: false)
             scheduleAutoHide()
@@ -2631,7 +2560,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func seek(to seconds: TimeInterval, toleranceOverride: TimeInterval? = nil) {
-        guard hasActivePlayer else { return }
+        guard let player = player else { return }
         let clamped: TimeInterval
         if currentDuration > 0 {
             clamped = min(max(seconds, 0), max(0, currentDuration - 0.2))
@@ -2656,22 +2585,15 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         scheduleSeekSafetyFallback(for: gen)
 
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
         let toleranceSeconds = toleranceOverride ?? CustomPlayerMediaItem.preferredSeekToleranceSeconds(
             isHLS: currentItem.isLikelyHLS,
             isLocal: currentItem.isLocalPlaybackURL,
             presentationSize: currentPresentationSize
         )
-
-        if isUsingVLC, let vlc = vlcController {
-            vlc.seek(to: clamped)
-            return
-        }
-
-        guard let player = player else { return }
         let tolerance = toleranceSeconds <= 0
             ? CMTime.zero
             : CMTime(seconds: toleranceSeconds, preferredTimescale: 600)
-        let target = CMTime(seconds: clamped, preferredTimescale: 600)
 
         player.currentItem?.cancelPendingSeeks()
         player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
@@ -2705,7 +2627,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private func toggleAspectMode() {
         isFillMode.toggle()
         renderView.playerLayer.videoGravity = isFillMode ? .resizeAspectFill : .resizeAspect
-        vlcController?.setFillMode(isFillMode, containerSize: videoCardView.bounds.size)
         rebuildMoreMenu()
         controlsView.showHUD(
             iconName: isFillMode ? "rectangle.arrowtriangle.2.outward" : "rectangle.arrowtriangle.2.inward",
@@ -2717,10 +2638,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func togglePiP() {
-        if isUsingVLC {
-            controlsView.showHUD(iconName: "pip.enter", text: "VLC 内核暂不支持画中画，可切回 AVPlayer", progress: nil, autoHideAfter: 1.5)
-            return
-        }
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         if let pip = pipController, pip.isPictureInPictureActive {
             userRequestedPiP = false
@@ -2908,41 +2825,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         abs(rate - round(rate)) < 0.01 ? String(format: "%.1f×", rate) : String(format: "%.2g×", rate)
     }
 
-    private func switchPlaybackEngine(to engine: CustomVideoPlayerEngine) {
-        guard engine != activeEngine else { return }
-        let resumeTime = pendingSeekTarget ?? currentTime
-        let shouldPlay = wantsPlayback || isPlaying
-        activeEngine = engine
-        CustomPlayerSettings.shared.videoPlayerEngine = engine
-        autoRebuildCount = 0
-        lastDiagnosis = .unknown
-        lastErrorLogHint = nil
-        isMemoryPressureBufferCapped = false
-        rebuildMoreMenu()
-        rebuildPlayerPreservingPosition(
-            at: resumeTime,
-            autoPlay: shouldPlay,
-            hudText: "已切换至 \(engine.displayName)"
-        )
-        scheduleAutoHide()
-    }
-
     private func rebuildMoreMenu() {
         var elements: [UIMenuElement] = []
-
-        let engineActions = CustomVideoPlayerEngine.allCases.map { engine -> UIAction in
-            UIAction(
-                title: engine.menuTitle,
-                state: activeEngine == engine ? .on : .off
-            ) { [weak self] _ in
-                self?.switchPlaybackEngine(to: engine)
-            }
-        }
-        elements.append(UIMenu(
-            title: "播放内核（\(activeEngine.shortName)）",
-            image: UIImage(systemName: "cpu"),
-            children: engineActions
-        ))
 
         let speedActions = speedRates.map { rate -> UIAction in
             UIAction(
@@ -2953,7 +2837,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 self.currentRate = rate
                 CustomPlayerSettings.shared.defaultRate = rate
                 if self.isPlaying && !self.isLongPressSpeedActive {
-                    self.applyActiveEngineRate(rate)
+                    self.player?.rate = rate
                 }
                 self.rebuildMoreMenu()
                 self.controlsView.showHUD(
@@ -3292,13 +3176,13 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         case .began:
             isLongPressSpeedActive = true
             savedRateBeforeLongPress = currentRate
-            applyActiveEngineRate(boostRate)
+            player?.rate = boostRate
             controlsView.setSpeedBoostVisible(true, rate: boostRate)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case .ended, .cancelled, .failed:
             guard isLongPressSpeedActive else { return }
             isLongPressSpeedActive = false
-            applyActiveEngineRate(savedRateBeforeLongPress)
+            player?.rate = savedRateBeforeLongPress
             controlsView.setSpeedBoostVisible(false, rate: boostRate)
         default:
             break
@@ -3399,18 +3283,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             }
         }
         return true
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === singleTapGesture || gestureRecognizer === doubleTapGesture {
-            let isOwnGesture = otherGestureRecognizer === singleTapGesture
-                || otherGestureRecognizer === doubleTapGesture
-                || otherGestureRecognizer === contentPanGesture
-                || otherGestureRecognizer === longPressGesture
-                || otherGestureRecognizer === windowDragPan
-            return !isOwnGesture && otherGestureRecognizer.view === videoCardView
-        }
-        return false
     }
 
     // MARK: - AVPictureInPictureControllerDelegate
