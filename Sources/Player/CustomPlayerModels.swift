@@ -323,10 +323,9 @@ struct CustomPlayerMediaItem: Equatable {
         return min(max(desiredMs, 1500), maxMs)
     }
 
-    static func formatVLCMetadataBadge(resolution: String, lostPictures: Int) -> String {
+    static func formatVLCMetadataBadge(resolution: String, lostPictures _: Int = 0) -> String {
         let cleanRes = resolution.trimmingCharacters(in: .whitespacesAndNewlines)
-        let suffix = lostPictures > 0 ? "VLC 丢\(lostPictures)帧" : "VLC"
-        return cleanRes.isEmpty ? suffix : "\(cleanRes) · \(suffix)"
+        return cleanRes.isEmpty ? "VLC" : "\(cleanRes) · VLC"
     }
 
     static func volumeHUDDescriptor(for volume: Float) -> (iconName: String, text: String, progress: Float) {
