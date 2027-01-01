@@ -2527,52 +2527,62 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(script.contains("selectstart"))
     }
 
-    func testVideoPlayerEngineSelectionAndKSPlayerOptionHelpers() {
+    func testVideoPlayerEngineSelectionAndMPVOptionHelpers() {
         XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: nil), .avPlayer)
         XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "unknown"), .avPlayer)
+        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "ksMEPlayer"), .avPlayer)
         XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "avPlayer"), .avPlayer)
-        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "ksMEPlayer"), .ksMEPlayer)
+        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "mpv"), .mpv)
 
         let suiteName = "CustomVideoPlayerEngineTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let settings = CustomPlayerSettings(defaults: defaults)
         XCTAssertEqual(settings.videoPlayerEngine, .avPlayer)
-        settings.videoPlayerEngine = .ksMEPlayer
-        XCTAssertEqual(settings.videoPlayerEngine, .ksMEPlayer)
+        settings.videoPlayerEngine = .mpv
+        XCTAssertEqual(settings.videoPlayerEngine, .mpv)
 
-        let headerCfg = CustomPlayerMediaItem.buildKSPlayerHeaderConfiguration(from: [
+        let headerCfg = CustomPlayerMediaItem.buildMPVHeaderConfiguration(from: [
             "User-Agent": "TestUA/1.0",
             "Referer": "https://example.com/watch",
             "Cookie": "sid=abc",
+            "Origin": "https://example.com",
             "X-Empty": "   "
         ])
         XCTAssertEqual(headerCfg.userAgent, "TestUA/1.0")
-        XCTAssertNil(headerCfg.extraHeaders["User-Agent"])
-        XCTAssertEqual(headerCfg.extraHeaders["Referer"], "https://example.com/watch")
-        XCTAssertEqual(headerCfg.extraHeaders["Cookie"], "sid=abc")
-        XCTAssertNil(headerCfg.extraHeaders["X-Empty"])
+        XCTAssertEqual(headerCfg.referer, "https://example.com/watch")
+        XCTAssertEqual(headerCfg.extraFields, ["Cookie: sid=abc", "Origin: https://example.com"])
 
-        let normalBuf = CustomPlayerMediaItem.ksPlayerBufferDurations(
+        let normalCache = CustomPlayerMediaItem.mpvCacheConfiguration(
             configuredSeconds: 60,
             memoryPressureCapped: false,
             cappedSeconds: 12
         )
-        XCTAssertEqual(normalBuf.preferredForward, 3.0, accuracy: 0.001)
-        XCTAssertEqual(normalBuf.maxBuffer, 60.0, accuracy: 0.001)
+        XCTAssertEqual(normalCache.readaheadSeconds, 60)
+        XCTAssertEqual(normalCache.maxBytes, 96 * 1024 * 1024)
+        XCTAssertEqual(normalCache.maxBackBytes, 24 * 1024 * 1024)
 
-        let cappedBuf = CustomPlayerMediaItem.ksPlayerBufferDurations(
+        let cappedCache = CustomPlayerMediaItem.mpvCacheConfiguration(
             configuredSeconds: 120,
             memoryPressureCapped: true,
             cappedSeconds: 12
         )
-        XCTAssertEqual(cappedBuf.preferredForward, 3.0, accuracy: 0.001)
-        XCTAssertEqual(cappedBuf.maxBuffer, 12.0, accuracy: 0.001)
+        XCTAssertEqual(cappedCache.readaheadSeconds, 12)
+        XCTAssertEqual(cappedCache.maxBytes, 48 * 1024 * 1024)
+        XCTAssertEqual(cappedCache.maxBackBytes, 12 * 1024 * 1024)
 
-        XCTAssertEqual(CustomPlayerMediaItem.ksPlayerVideoFrameMaxCount(naturalSize: CGSize(width: 3840, height: 2160), isLive: false), 6)
-        XCTAssertEqual(CustomPlayerMediaItem.ksPlayerVideoFrameMaxCount(naturalSize: CGSize(width: 2560, height: 1440), isLive: false), 10)
-        XCTAssertEqual(CustomPlayerMediaItem.ksPlayerVideoFrameMaxCount(naturalSize: CGSize(width: 1920, height: 1080), isLive: false), 16)
-        XCTAssertEqual(CustomPlayerMediaItem.ksPlayerVideoFrameMaxCount(naturalSize: CGSize(width: 3840, height: 2160), isLive: true), 4)
+        XCTAssertEqual(
+            CustomPlayerMediaItem.formatVideoResolutionWithDecodeBadge(resolution: "4K", codec: "hevc", hwdecCurrent: "videotoolbox"),
+            "4K · 硬解"
+        )
+        XCTAssertEqual(
+            CustomPlayerMediaItem.formatVideoResolutionWithDecodeBadge(resolution: "4K", codec: "vp9", hwdecCurrent: "no"),
+            "4K · VP9 软解"
+        )
+        XCTAssertEqual(
+            CustomPlayerMediaItem.formatVideoResolutionWithDecodeBadge(resolution: "1080P", codec: nil, hwdecCurrent: nil),
+            "1080P · 软解"
+        )
 
         let muted = CustomPlayerMediaItem.volumeHUDDescriptor(for: 0)
         XCTAssertEqual(muted.iconName, "speaker.slash.fill")
