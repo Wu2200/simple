@@ -2527,66 +2527,38 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(script.contains("selectstart"))
     }
 
-    func testVideoPlayerEngineSelectionAndMPVOptionHelpers() {
+    func testVideoPlayerEngineSelectionAndVLCOptionHelpers() {
         XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: nil), .avPlayer)
         XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "unknown"), .avPlayer)
         XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "ksMEPlayer"), .avPlayer)
+        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "mpv"), .avPlayer)
         XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "avPlayer"), .avPlayer)
-        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "mpv"), .mpv)
+        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "vlc"), .vlc)
 
         let suiteName = "CustomVideoPlayerEngineTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let settings = CustomPlayerSettings(defaults: defaults)
         XCTAssertEqual(settings.videoPlayerEngine, .avPlayer)
-        settings.videoPlayerEngine = .mpv
-        XCTAssertEqual(settings.videoPlayerEngine, .mpv)
+        settings.videoPlayerEngine = .vlc
+        XCTAssertEqual(settings.videoPlayerEngine, .vlc)
 
-        let headerCfg = CustomPlayerMediaItem.buildMPVHeaderConfiguration(from: [
+        let headerCfg = CustomPlayerMediaItem.buildVLCHeaderConfiguration(from: [
             "User-Agent": "TestUA/1.0",
             "Referer": "https://example.com/watch",
-            "Cookie": "sid=abc",
-            "Origin": "https://example.com",
+            "Cookie": "sid=abc; token=xyz",
             "X-Empty": "   "
         ])
         XCTAssertEqual(headerCfg.userAgent, "TestUA/1.0")
         XCTAssertEqual(headerCfg.referer, "https://example.com/watch")
-        XCTAssertEqual(headerCfg.extraFields, ["Cookie: sid=abc", "Origin: https://example.com"])
+        XCTAssertEqual(headerCfg.cookies, ["sid=abc", "token=xyz"])
 
-        let normalCache = CustomPlayerMediaItem.mpvCacheConfiguration(
-            configuredSeconds: 60,
-            memoryPressureCapped: false,
-            cappedSeconds: 12
-        )
-        XCTAssertEqual(normalCache.readaheadSeconds, 60)
-        XCTAssertEqual(normalCache.maxBytes, 96 * 1024 * 1024)
-        XCTAssertEqual(normalCache.maxBackBytes, 24 * 1024 * 1024)
+        XCTAssertEqual(CustomPlayerMediaItem.vlcNetworkCachingMilliseconds(configuredSeconds: 0.5, memoryPressureCapped: false, cappedSeconds: 12), 1500)
+        XCTAssertEqual(CustomPlayerMediaItem.vlcNetworkCachingMilliseconds(configuredSeconds: 60, memoryPressureCapped: false, cappedSeconds: 12), 8000)
+        XCTAssertEqual(CustomPlayerMediaItem.vlcNetworkCachingMilliseconds(configuredSeconds: 60, memoryPressureCapped: true, cappedSeconds: 12), 3000)
 
-        let cappedCache = CustomPlayerMediaItem.mpvCacheConfiguration(
-            configuredSeconds: 120,
-            memoryPressureCapped: true,
-            cappedSeconds: 12
-        )
-        XCTAssertEqual(cappedCache.readaheadSeconds, 12)
-        XCTAssertEqual(cappedCache.maxBytes, 48 * 1024 * 1024)
-        XCTAssertEqual(cappedCache.maxBackBytes, 12 * 1024 * 1024)
-
-        XCTAssertEqual(
-            CustomPlayerMediaItem.formatVideoResolutionWithDecodeBadge(resolution: "4K", codec: "hevc", hwdecCurrent: "videotoolbox"),
-            "4K · 硬解"
-        )
-        XCTAssertEqual(
-            CustomPlayerMediaItem.formatVideoResolutionWithDecodeBadge(resolution: "4K", codec: "vp9", hwdecCurrent: "no"),
-            "4K · VP9 软解"
-        )
-        XCTAssertEqual(
-            CustomPlayerMediaItem.formatVideoResolutionWithDecodeBadge(resolution: "1080P", codec: nil, hwdecCurrent: nil),
-            "1080P"
-        )
-        XCTAssertEqual(
-            CustomPlayerMediaItem.formatVideoResolutionWithDecodeBadge(resolution: "1080P", codec: nil, hwdecCurrent: "no"),
-            "1080P · 软解"
-        )
+        XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 0), "4K · VLC")
+        XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 12), "4K · VLC 丢12帧")
 
         let muted = CustomPlayerMediaItem.volumeHUDDescriptor(for: 0)
         XCTAssertEqual(muted.iconName, "speaker.slash.fill")
