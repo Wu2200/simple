@@ -426,18 +426,30 @@ extension TabItem {
     })();
     """
 
-    private static let coreContextMenuScriptSource = """
+    static let coreContextMenuScriptSource = """
     (function() {
         if (window.__simple_custom_callout_injected__) return;
         window.__simple_custom_callout_injected__ = true;
 
         var style = document.createElement('style');
+        style.id = '__simple_text_select_style__';
         style.type = 'text/css';
-        style.innerHTML = '* { -webkit-touch-callout: none !important; } a, a *, img, video { -webkit-touch-callout: none !important; -webkit-user-select: none !important; user-select: none !important; }';
+        style.innerHTML =
+            'html, body { -webkit-user-select: text !important; user-select: text !important; -webkit-touch-callout: default; }' +
+            'p, div, span, h1, h2, h3, h4, h5, h6, li, td, th, dd, dt, blockquote, pre, code, article, section, main, label, em, strong, b, i, u, small, time { -webkit-user-select: text !important; user-select: text !important; -webkit-touch-callout: default !important; }' +
+            'a[href], a[href] *, img, video { -webkit-touch-callout: none !important; -webkit-user-select: none !important; user-select: none !important; }' +
+            'button, button *, [role="button"], [role="button"] *, #__simple_custom_player_btn__, #__simple_custom_player_btn__ * { -webkit-user-select: none !important; user-select: none !important; }';
         (document.head || document.documentElement).appendChild(style);
 
-        window.addEventListener('contextmenu', function(e) {
-            e.preventDefault();
+        window.addEventListener('selectstart', function(e) {
+            var t = e.target;
+            if (!t) return;
+            var tag = (t.tagName || '').toUpperCase();
+            if (t.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA') return;
+            if (typeof t.closest === 'function' && t.closest('a[href], img, video, button, [role="button"], canvas, svg, [draggable="true"], #__simple_custom_player_btn__')) {
+                return;
+            }
+            e.stopImmediatePropagation();
         }, true);
 
         var timer = null;
@@ -472,16 +484,19 @@ extension TabItem {
         function extractContext(el) {
             var link = null;
             var img = null;
+            var imgEl = null;
             var cur = el;
             var depth = 0;
-            while (cur && depth < 8 && cur !== document.body && cur !== document.documentElement) {
-                if (!link && cur.tagName === 'A' && cur.href) {
+            while (cur && depth < 10 && cur !== document.body && cur !== document.documentElement) {
+                var tag = (cur.tagName || '').toUpperCase();
+                if (!link && tag === 'A' && cur.href) {
                     link = cur;
                 }
                 if (!img) {
-                    if (cur.tagName === 'IMG' && (cur.currentSrc || cur.src)) {
+                    if (tag === 'IMG' && (cur.currentSrc || cur.src)) {
                         img = cur.currentSrc || cur.src;
-                    } else if (cur.tagName === 'VIDEO' && cur.poster) {
+                        imgEl = cur;
+                    } else if (tag === 'VIDEO' && cur.poster) {
                         img = cur.poster;
                     }
                 }
@@ -492,14 +507,41 @@ extension TabItem {
                 var innerImg = link.querySelector('img');
                 if (innerImg && (innerImg.currentSrc || innerImg.src)) {
                     img = innerImg.currentSrc || innerImg.src;
+                    imgEl = innerImg;
+                }
+            }
+            var linkText = '';
+            if (link) {
+                linkText = (link.innerText || link.textContent || '')
+                    .replace(/[ \\t]+/g, ' ')
+                    .replace(/\\n{3,}/g, '\\n\\n')
+                    .trim();
+                if (!linkText) {
+                    linkText = (link.getAttribute('aria-label') || link.getAttribute('title') || '').trim();
+                }
+                if (!linkText && imgEl) {
+                    linkText = (imgEl.getAttribute('alt') || imgEl.getAttribute('title') || '').trim();
                 }
             }
             return {
                 linkHref: link ? link.href : '',
-                linkText: link ? (link.innerText || link.textContent || '').trim() : '',
+                linkText: linkText,
                 imgSrc: img || ''
             };
         }
+
+        window.addEventListener('contextmenu', function(e) {
+            var target = e.target;
+            if (!target) return;
+            var tag = (target.tagName || '').toUpperCase();
+            if (target.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA') {
+                return;
+            }
+            var info = extractContext(target);
+            if (info.linkHref || info.imgSrc) {
+                e.preventDefault();
+            }
+        }, true);
 
         window.addEventListener('touchstart', function(e) {
             clearResetTimer();
@@ -511,7 +553,8 @@ extension TabItem {
             }
             var target = e.target;
             if (!target) return;
-            if (target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
+            var tag = (target.tagName || '').toUpperCase();
+            if (target.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA') {
                 clearTimer();
                 return;
             }
@@ -521,8 +564,6 @@ extension TabItem {
                 clearTimer();
                 return;
             }
-
-            clearSelection();
 
             var touch = e.touches[0];
             startX = touch.clientX;
