@@ -2426,7 +2426,45 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertFalse(CustomPlayerMediaItem.isRecoverableDecoderErrorCode(-1100))
 
         XCTAssertEqual(CustomPlayerMediaItem.formatErrorLogHint(statusCode: 403, domain: "CoreMediaErrorDomain"), "HTTP 403")
+        XCTAssertEqual(CustomPlayerMediaItem.formatErrorLogHint(statusCode: -1009, domain: "NSURLErrorDomain"), "NSURLErrorDomain -1009")
+        XCTAssertEqual(CustomPlayerMediaItem.formatErrorLogHint(statusCode: -1001, domain: nil), "-1001")
         XCTAssertEqual(CustomPlayerMediaItem.formatErrorLogHint(statusCode: 0, domain: "AVFoundationErrorDomain"), "AVFoundationErrorDomain")
+        XCTAssertEqual(CustomPlayerMediaItem.formatErrorLogHint(statusCode: 0, domain: nil, comment: "The Internet connection appears to be offline."), "The Internet connection appears to be offline.")
         XCTAssertNil(CustomPlayerMediaItem.formatErrorLogHint(statusCode: 0, domain: nil))
+
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorCode(NSURLErrorNotConnectedToInternet), .noNetwork)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorCode(NSURLErrorTimedOut), .networkTimeout)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorCode(NSURLErrorCannotFindHost), .dnsFailure)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorCode(NSURLErrorCannotConnectToHost), .cannotConnect)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorCode(NSURLErrorServerCertificateUntrusted), .sslOrHijacked)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorCode(NSURLErrorAppTransportSecurityRequiresSecureConnection), .sslOrHijacked)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorCode(403), .httpError(403))
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorCode(-12911), .decoderFreeze)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorCode(-11819), .mediaServicesReset)
+
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorComment("The Internet connection appears to be offline."), .noNetwork)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorComment("The request timed out."), .networkTimeout)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyErrorComment("SSL error occurred"), .sslOrHijacked)
+        XCTAssertNil(CustomPlayerMediaItem.classifyErrorComment("generic error"))
+
+        XCTAssertEqual(CustomPlayerMediaItem.classifyHTTPProbeResult(statusCode: 200, contentType: "text/html; charset=utf-8", errorCode: nil), .captivePortal)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyHTTPProbeResult(statusCode: 206, contentType: "video/mp4", errorCode: nil), .unknown)
+        XCTAssertEqual(CustomPlayerMediaItem.classifyHTTPProbeResult(statusCode: 403, contentType: "text/plain", errorCode: nil), .httpError(403))
+        XCTAssertEqual(CustomPlayerMediaItem.classifyHTTPProbeResult(statusCode: nil, contentType: nil, errorCode: NSURLErrorNotConnectedToInternet), .noNetwork)
+
+        XCTAssertTrue(CustomPlayerMediaItem.isFatalNetworkDiagnosis(.noNetwork))
+        XCTAssertTrue(CustomPlayerMediaItem.isFatalNetworkDiagnosis(.captivePortal))
+        XCTAssertTrue(CustomPlayerMediaItem.isFatalNetworkDiagnosis(.dnsFailure))
+        XCTAssertTrue(CustomPlayerMediaItem.isFatalNetworkDiagnosis(.sslOrHijacked))
+        XCTAssertTrue(CustomPlayerMediaItem.isFatalNetworkDiagnosis(.httpError(403)))
+        XCTAssertFalse(CustomPlayerMediaItem.isFatalNetworkDiagnosis(.networkTimeout))
+        XCTAssertFalse(CustomPlayerMediaItem.isFatalNetworkDiagnosis(.decoderFreeze))
+        XCTAssertFalse(CustomPlayerMediaItem.isFatalNetworkDiagnosis(.httpError(502)))
+
+        XCTAssertTrue(CustomPlayerMediaItem.diagnosisMessage(for: .noNetwork).contains("Wi-Fi"))
+        XCTAssertTrue(CustomPlayerMediaItem.diagnosisMessage(for: .captivePortal).contains("网页"))
+        XCTAssertTrue(CustomPlayerMediaItem.diagnosisMessage(for: .decoderFreeze).contains("解码器"))
+        XCTAssertTrue(CustomPlayerMediaItem.diagnosisMessage(for: .httpError(403)).contains("HTTP 403"))
+        XCTAssertTrue(CustomPlayerMediaItem.diagnosisMessage(for: .unknown, fallbackHint: "NSURLErrorDomain -1009").contains("-1009"))
     }
 }
