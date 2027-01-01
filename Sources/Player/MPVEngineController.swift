@@ -67,6 +67,7 @@ struct MPVPlaybackSnapshot {
     let isCoreIdle: Bool
     let hasVideoTrack: Bool
     let hasAudioTrack: Bool
+    let trackCount: Int
 }
 
 private final class MPVWakeupBridge {
@@ -221,7 +222,7 @@ final class MPVEngineController {
                 timePos: 0, duration: 0, cacheTime: 0, cacheDuration: 0,
                 cacheSpeedBytesPerSec: 0, videoSize: .zero, videoCodec: nil,
                 hwdecCurrent: nil, isPaused: isPausedFlag, isPausedForCache: isPausedForCache,
-                isCoreIdle: true, hasVideoTrack: true, hasAudioTrack: false
+                isCoreIdle: true, hasVideoTrack: true, hasAudioTrack: false, trackCount: 0
             )
         }
         let timePos = getDouble(handle, "time-pos")
@@ -232,15 +233,33 @@ final class MPVEngineController {
         let dwidth = getDouble(handle, "dwidth")
         let dheight = getDouble(handle, "dheight")
         let videoCodec = getString(handle, "video-params/codec")
+        let videoCodecDesc = getString(handle, "video-codec")
         let hwdecCurrent = getString(handle, "hwdec-current")
         let paused = getFlag(handle, "pause")
         let pausedCache = getFlag(handle, "paused-for-cache")
         let coreIdle = getFlag(handle, "core-idle")
         let audioCodec = getString(handle, "audio-codec-name")
+
+        let trackCount = Int(max(0, min(getInt64(handle, "track-list/count"), 64)))
+        var trackListHasVideo = false
+        var trackListHasAudio = false
+        if trackCount > 0 {
+            for idx in 0..<trackCount {
+                let type = getString(handle, "track-list/\(idx)/type")
+                if type == "video" {
+                    let isAlbumArt = getFlag(handle, "track-list/\(idx)/albumart")
+                    if !isAlbumArt {
+                        trackListHasVideo = true
+                    }
+                } else if type == "audio" {
+                    trackListHasAudio = true
+                }
+            }
+        }
         stateLock.unlock()
 
-        let hasVideo = (dwidth > 0 && dheight > 0) || !(videoCodec ?? "").isEmpty
-        let hasAudio = !(audioCodec ?? "").isEmpty
+        let hasVideo = trackListHasVideo || (dwidth > 0 && dheight > 0) || !(videoCodec ?? "").isEmpty || !(videoCodecDesc ?? "").isEmpty
+        let hasAudio = trackListHasAudio || !(audioCodec ?? "").isEmpty
         return MPVPlaybackSnapshot(
             timePos: timePos.isFinite && timePos >= 0 ? timePos : 0,
             duration: duration.isFinite && duration > 0 ? duration : 0,
@@ -254,7 +273,8 @@ final class MPVEngineController {
             isPausedForCache: pausedCache,
             isCoreIdle: coreIdle,
             hasVideoTrack: hasVideo,
-            hasAudioTrack: hasAudio
+            hasAudioTrack: hasAudio,
+            trackCount: trackCount
         )
     }
 
@@ -445,6 +465,12 @@ final class MPVEngineController {
         }
         mpv_set_property_string(handle, name, value)
         stateLock.unlock()
+    }
+
+    private func getInt64(_ handle: OpaquePointer, _ name: String) -> Int64 {
+        var val: Int64 = 0
+        let status = mpv_get_property(handle, name, MPV_FORMAT_INT64, &val)
+        return status >= 0 ? val : 0
     }
 
     private func getDouble(_ handle: OpaquePointer, _ name: String) -> Double {
