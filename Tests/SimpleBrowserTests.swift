@@ -2581,6 +2581,10 @@ final class SimpleBrowserTests: XCTestCase {
         )
         XCTAssertEqual(
             CustomPlayerMediaItem.formatVideoResolutionWithDecodeBadge(resolution: "1080P", codec: nil, hwdecCurrent: nil),
+            "1080P"
+        )
+        XCTAssertEqual(
+            CustomPlayerMediaItem.formatVideoResolutionWithDecodeBadge(resolution: "1080P", codec: nil, hwdecCurrent: "no"),
             "1080P · 软解"
         )
 
