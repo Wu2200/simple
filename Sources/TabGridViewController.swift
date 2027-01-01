@@ -118,19 +118,39 @@ final class TabGridViewController: UIViewController, UICollectionViewDataSource,
         }
     }
 
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.updateLayoutInsets()
+            self?.view.layoutIfNeeded()
+        }, completion: { [weak self] _ in
+            self?.updateLayoutInsets()
+        })
+    }
+
     private func updateLayoutInsets() {
         guard isViewLoaded, let cv = collectionView, let layout = cv.collectionViewLayout as? UICollectionViewFlowLayout else { return }
 
-        let columns: CGFloat = 2
+        let safe = cv.safeAreaInsets
         let padding: CGFloat = 16
         let spacing: CGFloat = 16
         let totalWidth = cv.bounds.width
         guard totalWidth > 0 else { return }
 
-        let itemWidth = floor((totalWidth - padding * 2 - spacing * (columns - 1)) / columns)
-        let itemHeight = floor(itemWidth * 1.35)
+        let leftInset = max(padding, safe.left + 12)
+        let rightInset = max(padding, safe.right + 12)
+        let usableWidth = max(120, totalWidth - leftInset - rightInset)
+        let isLandscape = totalWidth > cv.bounds.height
+        let columns: CGFloat = (isLandscape && usableWidth >= 520) ? 4 : 2
 
-        layout.itemSize = CGSize(width: itemWidth, height: itemHeight)
+        let itemWidth = floor((usableWidth - spacing * (columns - 1)) / columns)
+        let itemHeight = floor(itemWidth * (isLandscape ? 1.2 : 1.35))
+
+        let newItemSize = CGSize(width: itemWidth, height: itemHeight)
+        let sizeChanged = layout.itemSize != newItemSize
+        if sizeChanged {
+            layout.itemSize = newItemSize
+        }
 
         let totalTabs = tabs.count
         let rows = max(1, Int(ceil(Double(totalTabs) / Double(columns))))
@@ -147,8 +167,8 @@ final class TabGridViewController: UIViewController, UICollectionViewDataSource,
             targetTop = 16
         }
 
-        let newInsets = UIEdgeInsets(top: max(16, targetTop), left: padding, bottom: bottomSpace, right: padding)
-        if layout.sectionInset != newInsets {
+        let newInsets = UIEdgeInsets(top: max(16, targetTop), left: leftInset, bottom: bottomSpace, right: rightInset)
+        if layout.sectionInset != newInsets || sizeChanged {
             layout.sectionInset = newInsets
             layout.invalidateLayout()
         }
