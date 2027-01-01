@@ -2543,4 +2543,78 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(full.text, "音量 100%")
         XCTAssertEqual(full.progress, 1.0, accuracy: 0.001)
     }
+
+    func testReloadStrategyAndCacheDataTypes() {
+        let pageURL = URL(string: "https://example.com/article")!
+        let otherURL = URL(string: "https://other.com/page")!
+
+        XCTAssertEqual(
+            TabItem.resolveReloadStrategy(
+                targetURL: pageURL,
+                webViewURL: pageURL,
+                isDisplayingFailurePage: false,
+                isReloadAfterTermination: false
+            ),
+            .reloadFromOrigin
+        )
+        XCTAssertEqual(
+            TabItem.resolveReloadStrategy(
+                targetURL: pageURL,
+                webViewURL: pageURL,
+                isDisplayingFailurePage: false,
+                isReloadAfterTermination: false,
+                forceFreshRequest: true
+            ),
+            .loadIgnoringLocalCache(pageURL)
+        )
+        XCTAssertEqual(
+            TabItem.resolveReloadStrategy(
+                targetURL: pageURL,
+                webViewURL: otherURL,
+                isDisplayingFailurePage: false,
+                isReloadAfterTermination: false
+            ),
+            .loadIgnoringLocalCache(pageURL)
+        )
+        XCTAssertEqual(
+            TabItem.resolveReloadStrategy(
+                targetURL: pageURL,
+                webViewURL: pageURL,
+                isDisplayingFailurePage: true,
+                isReloadAfterTermination: false
+            ),
+            .loadIgnoringLocalCache(pageURL)
+        )
+        XCTAssertEqual(
+            TabItem.resolveReloadStrategy(
+                targetURL: pageURL,
+                webViewURL: pageURL,
+                isDisplayingFailurePage: false,
+                isReloadAfterTermination: true
+            ),
+            .loadIgnoringLocalCache(pageURL)
+        )
+        XCTAssertEqual(
+            TabItem.resolveReloadStrategy(
+                targetURL: nil,
+                webViewURL: nil,
+                isDisplayingFailurePage: false,
+                isReloadAfterTermination: false
+            ),
+            .reloadFallback
+        )
+
+        let normalTypes = WebsiteCleaner.cacheDataTypes(includeServiceWorkers: false)
+        XCTAssertTrue(normalTypes.contains(WKWebsiteDataTypeDiskCache))
+        XCTAssertTrue(normalTypes.contains(WKWebsiteDataTypeMemoryCache))
+        XCTAssertFalse(normalTypes.contains(WKWebsiteDataTypeCookies))
+        XCTAssertFalse(normalTypes.contains(WKWebsiteDataTypeLocalStorage))
+        XCTAssertFalse(normalTypes.contains(WKWebsiteDataTypeServiceWorkerRegistrations))
+
+        let deepTypes = WebsiteCleaner.cacheDataTypes(includeServiceWorkers: true)
+        XCTAssertTrue(deepTypes.contains(WKWebsiteDataTypeDiskCache))
+        XCTAssertTrue(deepTypes.contains(WKWebsiteDataTypeServiceWorkerRegistrations))
+        XCTAssertFalse(deepTypes.contains(WKWebsiteDataTypeCookies))
+        XCTAssertFalse(deepTypes.contains(WKWebsiteDataTypeLocalStorage))
+    }
 }
