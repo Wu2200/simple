@@ -2661,4 +2661,65 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertFalse(deepTypes.contains(WKWebsiteDataTypeCookies))
         XCTAssertFalse(deepTypes.contains(WKWebsiteDataTypeLocalStorage))
     }
+
+    func testRuntimeCosmeticScriptSourceAndStyleReattachment() {
+        let manager = AdBlockManager.shared
+        let prevEnabled = manager.isEnabled
+        if !prevEnabled {
+            manager.isEnabled = true
+        }
+        let sourceId = AdBlockManager.customSourceId
+        let metadata = AdBlockCompiledSourceMetadata(
+            sourceId: sourceId,
+            ruleListIdentifiers: [],
+            ruleCount: 2,
+            skippedRuleCount: 0,
+            cosmeticRules: [
+                AdBlockCosmeticRule(domains: ["example.com"], selector: ".site-ad-slot"),
+                AdBlockCosmeticRule(domains: [], selector: ".global-ad-banner")
+            ],
+            cosmeticExceptions: [],
+            contentHash: "test-hash"
+        )
+        manager.stateLock.lock()
+        let prevMeta = manager.metadataBySource[sourceId]
+        let prevIndex = manager.cosmeticIndexBySource[sourceId]
+        let prevGeneric = manager.cosmeticGenericScriptsBySource[sourceId]
+        let prevScripts = manager.cosmeticScriptsBySource[sourceId]
+        let prevChars = manager.cosmeticScriptCharsBySource[sourceId]
+        let prevEx = manager.cosmeticExceptionScriptsBySource[sourceId]
+        manager.metadataBySource[sourceId] = metadata
+        manager.stateLock.unlock()
+
+        let prepared = manager.prepareCosmeticScripts(metadata: metadata)
+        let exp = expectation(description: "install test cosmetic scripts")
+        manager.installPreparedCosmeticScripts([prepared]) {
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 3.0)
+
+        let hostOnly = manager.runtimeCosmeticScriptSource(for: "m.example.com", includeGeneric: false)
+        XCTAssertNotNil(hostOnly)
+        XCTAssertTrue(hostOnly?.contains(".site-ad-slot") == true)
+        XCTAssertTrue(hostOnly?.contains("ensureStyleAttached") == true)
+        XCTAssertTrue(hostOnly?.contains("__sb_ab_host_rules_host__") == true)
+
+        let full = manager.runtimeCosmeticScriptSource(for: "m.example.com", includeGeneric: true)
+        XCTAssertNotNil(full)
+        XCTAssertTrue(full?.contains(".site-ad-slot") == true)
+        XCTAssertTrue(full?.contains(".global-ad-banner") == true)
+
+        manager.stateLock.lock()
+        manager.metadataBySource[sourceId] = prevMeta
+        manager.cosmeticIndexBySource[sourceId] = prevIndex
+        manager.cosmeticGenericScriptsBySource[sourceId] = prevGeneric
+        manager.cosmeticScriptsBySource[sourceId] = prevScripts
+        manager.cosmeticScriptCharsBySource[sourceId] = prevChars
+        manager.cosmeticExceptionScriptsBySource[sourceId] = prevEx
+        manager.stateLock.unlock()
+        manager.invalidateHostCosmeticCache()
+        if manager.isEnabled != prevEnabled {
+            manager.isEnabled = prevEnabled
+        }
+    }
 }
