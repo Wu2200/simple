@@ -2560,6 +2560,7 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 0), "4K · VLC")
         XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 12), "4K · VLC")
         XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "", lostPictures: 0), "VLC")
+        XCTAssertFalse(VLCEngineController().renderView.isUserInteractionEnabled)
 
         let muted = CustomPlayerMediaItem.volumeHUDDescriptor(for: 0)
         XCTAssertEqual(muted.iconName, "speaker.slash.fill")
