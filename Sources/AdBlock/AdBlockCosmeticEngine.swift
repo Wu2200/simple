@@ -89,6 +89,12 @@ extension AdBlockManager {
         return activeCosmeticScriptsWithByteCount(for: host, includeGeneric: includeGeneric).scripts
     }
 
+    func runtimeCosmeticScriptSource(for host: String?, includeGeneric: Bool = true) -> String? {
+        let scripts = activeCosmeticScripts(for: host, includeGeneric: includeGeneric)
+        guard !scripts.isEmpty else { return nil }
+        return scripts.map(\.source).joined(separator: "\n")
+    }
+
     func activeCosmeticScriptsWithByteCount(
         for host: String?,
         includeGeneric: Bool = true,
@@ -213,8 +219,8 @@ extension AdBlockManager {
                         let exSource = """
                         (function() {
                             var core = window.__sb_ab_core__;
-                            if (!core || window.__sb_ab_host_ex__) return;
-                            window.__sb_ab_host_ex__ = true;
+                            if (!core || window.__sb_ab_host_ex_host__ === core.host) return;
+                            window.__sb_ab_host_ex_host__ = core.host;
                             core.exceptions = core.exceptions.concat(\(exJson));
                         })();
                         """
@@ -236,9 +242,9 @@ extension AdBlockManager {
                         (function() {
                             var core = window.__sb_ab_core__;
                             var targetHost = \(hostLiteral);
-                            if (!core || window.__sb_ab_host_rules__) return;
+                            if (!core || window.__sb_ab_host_rules_host__ === core.host) return;
                             if (core.host !== targetHost && !core.host.endsWith('.' + targetHost)) return;
-                            window.__sb_ab_host_rules__ = true;
+                            window.__sb_ab_host_rules_host__ = core.host;
                             var list = \(selJson);
                             var cssBatch = [];
                             for (var i = 0; i < list.length; i++) {
@@ -380,6 +386,14 @@ extension AdBlockManager {
                     if (chunks.length === 0) {
                         return;
                     }
+                    var style = window.__sb_ab_core__.ensureStyleAttached();
+                    if (!style) {
+                        return;
+                    }
+                    var cssText = chunks.join('\\n');
+                    style.appendChild(document.createTextNode(cssText + '\\n'));
+                },
+                ensureStyleAttached: function() {
                     var style = window.__sb_ab_core__.styleElement;
                     if (!style) {
                         style = document.getElementById('__simple_browser_adblock_style__');
@@ -388,23 +402,28 @@ extension AdBlockManager {
                         style = document.createElement('style');
                         style.id = '__simple_browser_adblock_style__';
                         style.type = 'text/css';
+                    }
+                    window.__sb_ab_core__.styleElement = style;
+                    if (!style.isConnected) {
                         var root = document.head || document.documentElement;
                         if (root) {
                             root.appendChild(style);
-                        } else {
+                        } else if (!window.__sb_ab_core__.styleAttachObserver) {
                             var obs = new MutationObserver(function() {
                                 var r = document.head || document.documentElement;
                                 if (r) {
                                     obs.disconnect();
-                                    r.appendChild(style);
+                                    window.__sb_ab_core__.styleAttachObserver = null;
+                                    if (!style.isConnected) {
+                                        r.appendChild(style);
+                                    }
                                 }
                             });
+                            window.__sb_ab_core__.styleAttachObserver = obs;
                             obs.observe(document, { childList: true, subtree: true });
                         }
-                        window.__sb_ab_core__.styleElement = style;
                     }
-                    var cssText = chunks.join('\\n');
-                    style.appendChild(document.createTextNode(cssText + '\\n'));
+                    return style;
                 },
                 isWhitelisted: function(sel) {
                     var x = window.__sb_ab_core__.exceptions;
@@ -525,6 +544,15 @@ extension AdBlockManager {
                     }
                 }
             };
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', function() {
+                    if (window.__sb_ab_core__ && window.__sb_ab_core__.styleElement && !window.__sb_ab_core__.styleElement.isConnected) {
+                        window.__sb_ab_core__.ensureStyleAttached();
+                    }
+                }, { once: true });
+            }
+        } else if (typeof window.__sb_ab_core__.ensureStyleAttached === 'function') {
+            window.__sb_ab_core__.ensureStyleAttached();
         }
         """
     }
