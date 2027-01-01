@@ -30,13 +30,7 @@ extension BrowserViewController {
         tab.delegate = self
         tab.url = url
         tab.title = url.host ?? url.absoluteString
-        if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
-            AdBlockManager.shared.performWhenReady { [weak tab] in
-                tab?.webView.load(URLRequest(url: url))
-            }
-        } else {
-            tab.webView.load(URLRequest(url: url))
-        }
+        tab.loadRequestWhenAdBlockReady(URLRequest(url: url), showCover: false)
         let insertIndex = min(activeTabIndex + 1, tabs.count)
         tabs.insert(tab, at: insertIndex)
         persistCurrentSession()
@@ -132,15 +126,9 @@ extension BrowserViewController {
         }
 
         if let restoreURL = tab.consumePendingRestoreURL() {
-            tab.showReloadCover()
-            if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
-                AdBlockManager.shared.performWhenReady { [weak tab] in
-                    guard let tab = tab, tab.url == restoreURL else { return }
-                    tab.webView.load(URLRequest(url: restoreURL))
-                }
-            } else {
-                tab.webView.load(URLRequest(url: restoreURL))
-            }
+            progressView.alpha = 1
+            progressView.setProgress(0.08, animated: false)
+            tab.loadRequestWhenAdBlockReady(URLRequest(url: restoreURL), showCover: true)
         } else if homeView.alpha < 0.5 && !tab.isDisplayingFailurePage {
             reloadTerminatedTabIfNeeded(tab)
         }
@@ -265,14 +253,7 @@ extension BrowserViewController {
         progressView.setProgress(0.08, animated: false)
 
         let targetTab = activeTab
-        if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
-            AdBlockManager.shared.performWhenReady { [weak targetTab] in
-                guard let targetTab = targetTab, targetTab.url == url else { return }
-                targetTab.webView.load(URLRequest(url: url))
-            }
-        } else {
-            targetTab.webView.load(URLRequest(url: url))
-        }
+        targetTab.loadRequestWhenAdBlockReady(URLRequest(url: url), showCover: false)
 
         applyAutoFullscreenIfNeeded(for: url)
 
@@ -459,15 +440,6 @@ extension BrowserViewController {
             updateAddressRightButtons()
         } else {
             activeTab.reloadFromTop()
-        }
-    }
-
-    @objc func handleReloadLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else { return }
-        guard homeView.alpha < 0.5 else { return }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        if activeTab.forceRebuildAndReload() {
-            showToastNotice("已清理当前站点缓存并重启刷新")
         }
     }
 
@@ -662,14 +634,7 @@ extension BrowserViewController {
                 progressView.alpha = 1
                 progressView.setProgress(0.08, animated: false)
                 let targetTab = activeTab
-                if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
-                    AdBlockManager.shared.performWhenReady { [weak targetTab] in
-                        guard let targetTab = targetTab, targetTab.url == targetURL else { return }
-                        targetTab.webView.load(URLRequest(url: targetURL))
-                    }
-                } else {
-                    targetTab.webView.load(URLRequest(url: targetURL))
-                }
+                targetTab.loadRequestWhenAdBlockReady(URLRequest(url: targetURL), showCover: false)
                 applyAutoFullscreenIfNeeded(for: targetURL)
                 if let host = targetURL.host {
                     FaviconLoader.shared.preloadFavicon(for: host)
