@@ -2515,4 +2515,15 @@ final class SimpleBrowserTests: XCTestCase {
             deviceIsLandscape: true
         ))
     }
+
+    func testContextMenuAllowsFreeTextSelectionAndExtractsLinkText() {
+        let script = TabItem.coreContextMenuScriptSource
+        XCTAssertFalse(script.contains("* { -webkit-touch-callout: none !important; }"))
+        XCTAssertTrue(script.contains("user-select: text !important"))
+        XCTAssertTrue(script.contains("a[href], a[href] *, img, video"))
+        XCTAssertTrue(script.contains("if (info.linkHref || info.imgSrc)"))
+        XCTAssertTrue(script.contains("getAttribute('aria-label')"))
+        XCTAssertTrue(script.contains("getAttribute('alt')"))
+        XCTAssertTrue(script.contains("selectstart"))
+    }
 }
