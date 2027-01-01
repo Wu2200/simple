@@ -1,6 +1,5 @@
 import AVFoundation
 import AVKit
-import KSPlayer
 import MediaPlayer
 import Network
 import UIKit
@@ -150,45 +149,7 @@ private final class VideoPlayerPassThroughView: UIView {
     }
 }
 
-private final class BrowserKSPlayerOptions: KSOptions {
-    var videoDecodeBadge: String?
-
-    override func videoFrameMaxCount(fps _: Float, naturalSize: CGSize, isLive: Bool) -> UInt8 {
-        CustomPlayerMediaItem.ksPlayerVideoFrameMaxCount(naturalSize: naturalSize, isLive: isLive)
-    }
-
-    override func process(assetTrack: some MediaPlayerTrack) {
-        super.process(assetTrack: assetTrack)
-        guard assetTrack.mediaType == .video else { return }
-        if !hardwareDecode {
-            if assetTrack.rotation > 0 {
-                videoDecodeBadge = "软解(旋转)"
-            } else if [FFmpegFieldOrder.bb, .bt, .tt, .tb].contains(assetTrack.fieldOrder) {
-                videoDecodeBadge = "软解(隔行)"
-            } else {
-                videoDecodeBadge = "软解"
-            }
-        } else if assetTrack.dovi != nil {
-            videoDecodeBadge = "硬解(DoVi)"
-        } else {
-            videoDecodeBadge = "硬解"
-        }
-    }
-
-    override func videoClockSync(main: KSClock, nextVideoTime: TimeInterval, fps: Double, frameCount: Int) -> (Double, ClockProcessType) {
-        let (diff, action) = super.videoClockSync(main: main, nextVideoTime: nextVideoTime, fps: fps, frameCount: frameCount)
-        // Avoid aggressive full-pipeline flush/seek micro-stutters on high-bitrate 4K B-frame/VFR jitter
-        if action == .flush && diff > -2.5 {
-            return (diff, .dropNextFrame)
-        }
-        if action == .seek && diff > -12.0 {
-            return (diff, .dropNextFrame)
-        }
-        return (diff, action)
-    }
-}
-
-final class CustomVideoPlayerViewController: UIViewController, UIGestureRecognizerDelegate, AVPictureInPictureControllerDelegate, MediaPlayerDelegate {
+final class CustomVideoPlayerViewController: UIViewController, UIGestureRecognizerDelegate, AVPictureInPictureControllerDelegate {
     private let backdropView = UIView()
     private let videoShadowView = UIView()
     private let videoCardView = UIView()
@@ -228,16 +189,15 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private var activeEngine: CustomVideoPlayerEngine = CustomPlayerSettings.shared.videoPlayerEngine
-    private var isUsingKSPlayer: Bool { activeEngine == .ksMEPlayer }
-    private var hasActivePlayer: Bool { isUsingKSPlayer ? (ksPlayer != nil) : (player != nil) }
+    private var isUsingMPV: Bool { activeEngine == .mpv }
+    private var hasActivePlayer: Bool { isUsingMPV ? (mpvController != nil) : (player != nil) }
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
-    private var ksPlayer: KSMEPlayer?
-    private var ksOptions: BrowserKSPlayerOptions?
-    private weak var ksRenderView: UIView?
-    private var ksTimeTimer: Timer?
-    private var ksIsBuffering = false
-    private var lastDisplayedKSBadge: String?
+    private var mpvController: MPVEngineController?
+    private var mpvTimeTimer: Timer?
+    private var mpvIsBuffering = false
+    private var lastMPVSnapshot: MPVPlaybackSnapshot?
+    private var lastDisplayedMPVBadge: String?
     private var timeObserverToken: Any?
     private var statusObservation: NSKeyValueObservation?
     private var bufferEmptyObservation: NSKeyValueObservation?
@@ -1077,6 +1037,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         isAppInBackground = true
         stopPlaybackHealthTimer()
         detachSystemVolumeInterceptor()
+        mpvController?.enterBackground()
         updateNetworkSpeedSamplingState()
         if !userRequestedPiP {
             destroyPiPController()
@@ -1086,6 +1047,12 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     @objc private func handleAppDidBecomeActive() {
         isAppInBackground = false
         attachSystemVolumeInterceptorIfNeeded()
+        if let mpv = mpvController {
+            mpv.enterForeground()
+            if wantsPlayback && !isTransitioningOut {
+                mpv.play()
+            }
+        }
         if isMonitoringStatusStrip {
             UIDevice.current.isBatteryMonitoringEnabled = true
             updateClockDisplay()
@@ -1106,15 +1073,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         isMemoryPressureBufferCapped = true
         cappedForwardBufferDuration = effectiveCap
         playerItem?.preferredForwardBufferDuration = effectiveCap
-        if let ksOptions = ksOptions {
-            let bufferCfg = CustomPlayerMediaItem.ksPlayerBufferDurations(
-                configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
-                memoryPressureCapped: true,
-                cappedSeconds: effectiveCap
-            )
-            ksOptions.preferredForwardBufferDuration = bufferCfg.preferredForward
-            ksOptions.maxBufferDuration = bufferCfg.maxBuffer
-        }
+        applyMPVCacheConfig()
     }
 
     @objc private func handleMediaServicesWereReset() {
@@ -1163,7 +1122,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     @objc private func handleSettingsUpdated() {
         playerItem?.preferredForwardBufferDuration = effectiveForwardBufferDuration()
-        applyKSPlayerBufferOptions()
+        applyMPVCacheConfig()
         let persistedRate = CustomPlayerSettings.shared.defaultRate
         if abs(currentRate - persistedRate) > 0.001 {
             currentRate = persistedRate
@@ -1250,18 +1209,20 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         presentationSizeObservation?.invalidate()
         presentationSizeObservation = nil
         destroyPiPController()
-        ksTimeTimer?.invalidate()
-        ksTimeTimer = nil
-        ksIsBuffering = false
-        lastDisplayedKSBadge = nil
-        if let ks = ksPlayer {
-            ks.delegate = nil
-            ks.shutdown()
+        mpvTimeTimer?.invalidate()
+        mpvTimeTimer = nil
+        mpvIsBuffering = false
+        lastMPVSnapshot = nil
+        lastDisplayedMPVBadge = nil
+        if let mpv = mpvController {
+            mpv.onFileLoaded = nil
+            mpv.onPlaybackRestart = nil
+            mpv.onPausedForCacheChanged = nil
+            mpv.onEndOfFile = nil
+            mpv.renderView.removeFromSuperview()
+            mpv.shutdown()
         }
-        ksPlayer = nil
-        ksOptions = nil
-        ksRenderView?.removeFromSuperview()
-        ksRenderView = nil
+        mpvController = nil
         renderView.isHidden = false
 
         player?.pause()
