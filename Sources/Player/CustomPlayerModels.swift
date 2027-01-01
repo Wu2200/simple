@@ -9,14 +9,14 @@ enum CustomPlayerMediaKind: String, Equatable {
 
 enum CustomVideoPlayerEngine: String, CaseIterable, Equatable {
     case avPlayer = "avPlayer"
-    case ksMEPlayer = "ksMEPlayer"
+    case mpv = "mpv"
 
     var displayName: String {
         switch self {
         case .avPlayer:
             return "系统 AVPlayer"
-        case .ksMEPlayer:
-            return "FFmpeg (KSPlayer)"
+        case .mpv:
+            return "mpv (MPVKit)"
         }
     }
 
@@ -24,8 +24,8 @@ enum CustomVideoPlayerEngine: String, CaseIterable, Equatable {
         switch self {
         case .avPlayer:
             return "AVPlayer"
-        case .ksMEPlayer:
-            return "FFmpeg"
+        case .mpv:
+            return "mpv"
         }
     }
 
@@ -33,8 +33,8 @@ enum CustomVideoPlayerEngine: String, CaseIterable, Equatable {
         switch self {
         case .avPlayer:
             return "系统 AVPlayer（默认）"
-        case .ksMEPlayer:
-            return "FFmpeg（KSPlayer）"
+        case .mpv:
+            return "mpv（MPVKit）"
         }
     }
 
@@ -281,48 +281,60 @@ struct CustomPlayerMediaItem: Equatable {
         return headers
     }
 
-    static func buildKSPlayerHeaderConfiguration(from headers: [String: String]) -> (userAgent: String?, extraHeaders: [String: String]) {
+    static func buildMPVHeaderConfiguration(from headers: [String: String]) -> (userAgent: String?, referer: String?, extraFields: [String]) {
         var userAgent: String?
-        var extraHeaders: [String: String] = [:]
-        for (key, value) in headers {
+        var referer: String?
+        var extraFields: [String] = []
+        for (key, value) in headers.sorted(by: { $0.key < $1.key }) {
             let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedKey.isEmpty, !trimmedValue.isEmpty else { continue }
-            if trimmedKey.lowercased() == "user-agent" {
+            switch trimmedKey.lowercased() {
+            case "user-agent":
                 userAgent = trimmedValue
-            } else {
-                extraHeaders[trimmedKey] = trimmedValue
+            case "referer":
+                referer = trimmedValue
+            default:
+                extraFields.append("\(trimmedKey): \(trimmedValue)")
             }
         }
-        return (userAgent, extraHeaders)
+        return (userAgent, referer, extraFields)
     }
 
-    static func ksPlayerBufferDurations(
+    static func mpvCacheConfiguration(
         configuredSeconds: Double,
         memoryPressureCapped: Bool,
         cappedSeconds: Double
-    ) -> (preferredForward: TimeInterval, maxBuffer: TimeInterval) {
+    ) -> (readaheadSeconds: Int, maxBytes: Int, maxBackBytes: Int) {
         let base = configuredSeconds.isFinite && configuredSeconds > 0
             ? configuredSeconds
             : CustomPlayerSettings.defaultForwardBufferDuration
         let cap = cappedSeconds.isFinite && cappedSeconds > 0 ? cappedSeconds : 12.0
-        let effective = max(3.0, memoryPressureCapped ? min(base, cap) : base)
-        let preferredForward = min(max(0.5, effective), 3.0)
-        let maxBuffer = max(effective, preferredForward)
-        return (preferredForward, maxBuffer)
+        let effective = max(6.0, memoryPressureCapped ? min(base, cap) : base)
+        let readaheadSeconds = Int(effective.rounded())
+        let maxBytes = memoryPressureCapped ? 48 * 1024 * 1024 : 96 * 1024 * 1024
+        let maxBackBytes = memoryPressureCapped ? 12 * 1024 * 1024 : 24 * 1024 * 1024
+        return (readaheadSeconds, maxBytes, maxBackBytes)
     }
 
-    static func ksPlayerVideoFrameMaxCount(naturalSize: CGSize, isLive: Bool) -> UInt8 {
-        if isLive { return 4 }
-        let longEdge = max(naturalSize.width, naturalSize.height)
-        let shortEdge = min(naturalSize.width, naturalSize.height)
-        if longEdge >= 3200 || shortEdge >= 1800 {
-            return 6
+    static func formatVideoResolutionWithDecodeBadge(
+        resolution: String,
+        codec: String?,
+        hwdecCurrent: String?
+    ) -> String {
+        let hw = (hwdecCurrent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isHardware = !hw.isEmpty && hw != "no"
+        let cleanCodec = (codec ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let modeText: String
+        if isHardware {
+            modeText = "硬解"
+        } else if !cleanCodec.isEmpty {
+            modeText = "\(cleanCodec) 软解"
+        } else {
+            modeText = "软解"
         }
-        if longEdge >= 2000 || shortEdge >= 1200 {
-            return 10
-        }
-        return 16
+        let cleanRes = resolution.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleanRes.isEmpty ? modeText : "\(cleanRes) · \(modeText)"
     }
 
     static func volumeHUDDescriptor(for volume: Float) -> (iconName: String, text: String, progress: Float) {
@@ -861,7 +873,7 @@ final class CustomPlayerSettings {
         static let autoRotateLandscape = "simple_custom_player_auto_rotate_landscape_v2"
         static let syncProgressBack = "simple_custom_player_sync_progress_back_v1"
         static let forwardBufferDuration = "simple_custom_player_forward_buffer_duration_v1"
-        static let videoPlayerEngine = "simple_custom_player_video_engine_v1"
+        static let videoPlayerEngine = "simple_custom_player_video_engine_v2"
         static let floatingButtonPosX = "simple_custom_player_floating_btn_pos_x_v1"
         static let floatingButtonPosY = "simple_custom_player_floating_btn_pos_y_v1"
         static let miniAudioBarPosX = "simple_custom_player_mini_audio_pos_x_v1"
