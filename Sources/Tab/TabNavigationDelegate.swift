@@ -352,6 +352,7 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         cancelReloadLivenessWatchdog()
+        cancelBlankRecoveryProbe()
         cancelPendingAdBlockLoad()
         PerformanceDebugManager.shared.recordWebProcessTermination(url: url ?? webView.url)
         hideReloadCover()
