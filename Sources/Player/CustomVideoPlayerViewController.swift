@@ -224,6 +224,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var pendingAutoSwitchToAudio = false
     private var isTransitioningOut = false
     private var didAutoRotateForCurrentItem = false
+    private var didForceAutoRotateFromPortrait = false
     private var hasKnownPresentationSize = false
     private var currentPresentationSize: CGSize = .zero
     private var wantsPlayback = false
@@ -425,9 +426,22 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         coordinator.animate(alongsideTransition: { [weak self] _ in
-            guard let self = self, !self.isFullscreen, !self.isTransitioningOut else { return }
-            self.updateWindowCardLayout(for: size)
+            guard let self = self, !self.isTransitioningOut else { return }
+            if !self.isFullscreen {
+                self.updateWindowCardLayout(for: size)
+            }
             self.view.layoutIfNeeded()
+            self.updateVideoShadowPath()
+        }, completion: { [weak self] _ in
+            guard let self = self, !self.isTransitioningOut else { return }
+            if !self.isFullscreen {
+                self.updateWindowCardLayout()
+                self.view.layoutIfNeeded()
+                self.updateVideoShadowPath()
+            }
+            self.controlsView.setNeedsLayout()
+            self.controlsView.layoutIfNeeded()
+            self.refreshSystemChromeAppearance()
         })
     }
 
@@ -440,6 +454,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
         if isFullscreen {
             CustomPlayerOrientationManager.setPlayerMode(true, preferredMask: nil, in: self)
+        } else {
+            updateWindowCardLayout()
         }
         scheduleAutoHide()
     }
@@ -448,9 +464,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         super.viewWillDisappear(animated)
         if isBeingDismissed || isTransitioningOut {
             saveCurrentProgress()
-            if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
-                CustomPlayerOrientationManager.setPlayerMode(false, in: self)
-            }
+            restoreOrientationOnExitIfNeeded()
         }
     }
 
@@ -475,9 +489,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         saveCurrentProgress()
         teardownPlayer()
         stopStatusStripMonitoring()
-        if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
-            CustomPlayerOrientationManager.setPlayerMode(false, in: self)
-        }
+        restoreOrientationOnExitIfNeeded()
         if parent != nil {
             willMove(toParent: nil)
             view.removeFromSuperview()
@@ -619,19 +631,24 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             NSLayoutConstraint.deactivate(windowConstraints)
             NSLayoutConstraint.activate(fullscreenConstraints)
             let isLandscape = currentItem.isLandscapePreferred || (!currentItem.isAudioOnly && hasKnownPresentationSize && currentVideoAspectRatio >= 1.0)
-            let preferredMask: UIInterfaceOrientationMask? =
-                (CustomPlayerSettings.shared.autoRotateLandscape && isLandscape && !didAutoRotateForCurrentItem)
-                ? .landscapeRight
-                : nil
-            if preferredMask != nil {
+            let alreadyLandscape = CustomPlayerOrientationManager.isSceneLandscape(for: self)
+            let shouldAutoRotate = CustomPlayerOrientationManager.resolveShouldAutoRotateToLandscape(
+                settingEnabled: CustomPlayerSettings.shared.autoRotateLandscape,
+                isLandscapeMedia: isLandscape,
+                didAutoRotateForItem: didAutoRotateForCurrentItem,
+                isAlreadyLandscape: alreadyLandscape
+            )
+            let preferredMask: UIInterfaceOrientationMask? = shouldAutoRotate ? .landscapeRight : nil
+            if shouldAutoRotate {
                 didAutoRotateForCurrentItem = true
+                didForceAutoRotateFromPortrait = true
             }
             CustomPlayerOrientationManager.setPlayerMode(true, preferredMask: preferredMask, in: self)
         } else {
             NSLayoutConstraint.deactivate(fullscreenConstraints)
             updateWindowCardLayout()
             NSLayoutConstraint.activate(windowConstraints)
-            CustomPlayerOrientationManager.setPlayerMode(false, in: self)
+            restoreOrientationOnExitIfNeeded()
         }
 
         let apply = {
@@ -662,6 +679,20 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         refreshSystemChromeAppearance()
         scheduleAutoHide()
+    }
+
+    private func exitOrientationRestoreMask() -> UIInterfaceOrientationMask? {
+        let shouldRestore = CustomPlayerOrientationManager.resolveShouldRestorePortraitOnExit(
+            didForceAutoRotateFromPortrait: didForceAutoRotateFromPortrait,
+            deviceIsLandscape: UIDevice.current.orientation.isLandscape
+        )
+        return shouldRestore ? .portrait : nil
+    }
+
+    private func restoreOrientationOnExitIfNeeded() {
+        let restoreMask = exitOrientationRestoreMask()
+        didForceAutoRotateFromPortrait = false
+        CustomPlayerOrientationManager.setPlayerMode(false, preferredMask: restoreMask, in: self)
     }
 
     private func refreshSystemChromeAppearance() {
@@ -1128,6 +1159,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         hasAutoSwitchedToAudio = false
         pendingAutoSwitchToAudio = false
         didAutoRotateForCurrentItem = false
+        didForceAutoRotateFromPortrait = false
         hasKnownPresentationSize = false
         currentPresentationSize = .zero
         isMemoryPressureBufferCapped = false
@@ -2288,9 +2320,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let list = candidates.map { $0.url == audioItem.url ? audioItem : $0 }
         teardownPlayer()
         stopStatusStripMonitoring()
-        if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
-            CustomPlayerOrientationManager.setPlayerMode(false, in: self)
-        }
+        restoreOrientationOnExitIfNeeded()
 
         dismissMenusAndPresented { [weak self] in
             guard let self = self else { return }
@@ -2351,9 +2381,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let syncCallback = CustomPlayerSettings.shared.syncProgressBack ? onCloseSyncTime : nil
         teardownPlayer()
         stopStatusStripMonitoring()
-        if isFullscreen || CustomPlayerOrientationManager.supportedOrientations != .portrait {
-            CustomPlayerOrientationManager.setPlayerMode(false, in: self)
-        }
+        restoreOrientationOnExitIfNeeded()
         dismissMenusAndPresented { [weak self] in
             guard let self = self else { return }
             if self.parent != nil && self.presentingViewController == nil {
