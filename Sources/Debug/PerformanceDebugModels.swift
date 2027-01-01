@@ -199,6 +199,12 @@ struct DebugNativeSnapshot: Codable {
     let tabCount: Int
     let activeTabIndex: Int
     let loadedWebTabCount: Int
+    let activeTabIsLoading: Bool
+    let activeTabWebViewIsLoading: Bool
+    let activeTabEstimatedProgress: Double
+    let activeTabHasCommitted: Bool
+    let activeTabReloadCoverVisible: Bool
+    let activeTabWebViewURL: String
     let isFullscreen: Bool
     let eyeProtectionEnabled: Bool
     let userAgentMode: String
