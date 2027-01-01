@@ -2526,4 +2526,47 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(script.contains("getAttribute('alt')"))
         XCTAssertTrue(script.contains("selectstart"))
     }
+
+    func testVideoPlayerEngineSelectionAndKSPlayerOptionHelpers() {
+        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: nil), .avPlayer)
+        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "unknown"), .avPlayer)
+        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "avPlayer"), .avPlayer)
+        XCTAssertEqual(CustomVideoPlayerEngine.resolve(from: "ksMEPlayer"), .ksMEPlayer)
+
+        let suiteName = "CustomVideoPlayerEngineTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = CustomPlayerSettings(defaults: defaults)
+        XCTAssertEqual(settings.videoPlayerEngine, .avPlayer)
+        settings.videoPlayerEngine = .ksMEPlayer
+        XCTAssertEqual(settings.videoPlayerEngine, .ksMEPlayer)
+
+        let headerCfg = CustomPlayerMediaItem.buildKSPlayerHeaderConfiguration(from: [
+            "User-Agent": "TestUA/1.0",
+            "Referer": "https://example.com/watch",
+            "Cookie": "sid=abc",
+            "X-Empty": "   "
+        ])
+        XCTAssertEqual(headerCfg.userAgent, "TestUA/1.0")
+        XCTAssertNil(headerCfg.extraHeaders["User-Agent"])
+        XCTAssertEqual(headerCfg.extraHeaders["Referer"], "https://example.com/watch")
+        XCTAssertEqual(headerCfg.extraHeaders["Cookie"], "sid=abc")
+        XCTAssertNil(headerCfg.extraHeaders["X-Empty"])
+
+        let normalBuf = CustomPlayerMediaItem.ksPlayerBufferDurations(
+            configuredSeconds: 60,
+            memoryPressureCapped: false,
+            cappedSeconds: 12
+        )
+        XCTAssertEqual(normalBuf.preferredForward, 3.0, accuracy: 0.001)
+        XCTAssertEqual(normalBuf.maxBuffer, 60.0, accuracy: 0.001)
+
+        let cappedBuf = CustomPlayerMediaItem.ksPlayerBufferDurations(
+            configuredSeconds: 120,
+            memoryPressureCapped: true,
+            cappedSeconds: 12
+        )
+        XCTAssertEqual(cappedBuf.preferredForward, 3.0, accuracy: 0.001)
+        XCTAssertEqual(cappedBuf.maxBuffer, 12.0, accuracy: 0.001)
+    }
 }
