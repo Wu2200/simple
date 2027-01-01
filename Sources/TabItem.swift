@@ -562,6 +562,34 @@ final class TabItem: NSObject {
         }
     }
 
+    enum ReloadStrategy: Equatable {
+        case reloadFromOrigin
+        case loadIgnoringLocalCache(URL)
+        case reloadFallback
+    }
+
+    static func resolveReloadStrategy(
+        targetURL: URL?,
+        webViewURL: URL?,
+        isDisplayingFailurePage: Bool,
+        isReloadAfterTermination: Bool,
+        forceFreshRequest: Bool = false
+    ) -> ReloadStrategy {
+        guard let targetURL = targetURL,
+              !targetURL.absoluteString.isEmpty,
+              targetURL.absoluteString != "about:blank" else {
+            return .reloadFallback
+        }
+        if !forceFreshRequest,
+           !isDisplayingFailurePage,
+           !isReloadAfterTermination,
+           let webViewURL = webViewURL,
+           webViewURL == targetURL {
+            return .reloadFromOrigin
+        }
+        return .loadIgnoringLocalCache(targetURL)
+    }
+
     @discardableResult
     func forceRebuildAndReload() -> Bool {
         guard !isDestroyed, !isOnHome else { return false }
@@ -570,11 +598,11 @@ final class TabItem: NSObject {
             ?? normalizedWebURL(webView.url)
             ?? normalizedWebURL(failedURL)
         guard let targetURL = targetURL else { return false }
-        rebuildWebView(loading: targetURL)
+        rebuildWebView(loading: targetURL, clearSiteCache: true)
         return true
     }
 
-    func rebuildWebView(loading targetURL: URL) {
+    func rebuildWebView(loading targetURL: URL, clearSiteCache: Bool = false) {
         guard !isDestroyed else { return }
         cancelReloadLivenessWatchdog()
         resetRapidTerminationCount()
@@ -601,8 +629,9 @@ final class TabItem: NSObject {
         detachAndTeardownWebView(oldWebView, sendBlankAndPauseMedia: false)
 
         let created = Self.makeConfiguredWebView(initialHost: targetURL.host)
-        webView = created.webView
-        attachWebView(created.webView, initialAdBlockActive: created.initialAdBlockActive, initialHost: targetURL.host)
+        let newWebView = created.webView
+        webView = newWebView
+        attachWebView(newWebView, initialAdBlockActive: created.initialAdBlockActive, initialHost: targetURL.host)
 
         delegate?.tabDidReplaceWebView(self, oldWebView: oldWebView)
 
@@ -610,13 +639,49 @@ final class TabItem: NSObject {
         isLoading = true
         delegate?.tabDidUpdate(self)
 
-        if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
-            AdBlockManager.shared.performWhenReady { [weak self] in
-                guard let self = self, !self.isDestroyed, self.url == targetURL else { return }
-                self.webView.load(URLRequest(url: targetURL))
+        let cachePolicy: URLRequest.CachePolicy = clearSiteCache
+            ? .reloadIgnoringLocalAndRemoteCacheData
+            : .useProtocolCachePolicy
+        let request = URLRequest(url: targetURL, cachePolicy: cachePolicy)
+
+        var didStartLoad = false
+        let performLoad: () -> Void = { [weak self, weak newWebView] in
+            guard let self = self,
+                  let newWebView = newWebView,
+                  !didStartLoad,
+                  !self.isDestroyed,
+                  !self.isOnHome,
+                  self.url == targetURL,
+                  self.webView === newWebView else {
+                return
+            }
+            didStartLoad = true
+            if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
+                AdBlockManager.shared.performWhenReady { [weak self, weak newWebView] in
+                    guard let self = self,
+                          let newWebView = newWebView,
+                          !self.isDestroyed,
+                          !self.isOnHome,
+                          self.url == targetURL,
+                          self.webView === newWebView else {
+                        return
+                    }
+                    newWebView.load(request)
+                }
+            } else {
+                newWebView.load(request)
+            }
+        }
+
+        if clearSiteCache, let host = targetURL.host, !host.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                performLoad()
+            }
+            WebsiteCleaner.shared.cleanCacheForSite(mainDomain: host, includeServiceWorkers: true) {
+                performLoad()
             }
         } else {
-            webView.load(URLRequest(url: targetURL))
+            performLoad()
         }
     }
 
@@ -625,11 +690,13 @@ final class TabItem: NSObject {
         suspendForMemoryWarning()
     }
 
-    func reloadFromTop(checkLiveness: Bool = true) {
+    func reloadFromTop(checkLiveness: Bool = true, forceFreshRequest: Bool = false) {
         cancelReloadLivenessWatchdog()
         if checkLiveness {
             resetRapidTerminationCount()
         }
+        let wasAfterTermination = needsReloadAfterTermination
+        let wasFailurePage = isDisplayingFailurePage
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
         isAwaitingInitialPopupNavigation = false
         isExplicitUserLoad = true
@@ -641,19 +708,38 @@ final class TabItem: NSObject {
         injectedRuntimeScriptIDs.removeAll()
 
         let targetURL = normalizedWebURL(url) ?? normalizedWebURL(webView.url)
+        let currentWebURL = normalizedWebURL(webView.url)
+        let strategy = Self.resolveReloadStrategy(
+            targetURL: targetURL,
+            webViewURL: currentWebURL,
+            isDisplayingFailurePage: wasFailurePage,
+            isReloadAfterTermination: wasAfterTermination,
+            forceFreshRequest: forceFreshRequest
+        )
 
         webView.stopLoading()
         webView.scrollView.setContentOffset(.zero, animated: false)
         showReloadCover()
 
-        if checkLiveness, let targetURL = targetURL {
-            startReloadLivenessWatchdog(for: targetURL)
+        let executeReload: () -> Void = { [weak self] in
+            guard let self = self, !self.isDestroyed, !self.isOnHome else { return }
+            if checkLiveness, let targetURL = targetURL {
+                self.startReloadLivenessWatchdog(for: targetURL)
+            }
+            switch strategy {
+            case .reloadFromOrigin, .reloadFallback:
+                self.webView.reloadFromOrigin()
+            case .loadIgnoringLocalCache(let freshURL):
+                self.webView.load(URLRequest(url: freshURL, cachePolicy: .reloadIgnoringLocalCacheData))
+            }
         }
 
-        if let targetURL = targetURL {
-            webView.load(URLRequest(url: targetURL))
+        if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
+            AdBlockManager.shared.performWhenReady {
+                executeReload()
+            }
         } else {
-            webView.reload()
+            executeReload()
         }
     }
 
