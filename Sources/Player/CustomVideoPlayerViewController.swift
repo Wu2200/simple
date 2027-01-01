@@ -1741,6 +1741,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         } else if !item.isPlaybackLikelyToKeepUp && lastObservedBitrate > 0 {
             instantBytesPerSec = lastObservedBitrate / 8.0
         }
+
         if instantBytesPerSec > 0 {
             if smoothedBytesPerSecond <= 0 {
                 smoothedBytesPerSecond = instantBytesPerSec
