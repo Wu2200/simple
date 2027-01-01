@@ -1476,7 +1476,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             controlsView.durationLabel.text = "直播"
         }
 
-        if !hasAutoSwitchedToAudio, onSwitchToAudioMode != nil, !snap.hasVideoTrack, snap.hasAudioTrack {
+        if !hasAutoSwitchedToAudio,
+           onSwitchToAudioMode != nil,
+           snap.trackCount > 0,
+           !snap.hasVideoTrack,
+           snap.hasAudioTrack {
             hasAutoSwitchedToAudio = true
             switchToAudioPlayer(animated: true)
             return
