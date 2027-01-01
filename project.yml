@@ -6,9 +6,9 @@ options:
   minimumXcodeVersion: "15.0"
 
 packages:
-  MPVKit:
-    url: https://github.com/mpvkit/MPVKit.git
-    exactVersion: 1.1.1
+  VLCKitSPM:
+    url: https://github.com/tylerjonesio/vlckit-spm.git
+    exactVersion: 3.6.0
 
 targets:
   SimpleBrowser:
@@ -20,8 +20,8 @@ targets:
       - path: Resources
       - path: Assets.xcassets
     dependencies:
-      - package: MPVKit
-        product: MPVKit
+      - package: VLCKitSPM
+        product: VLCKitSPM
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.SimpleBrowser
