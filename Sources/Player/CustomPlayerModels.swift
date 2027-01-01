@@ -323,8 +323,12 @@ struct CustomPlayerMediaItem: Equatable {
         hwdecCurrent: String?
     ) -> String {
         let hw = (hwdecCurrent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let isHardware = !hw.isEmpty && hw != "no"
         let cleanCodec = (codec ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let cleanRes = resolution.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hw.isEmpty && cleanCodec.isEmpty {
+            return cleanRes
+        }
+        let isHardware = !hw.isEmpty && hw != "no"
         let modeText: String
         if isHardware {
             modeText = "硬解"
@@ -333,7 +337,6 @@ struct CustomPlayerMediaItem: Equatable {
         } else {
             modeText = "软解"
         }
-        let cleanRes = resolution.trimmingCharacters(in: .whitespacesAndNewlines)
         return cleanRes.isEmpty ? modeText : "\(cleanRes) · \(modeText)"
     }
 
