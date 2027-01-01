@@ -13,8 +13,14 @@ struct VLCPlaybackSnapshot {
     let state: VLCMediaPlayerState
 }
 
+private final class NonInteractiveVLCRenderView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        nil
+    }
+}
+
 final class VLCEngineController: NSObject, VLCMediaPlayerDelegate {
-    let renderView = UIView()
+    let renderView: UIView = NonInteractiveVLCRenderView()
 
     var onStateChanged: ((VLCMediaPlayerState) -> Void)?
     var onTimeChanged: ((TimeInterval) -> Void)?
@@ -30,6 +36,8 @@ final class VLCEngineController: NSObject, VLCMediaPlayerDelegate {
         super.init()
         renderView.backgroundColor = .black
         renderView.clipsToBounds = true
+        // Prevent MobileVLCKit's internal video subview from capturing touches and blocking player gestures/menu
+        renderView.isUserInteractionEnabled = false
     }
 
     func start(
