@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import KSPlayer
 import MediaPlayer
 import Network
 import UIKit
@@ -149,7 +150,7 @@ private final class VideoPlayerPassThroughView: UIView {
     }
 }
 
-final class CustomVideoPlayerViewController: UIViewController, UIGestureRecognizerDelegate, AVPictureInPictureControllerDelegate {
+final class CustomVideoPlayerViewController: UIViewController, UIGestureRecognizerDelegate, AVPictureInPictureControllerDelegate, MediaPlayerDelegate {
     private let backdropView = UIView()
     private let videoShadowView = UIView()
     private let videoCardView = UIView()
@@ -188,8 +189,16 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
+    private var activeEngine: CustomVideoPlayerEngine = CustomPlayerSettings.shared.videoPlayerEngine
+    private var isUsingKSPlayer: Bool { activeEngine == .ksMEPlayer }
+    private var hasActivePlayer: Bool { isUsingKSPlayer ? (ksPlayer != nil) : (player != nil) }
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
+    private var ksPlayer: KSMEPlayer?
+    private var ksOptions: KSOptions?
+    private weak var ksRenderView: UIView?
+    private var ksTimeTimer: Timer?
+    private var ksIsBuffering = false
     private var timeObserverToken: Any?
     private var statusObservation: NSKeyValueObservation?
     private var bufferEmptyObservation: NSKeyValueObservation?
@@ -388,7 +397,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.setControlsVisible(true, animated: true)
         controlsView.updatePlayingState(
             isPlaying: isPlaying,
-            isBuffering: player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            isBuffering: isBufferingNow
         )
         controlsView.showHUD(
             iconName: isPlaying ? "play.fill" : "pause.fill",
@@ -1001,19 +1010,28 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     @objc private func handleMemoryWarning() {
-        guard !isTransitioningOut, let item = playerItem else { return }
+        guard !isTransitioningOut, hasActivePlayer else { return }
         let effectiveCap = CustomPlayerMediaItem.memoryPressureBufferCap(
             configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
             presentationSize: currentPresentationSize
         )
         isMemoryPressureBufferCapped = true
         cappedForwardBufferDuration = effectiveCap
-        item.preferredForwardBufferDuration = effectiveCap
+        playerItem?.preferredForwardBufferDuration = effectiveCap
+        if let ksOptions = ksOptions {
+            let bufferCfg = CustomPlayerMediaItem.ksPlayerBufferDurations(
+                configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
+                memoryPressureCapped: true,
+                cappedSeconds: effectiveCap
+            )
+            ksOptions.preferredForwardBufferDuration = bufferCfg.preferredForward
+            ksOptions.maxBufferDuration = bufferCfg.maxBuffer
+        }
     }
 
     @objc private func handleMediaServicesWereReset() {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, !self.isTransitioningOut, self.player != nil else { return }
+            guard let self = self, !self.isTransitioningOut, self.hasActivePlayer else { return }
             self.lastDiagnosis = .mediaServicesReset
             self.setupAudioSession()
             let resumeAt = self.pendingSeekTarget ?? self.currentTime
@@ -1036,9 +1054,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             case .ended:
                 let optVal = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let options = AVAudioSession.InterruptionOptions(rawValue: optVal)
-                if options.contains(.shouldResume), self.wantsPlayback, let player = self.player {
+                if options.contains(.shouldResume), self.wantsPlayback, self.hasActivePlayer {
                     self.setupAudioSession()
-                    player.playImmediately(atRate: self.currentRate)
+                    self.resumeActiveEnginePlayback()
                     self.scheduleStallRecoveryIfNeeded(targetTime: self.pendingSeekTarget ?? self.currentTime)
                 }
             @unknown default:
@@ -1057,11 +1075,12 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     @objc private func handleSettingsUpdated() {
         playerItem?.preferredForwardBufferDuration = effectiveForwardBufferDuration()
+        applyKSPlayerBufferOptions()
         let persistedRate = CustomPlayerSettings.shared.defaultRate
         if abs(currentRate - persistedRate) > 0.001 {
             currentRate = persistedRate
             if isPlaying && !isLongPressSpeedActive {
-                player?.rate = persistedRate
+                applyActiveEngineRate(persistedRate)
             }
         }
         rebuildMenus()
@@ -1143,6 +1162,19 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         presentationSizeObservation?.invalidate()
         presentationSizeObservation = nil
         destroyPiPController()
+        ksTimeTimer?.invalidate()
+        ksTimeTimer = nil
+        ksIsBuffering = false
+        if let ks = ksPlayer {
+            ks.delegate = nil
+            ks.shutdown()
+        }
+        ksPlayer = nil
+        ksOptions = nil
+        ksRenderView?.removeFromSuperview()
+        ksRenderView = nil
+        renderView.isHidden = false
+
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         renderView.player = nil
@@ -1186,9 +1218,10 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.updateResolution("")
 
         let itemToLoad = currentItem
+        activeEngine = CustomPlayerSettings.shared.videoPlayerEngine
         let startPlayback: (String?) -> Void = { [weak self] cookieHeader in
             guard let self = self, !self.isTransitioningOut, self.currentItem.url == itemToLoad.url else { return }
-            self.startAVPlayer(for: itemToLoad, cookieHeader: cookieHeader, autoPlay: true)
+            self.startActiveEngine(for: itemToLoad, cookieHeader: cookieHeader, autoPlay: true)
         }
 
         if let provider = cookieHeaderProvider, !itemToLoad.isLocalPlaybackURL {
@@ -1238,7 +1271,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 return
             }
             self.isRebuildingPlayer = false
-            self.startAVPlayer(for: itemToLoad, cookieHeader: cookieHeader, autoPlay: autoPlay)
+            self.startActiveEngine(for: itemToLoad, cookieHeader: cookieHeader, autoPlay: autoPlay)
         }
 
         if let provider = cookieHeaderProvider, !itemToLoad.isLocalPlaybackURL {
