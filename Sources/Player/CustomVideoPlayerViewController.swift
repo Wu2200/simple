@@ -1285,7 +1285,204 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
+    private func startActiveEngine(for item: CustomPlayerMediaItem, cookieHeader: String?, autoPlay: Bool = true) {
+        if isUsingKSPlayer {
+            startKSMEPlayer(for: item, cookieHeader: cookieHeader, autoPlay: autoPlay)
+        } else {
+            startAVPlayer(for: item, cookieHeader: cookieHeader, autoPlay: autoPlay)
+        }
+    }
+
+    private func applyActiveEngineRate(_ rate: Float) {
+        if isUsingKSPlayer {
+            ksPlayer?.playbackRate = rate
+        } else {
+            player?.rate = rate
+        }
+    }
+
+    private func resumeActiveEnginePlayback() {
+        if isUsingKSPlayer {
+            guard let ks = ksPlayer else { return }
+            ks.playbackRate = currentRate
+            ks.play()
+        } else {
+            player?.playImmediately(atRate: currentRate)
+        }
+    }
+
+    private func applyKSPlayerBufferOptions() {
+        guard let ksOptions = ksOptions else { return }
+        let bufferCfg = CustomPlayerMediaItem.ksPlayerBufferDurations(
+            configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
+            memoryPressureCapped: isMemoryPressureBufferCapped,
+            cappedSeconds: cappedForwardBufferDuration
+        )
+        ksOptions.preferredForwardBufferDuration = bufferCfg.preferredForward
+        ksOptions.maxBufferDuration = bufferCfg.maxBuffer
+    }
+
+    private func startKSMEPlayer(for item: CustomPlayerMediaItem, cookieHeader: String?, autoPlay: Bool = true) {
+        lastCookieHeader = cookieHeader
+        let headers = item.isLocalPlaybackURL ? [:] : item.buildRequestHeaders(cookieHeader: cookieHeader)
+
+        KSOptions.isPipPopViewController = false
+        KSOptions.canStartPictureInPictureAutomaticallyFromInline = false
+        KSOptions.isAutoPlay = autoPlay
+
+        let options = KSOptions()
+        options.registerRemoteControll = false
+        options.canStartPictureInPictureAutomaticallyFromInline = false
+        options.hardwareDecode = true
+        options.isSecondOpen = true
+        options.isSeekedAutoPlay = false
+        options.isLoopPlay = false
+        options.formatContextOptions["rw_timeout"] = 15_000_000
+        options.startPlayRate = currentRate
+
+        let bufferCfg = CustomPlayerMediaItem.ksPlayerBufferDurations(
+            configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
+            memoryPressureCapped: isMemoryPressureBufferCapped,
+            cappedSeconds: cappedForwardBufferDuration
+        )
+        options.preferredForwardBufferDuration = bufferCfg.preferredForward
+        options.maxBufferDuration = bufferCfg.maxBuffer
+
+        let headerCfg = CustomPlayerMediaItem.buildKSPlayerHeaderConfiguration(from: headers)
+        if let ua = headerCfg.userAgent {
+            options.userAgent = ua
+        }
+        if !headerCfg.extraHeaders.isEmpty {
+            options.appendHeader(headerCfg.extraHeaders)
+        }
+
+        let mp = KSMEPlayer(url: item.url, options: options)
+        mp.delegate = self
+        mp.playbackRate = currentRate
+        mp.contentMode = isFillMode ? .scaleAspectFill : .scaleAspectFit
+
+        if let ksView = mp.view {
+            ksView.translatesAutoresizingMaskIntoConstraints = false
+            ksView.backgroundColor = .black
+            ksView.contentMode = isFillMode ? .scaleAspectFill : .scaleAspectFit
+            videoCardView.insertSubview(ksView, belowSubview: controlsView)
+            NSLayoutConstraint.activate([
+                ksView.topAnchor.constraint(equalTo: videoCardView.topAnchor),
+                ksView.leadingAnchor.constraint(equalTo: videoCardView.leadingAnchor),
+                ksView.trailingAnchor.constraint(equalTo: videoCardView.trailingAnchor),
+                ksView.bottomAnchor.constraint(equalTo: videoCardView.bottomAnchor)
+            ])
+            ksRenderView = ksView
+        }
+        renderView.isHidden = true
+
+        self.ksOptions = options
+        self.ksPlayer = mp
+        self.ksIsBuffering = true
+        self.wantsPlayback = autoPlay
+
+        setupPiP()
+        startKSTimeTimer()
+        resetNetworkSpeedCounters()
+        updateNetworkSpeedSamplingState()
+        mp.prepareToPlay()
+        if autoPlay {
+            startPlaybackHealthTimer()
+            scheduleStallRecoveryIfNeeded(targetTime: pendingRecoveryResumeTime ?? currentTime, delay: 8.0)
+        }
+    }
+
+    private func startKSTimeTimer() {
+        ksTimeTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            self?.handleKSTimeTick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        ksTimeTimer = timer
+    }
+
+    private func handleKSTimeTick() {
+        guard let mp = ksPlayer else { return }
+        if !isScrubbing {
+            let sec = mp.currentPlaybackTime
+            if sec.isFinite && sec >= 0 {
+                if let pending = pendingSeekTarget {
+                    if abs(sec - pending) <= CustomPlayerMediaItem.seekLandingTolerance {
+                        isSeekInFlight = false
+                        pendingSeekTarget = nil
+                        seekFallbackWorkItem?.cancel()
+                        seekFallbackWorkItem = nil
+                    }
+                } else {
+                    if lastHealthPlayhead < 0 || abs(sec - lastHealthPlayhead) >= 0.25 {
+                        lastHealthPlayhead = sec
+                        lastPlayheadAdvanceTimestamp = CACurrentMediaTime()
+                        stallSinceTimestamp = nil
+                        if autoRebuildCount > 0 && abs(sec - lastRebuildOriginTime) >= 3.0 {
+                            autoRebuildCount = 0
+                            lastDiagnosis = .unknown
+                            lastErrorLogHint = nil
+                        } else if autoRebuildCount == 0 && stallRetryCount == 0 {
+                            lastDiagnosis = .unknown
+                            lastErrorLogHint = nil
+                        }
+                    }
+                    currentTime = sec
+                    syncVisiblePlaybackTimeUI()
+                }
+            }
+        }
+
+        let dur = mp.duration
+        if dur.isFinite && dur > 0 && abs(dur - currentDuration) > 0.5 {
+            currentDuration = dur
+            controlsView.durationLabel.text = CustomPlayerMediaItem.formatTime(dur)
+        }
+
+        updateBufferedProgressUI(for: pendingSeekTarget ?? currentTime)
+        if mp.isReadyToPlay {
+            updateVideoMetadataFromKSPlayer(mp)
+        }
+    }
+
+    private func updateVideoMetadataFromKSPlayer(_ mp: KSMEPlayer) {
+        let size = mp.naturalSize
+        guard size.width > 0 && size.height > 0 else { return }
+        if abs(size.width - currentPresentationSize.width) < 1 && abs(size.height - currentPresentationSize.height) < 1 && hasKnownPresentationSize {
+            return
+        }
+        hasKnownPresentationSize = true
+        currentPresentationSize = size
+        if isMemoryPressureBufferCapped {
+            let cap = CustomPlayerMediaItem.memoryPressureBufferCap(
+                configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
+                presentationSize: size
+            )
+            cappedForwardBufferDuration = cap
+            applyKSPlayerBufferOptions()
+        }
+        let ratio = min(max(size.width / size.height, 0.56), 2.1)
+        if abs(ratio - currentVideoAspectRatio) > 0.08 {
+            currentVideoAspectRatio = ratio
+            if !isFullscreen && !isTransitioningOut {
+                updateWindowCardLayout()
+                UIView.animate(withDuration: 0.25) {
+                    self.view.layoutIfNeeded()
+                }
+            }
+        }
+        let resText = CustomPlayerMediaItem.formatResolution(size: size)
+        controlsView.updateResolution(resText)
+        if !resText.isEmpty {
+            let host = (currentItem.pageURL?.host ?? currentItem.url.host ?? "").replacingOccurrences(of: "www.", with: "")
+            controlsView.subtitleLabel.text = host.isEmpty
+                ? "\(currentItem.formatBadgeText) · \(resText)"
+                : "\(currentItem.formatBadgeText) · \(resText) · \(host)"
+        }
+    }
+
     private func startAVPlayer(for item: CustomPlayerMediaItem, cookieHeader: String?, autoPlay: Bool = true) {
+        renderView.isHidden = false
         self.lastCookieHeader = cookieHeader
         let headers = item.buildRequestHeaders(cookieHeader: cookieHeader)
 
@@ -1331,8 +1528,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func updateNetworkSpeedSamplingState() {
-        let isBuffering = player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
-        let shouldRun = playerItem != nil
+        let isBuffering = isBufferingNow
+        let shouldRun = hasActivePlayer
             && !isTransitioningOut
             && !isAppInBackground
             && !currentItem.isLocalPlaybackURL
@@ -1356,6 +1553,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func currentAccessLogTotalBytes() -> Int64 {
+        if isUsingKSPlayer {
+            return max(0, ksPlayer?.dynamicInfo?.bytesRead ?? 0)
+        }
         guard let events = playerItem?.accessLog()?.events else { return 0 }
         var totalBytes: Int64 = 0
         for event in events where event.numberOfBytesTransferred > 0 {
@@ -1373,7 +1573,13 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func currentBufferedAhead(for playhead: TimeInterval) -> TimeInterval {
-        CustomPlayerMediaItem.bufferedDurationAhead(
+        if isUsingKSPlayer {
+            guard let mp = ksPlayer else { return 0 }
+            let playable = mp.playableTime
+            guard playable.isFinite, playable > 0 else { return 0 }
+            return max(0, playable - max(0, playhead))
+        }
+        return CustomPlayerMediaItem.bufferedDurationAhead(
             ranges: loadedRangeTuples(from: playerItem),
             playhead: playhead
         )
@@ -1381,6 +1587,17 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func updateBufferedProgressUI(for playhead: TimeInterval) {
         guard currentDuration > 0 else { return }
+        if isUsingKSPlayer {
+            guard let mp = ksPlayer else { return }
+            let playable = mp.playableTime
+            guard playable.isFinite, playable > 0 else { return }
+            let progress = Float(min(max(playable / currentDuration, 0), 1))
+            lastBufferedProgress = progress
+            if controlsView.areControlsVisible {
+                controlsView.slider.bufferedValue = progress
+            }
+            return
+        }
         let ranges = loadedRangeTuples(from: playerItem)
         if let end = CustomPlayerMediaItem.effectiveBufferedEnd(ranges: ranges, playhead: playhead) {
             let progress = Float(min(max(end / currentDuration, 0), 1))
@@ -1393,7 +1610,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func startPlaybackHealthTimer() {
         playbackHealthTimer?.invalidate()
-        lastHealthPlayhead = player?.currentTime().seconds ?? -1
+        lastHealthPlayhead = isUsingKSPlayer ? (ksPlayer?.currentPlaybackTime ?? -1) : (player?.currentTime().seconds ?? -1)
         let playhead = pendingSeekTarget ?? currentTime
         lastHealthBufferedAhead = currentBufferedAhead(for: playhead)
         lastHealthBytesTransferred = currentAccessLogTotalBytes()
@@ -1424,21 +1641,36 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
               !isTransitioningOut,
               !isAppInBackground,
               !isScrubbing,
-              !isRebuildingPlayer,
-              let player = player,
-              let item = playerItem,
-              item.status == .readyToPlay else {
+              !isRebuildingPlayer else {
             return
         }
 
-        let status = player.timeControlStatus
-        guard status == .waitingToPlayAtSpecifiedRate || status == .playing else {
+        let isEngineReady: Bool
+        let isWaiting: Bool
+        let isActivelyPlaying: Bool
+        let rawPlayhead: TimeInterval
+
+        if isUsingKSPlayer {
+            guard let mp = ksPlayer, mp.isReadyToPlay else { return }
+            isEngineReady = true
+            isWaiting = mp.loadState == .loading || ksIsBuffering
+            isActivelyPlaying = mp.playbackState == .playing && mp.loadState == .playable
+            rawPlayhead = mp.currentPlaybackTime
+        } else {
+            guard let player = player, let item = playerItem, item.status == .readyToPlay else { return }
+            isEngineReady = true
+            let status = player.timeControlStatus
+            isWaiting = status == .waitingToPlayAtSpecifiedRate
+            isActivelyPlaying = status == .playing
+            rawPlayhead = player.currentTime().seconds
+        }
+
+        guard isEngineReady, isWaiting || isActivelyPlaying else {
             stallSinceTimestamp = nil
             return
         }
 
         let now = CACurrentMediaTime()
-        let rawPlayhead = player.currentTime().seconds
         let enginePlayhead = (rawPlayhead.isFinite && rawPlayhead >= 0) ? rawPlayhead : currentTime
         let uiPlayhead = pendingSeekTarget ?? currentTime
         let bufferedAhead = currentBufferedAhead(for: uiPlayhead)
@@ -1467,7 +1699,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         if bytesGrew || bufferGrew {
             lastHealthBufferedAhead = bufferedAhead
             lastHealthBytesTransferred = max(lastHealthBytesTransferred, totalBytes)
-            if status == .waitingToPlayAtSpecifiedRate && bufferedAhead < 10.0 && frozenDuration < 12.0 {
+            if isWaiting && bufferedAhead < 10.0 && frozenDuration < 12.0 {
                 stallSinceTimestamp = nil
                 return
             }
@@ -1482,7 +1714,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let stalledFor = now - (stallSinceTimestamp ?? now)
         if stalledFor >= 3.0 && !isSeekInFlight && stallRecoveryWorkItem == nil && !isProbingConnectivity {
             // Decoder hang (has buffer ahead and still frozen) or network stall with zero progress
-            let isLikelyDecoderFreeze = (status == .playing && bufferedAhead >= 6.0 && stalledFor >= 6.0)
+            let isLikelyDecoderFreeze = (isActivelyPlaying && bufferedAhead >= 6.0 && stalledFor >= 6.0)
             if isLikelyDecoderFreeze {
                 lastDiagnosis = .decoderFreeze
                 triggerStallRecoveryStep(targetTime: uiPlayhead, forceRebuild: true)
@@ -1494,7 +1726,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func scheduleStallRecoveryIfNeeded(targetTime: TimeInterval, delay: TimeInterval = 4.0) {
         cancelStallRecovery()
-        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, !isProbingConnectivity, playerItem != nil else { return }
+        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, !isProbingConnectivity, hasActivePlayer else { return }
         let snapshotAhead = currentBufferedAhead(for: targetTime)
         let snapshotBytes = currentAccessLogTotalBytes()
         let gen = seekGeneration
@@ -1505,19 +1737,35 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                   !self.isTransitioningOut,
                   !self.isRebuildingPlayer,
                   !self.isProbingConnectivity,
-                  let player = self.player,
-                  let item = self.playerItem else {
+                  self.hasActivePlayer else {
                 return
             }
             self.stallRecoveryWorkItem = nil
 
-            let status = player.timeControlStatus
-            guard status == .waitingToPlayAtSpecifiedRate || status == .playing else {
+            let isWaiting: Bool
+            let isActivelyPlaying: Bool
+            let enginePlayhead: TimeInterval
+            let isBufferEmpty: Bool
+            if self.isUsingKSPlayer {
+                guard let mp = self.ksPlayer else { return }
+                isWaiting = mp.loadState == .loading || self.ksIsBuffering
+                isActivelyPlaying = mp.playbackState == .playing && mp.loadState == .playable
+                enginePlayhead = mp.currentPlaybackTime
+                isBufferEmpty = self.currentBufferedAhead(for: self.pendingSeekTarget ?? self.currentTime) < 0.5
+            } else {
+                guard let player = self.player, let item = self.playerItem else { return }
+                let status = player.timeControlStatus
+                isWaiting = status == .waitingToPlayAtSpecifiedRate
+                isActivelyPlaying = status == .playing
+                enginePlayhead = player.currentTime().seconds
+                isBufferEmpty = item.isPlaybackBufferEmpty
+            }
+
+            guard isWaiting || isActivelyPlaying else {
                 return
             }
-            if status == .playing && self.lastHealthPlayhead >= 0 {
-                let sec = player.currentTime().seconds
-                if sec.isFinite && abs(sec - self.lastHealthPlayhead) >= 0.3 {
+            if isActivelyPlaying && self.lastHealthPlayhead >= 0 {
+                if enginePlayhead.isFinite && abs(enginePlayhead - self.lastHealthPlayhead) >= 0.3 {
                     return
                 }
             }
@@ -1527,8 +1775,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             let currentBytes = self.currentAccessLogTotalBytes()
             let frozenDuration = self.lastPlayheadAdvanceTimestamp > 0 ? (CACurrentMediaTime() - self.lastPlayheadAdvanceTimestamp) : 0
             if (currentAhead > snapshotAhead + 0.5 || currentBytes > snapshotBytes + 65_536)
-                && !item.isPlaybackBufferEmpty
-                && status == .waitingToPlayAtSpecifiedRate
+                && !isBufferEmpty
+                && isWaiting
                 && frozenDuration < 12.0 {
                 self.scheduleStallRecoveryIfNeeded(targetTime: playhead, delay: 4.5)
                 return
@@ -1541,8 +1789,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func triggerStallRecoveryStep(targetTime: TimeInterval, forceRebuild: Bool) {
-        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, !isProbingConnectivity,
-              let player = player, let item = playerItem else { return }
+        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, !isProbingConnectivity, hasActivePlayer else { return }
 
         if !forceRebuild && !currentItem.isLocalPlaybackURL && !isNetworkSatisfied {
             lastDiagnosis = .noNetwork
@@ -1568,32 +1815,49 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         isStallRecovering = true
         if stallRetryCount == 1 {
             if !isSeekInFlight {
-                player.playImmediately(atRate: currentRate)
+                resumeActiveEnginePlayback()
             }
             scheduleStallRecoveryIfNeeded(targetTime: targetTime, delay: 4.5)
         } else {
             let clampedTarget = currentDuration > 0
                 ? min(max(targetTime, 0), max(0, currentDuration - 0.5))
                 : max(targetTime, 0)
-            let cmTarget = CMTime(seconds: clampedTarget, preferredTimescale: 600)
-            let relaxed = CMTime(seconds: 1.0, preferredTimescale: 600)
             seekGeneration += 1
             let retryGen = seekGeneration
             pendingSeekTarget = clampedTarget
             currentTime = clampedTarget
             isSeekInFlight = true
             scheduleSeekSafetyFallback(for: retryGen)
-            item.cancelPendingSeeks()
-            player.seek(to: cmTarget, toleranceBefore: relaxed, toleranceAfter: relaxed) { [weak self] _ in
-                DispatchQueue.main.async {
-                    guard let self = self, self.seekGeneration == retryGen else { return }
-                    self.isSeekInFlight = false
-                    self.pendingSeekTarget = nil
-                    self.seekFallbackWorkItem?.cancel()
-                    self.seekFallbackWorkItem = nil
-                    if self.wantsPlayback, let p = self.player {
-                        p.playImmediately(atRate: self.currentRate)
-                        self.scheduleStallRecoveryIfNeeded(targetTime: clampedTarget, delay: 6.0)
+
+            if isUsingKSPlayer, let mp = ksPlayer {
+                mp.seek(time: clampedTarget) { [weak self] _ in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.seekGeneration == retryGen else { return }
+                        self.isSeekInFlight = false
+                        self.pendingSeekTarget = nil
+                        self.seekFallbackWorkItem?.cancel()
+                        self.seekFallbackWorkItem = nil
+                        if self.wantsPlayback {
+                            self.resumeActiveEnginePlayback()
+                            self.scheduleStallRecoveryIfNeeded(targetTime: clampedTarget, delay: 6.0)
+                        }
+                    }
+                }
+            } else if let player = player, let item = playerItem {
+                let cmTarget = CMTime(seconds: clampedTarget, preferredTimescale: 600)
+                let relaxed = CMTime(seconds: 1.0, preferredTimescale: 600)
+                item.cancelPendingSeeks()
+                player.seek(to: cmTarget, toleranceBefore: relaxed, toleranceAfter: relaxed) { [weak self] _ in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.seekGeneration == retryGen else { return }
+                        self.isSeekInFlight = false
+                        self.pendingSeekTarget = nil
+                        self.seekFallbackWorkItem?.cancel()
+                        self.seekFallbackWorkItem = nil
+                        if self.wantsPlayback, let p = self.player {
+                            p.playImmediately(atRate: self.currentRate)
+                            self.scheduleStallRecoveryIfNeeded(targetTime: clampedTarget, delay: 6.0)
+                        }
                     }
                 }
             }
@@ -1694,7 +1958,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func sampleNetworkSpeed() {
-        guard let item = playerItem, !currentItem.isLocalPlaybackURL else {
+        guard hasActivePlayer, !currentItem.isLocalPlaybackURL else {
             controlsView.updateNetworkSpeed(bytesPerSecond: 0, isHidden: true)
             return
         }
@@ -1705,14 +1969,21 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         var totalBytes: Int64 = 0
         var lastObservedBitrate: Double = 0
-        if let events = item.accessLog()?.events {
-            for event in events {
-                if event.numberOfBytesTransferred > 0 {
-                    totalBytes += event.numberOfBytesTransferred
+        var likelyToKeepUp = true
+        if isUsingKSPlayer {
+            totalBytes = max(0, ksPlayer?.dynamicInfo?.bytesRead ?? 0)
+            likelyToKeepUp = ksPlayer?.loadState == .playable
+        } else if let item = playerItem {
+            likelyToKeepUp = item.isPlaybackLikelyToKeepUp
+            if let events = item.accessLog()?.events {
+                for event in events {
+                    if event.numberOfBytesTransferred > 0 {
+                        totalBytes += event.numberOfBytesTransferred
+                    }
                 }
-            }
-            if let last = events.last, last.observedBitrate.isFinite, last.observedBitrate > 0 {
-                lastObservedBitrate = last.observedBitrate
+                if let last = events.last, last.observedBitrate.isFinite, last.observedBitrate > 0 {
+                    lastObservedBitrate = last.observedBitrate
+                }
             }
         }
 
@@ -1722,7 +1993,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             lastSampledBytesTransferred = totalBytes
         } else if totalBytes < lastSampledBytesTransferred {
             lastSampledBytesTransferred = totalBytes
-        } else if !item.isPlaybackLikelyToKeepUp && lastObservedBitrate > 0 {
+        } else if !likelyToKeepUp && lastObservedBitrate > 0 {
             instantBytesPerSec = lastObservedBitrate / 8.0
         }
 
@@ -1758,8 +2029,15 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         if let existing = pipController {
             return existing
         }
-        guard let pip = AVPictureInPictureController(playerLayer: renderView.playerLayer) else {
-            return nil
+        let pip: AVPictureInPictureController
+        if isUsingKSPlayer {
+            guard let ksPip = ksPlayer?.pipController else { return nil }
+            pip = ksPip
+        } else {
+            guard let avPip = AVPictureInPictureController(playerLayer: renderView.playerLayer) else {
+                return nil
+            }
+            pip = avPip
         }
         pip.delegate = self
         pip.canStartPictureInPictureAutomaticallyFromInline = false
@@ -2149,6 +2427,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             return "视频链接已失效或无法访问"
         }
         if nsError.code == -11828 || nsError.code == -11850 {
+            if !isUsingKSPlayer {
+                return "暂不支持该视频格式或编码，可在右上角切换为 FFmpeg 内核"
+            }
             return "暂不支持该视频格式或编码"
         }
         if lastDiagnosis != .unknown {
