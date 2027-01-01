@@ -5,23 +5,15 @@ options:
   xcodeVersion: "15.0"
   minimumXcodeVersion: "15.0"
 
-packages:
-  VLCKitSPM:
-    url: https://github.com/tylerjonesio/vlckit-spm.git
-    exactVersion: 3.6.0
-
 targets:
   SimpleBrowser:
     type: application
     platform: iOS
-    deploymentTarget: "16.0"
+    deploymentTarget: "15.0"
     sources:
       - path: Sources
       - path: Resources
       - path: Assets.xcassets
-    dependencies:
-      - package: VLCKitSPM
-        product: VLCKitSPM
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.SimpleBrowser
@@ -42,7 +34,7 @@ targets:
   SimpleBrowserTests:
     type: bundle.unit-test
     platform: iOS
-    deploymentTarget: "16.0"
+    deploymentTarget: "15.0"
     sources:
       - path: Tests
     dependencies:
