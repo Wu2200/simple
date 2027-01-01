@@ -119,10 +119,14 @@ extension AdBlockManager {
         let lock = NSLock()
         var results: [String: WKContentRuleList] = [:]
 
-        for id in identifiers {
+        for _ in identifiers {
             group.enter()
-            DispatchQueue.main.async {
-                WKContentRuleListStore.default().lookUpContentRuleList(forIdentifier: id) { ruleList, _ in
+        }
+
+        DispatchQueue.main.async {
+            let store = WKContentRuleListStore.default()
+            for id in identifiers {
+                store.lookUpContentRuleList(forIdentifier: id) { ruleList, _ in
                     if let ruleList = ruleList {
                         lock.lock()
                         results[id] = ruleList
