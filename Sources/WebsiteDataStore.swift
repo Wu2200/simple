@@ -460,7 +460,7 @@ final class WebsiteCleaner {
     static let shared = WebsiteCleaner()
     private init() {}
 
-    static var cacheDataTypes: Set<String> {
+    static func cacheDataTypes(includeServiceWorkers: Bool) -> Set<String> {
         var types: Set<String> = [
             WKWebsiteDataTypeDiskCache,
             WKWebsiteDataTypeMemoryCache,
@@ -470,8 +470,15 @@ final class WebsiteCleaner {
             if t.contains("Fetch") || t.contains("Cache") {
                 types.insert(t)
             }
+            if includeServiceWorkers && t.contains("ServiceWorker") {
+                types.insert(t)
+            }
         }
         return types
+    }
+
+    static var cacheDataTypes: Set<String> {
+        cacheDataTypes(includeServiceWorkers: false)
     }
 
     func clean(
@@ -548,6 +555,42 @@ final class WebsiteCleaner {
 
     func cleanCacheOnly(completion: (() -> Void)? = nil) {
         clean(cache: true, loginAndData: false, completion: completion)
+    }
+
+    func cleanCacheForSite(
+        mainDomain: String,
+        includeServiceWorkers: Bool = true,
+        completion: (() -> Void)? = nil
+    ) {
+        let cleanDomain = mainDomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rootDomain = DomainRelationEngine.rootDomain(of: cleanDomain)
+        guard !cleanDomain.isEmpty, !rootDomain.isEmpty else {
+            DispatchQueue.main.async {
+                completion?()
+            }
+            return
+        }
+
+        let store = WKWebsiteDataStore.default()
+        let targetTypes = Self.cacheDataTypes(includeServiceWorkers: includeServiceWorkers)
+        let allTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+        store.fetchDataRecords(ofTypes: allTypes) { records in
+            let matched = SiteResourceHistoryStore.shared.queryExistingAssociatedRecords(
+                for: cleanDomain,
+                in: records
+            )
+            guard !matched.isEmpty else {
+                DispatchQueue.main.async {
+                    completion?()
+                }
+                return
+            }
+            store.removeData(ofTypes: targetTypes, for: matched) {
+                DispatchQueue.main.async {
+                    completion?()
+                }
+            }
+        }
     }
 
     func cleanUnprotectedLoginAndData(completion: (() -> Void)? = nil) {
