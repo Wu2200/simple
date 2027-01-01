@@ -312,6 +312,34 @@ struct CustomPlayerMediaItem: Equatable {
         return (preferredForward, maxBuffer)
     }
 
+    static func ksPlayerVideoFrameMaxCount(naturalSize: CGSize, isLive: Bool) -> UInt8 {
+        if isLive { return 4 }
+        let longEdge = max(naturalSize.width, naturalSize.height)
+        let shortEdge = min(naturalSize.width, naturalSize.height)
+        if longEdge >= 3200 || shortEdge >= 1800 {
+            return 6
+        }
+        if longEdge >= 2000 || shortEdge >= 1200 {
+            return 10
+        }
+        return 16
+    }
+
+    static func volumeHUDDescriptor(for volume: Float) -> (iconName: String, text: String, progress: Float) {
+        let clamped = min(max(volume.isFinite ? volume : 0, 0), 1)
+        let icon: String
+        if clamped <= 0.01 {
+            icon = "speaker.slash.fill"
+        } else if clamped < 0.34 {
+            icon = "speaker.wave.1.fill"
+        } else if clamped < 0.67 {
+            icon = "speaker.wave.2.fill"
+        } else {
+            icon = "speaker.wave.3.fill"
+        }
+        return (icon, "音量 \(Int((clamped * 100).rounded()))%", clamped)
+    }
+
     static func sanitizedDownloadFilename(title: String, url: URL, defaultExt: String) -> String {
         let ext = url.pathExtension.isEmpty ? defaultExt : url.pathExtension
         let safeTitle = title
