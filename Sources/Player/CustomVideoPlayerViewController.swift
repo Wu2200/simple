@@ -199,6 +199,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var vlcIsBuffering = false
     private var lastVLCSnapshot: VLCPlaybackSnapshot?
     private var lastDisplayedVLCBadge: String?
+    private var lastVLCDecodedVideo: Int = 0
+    private var lastVLCDecodedAdvanceTimestamp: TimeInterval = 0
     private var timeObserverToken: Any?
     private var statusObservation: NSKeyValueObservation?
     private var bufferEmptyObservation: NSKeyValueObservation?
@@ -1206,6 +1208,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         vlcIsBuffering = false
         lastVLCSnapshot = nil
         lastDisplayedVLCBadge = nil
+        lastVLCDecodedVideo = 0
+        lastVLCDecodedAdvanceTimestamp = 0
         if let vlc = vlcController {
             vlc.onStateChanged = nil
             vlc.onTimeChanged = nil
@@ -1386,6 +1390,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         self.vlcIsBuffering = true
         self.lastVLCSnapshot = nil
         self.lastDisplayedVLCBadge = nil
+        self.lastVLCDecodedVideo = 0
+        self.lastVLCDecodedAdvanceTimestamp = 0
         self.wantsPlayback = autoPlay
 
         setupPiP()
@@ -1409,17 +1415,42 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
+    private func isVLCActivelyAdvancing(now: TimeInterval = CACurrentMediaTime()) -> Bool {
+        let playheadRecent = lastPlayheadAdvanceTimestamp > 0 && (now - lastPlayheadAdvanceTimestamp) < 2.5
+        let decodeRecent = lastVLCDecodedAdvanceTimestamp > 0 && (now - lastVLCDecodedAdvanceTimestamp) < 2.5
+        return playheadRecent || decodeRecent
+    }
+
+    private func markVLCAsActivelyPlaying() {
+        let wasBuffering = vlcIsBuffering
+        vlcIsBuffering = false
+        stallRetryCount = 0
+        isStallRecovering = false
+        stallSinceTimestamp = nil
+        cancelStallRecovery()
+        controlsView.hideError()
+        controlsView.loadingIndicator.stopAnimating()
+        controlsView.updatePlayingState(isPlaying: true, isBuffering: false)
+        if wasBuffering {
+            updateNetworkSpeedSamplingState()
+        }
+    }
+
     private func handleVLCStateChanged(_ vlc: VLCEngineController, state: VLCMediaPlayerState) {
         let snap = vlc.snapshot()
         lastVLCSnapshot = snap
 
         switch state {
         case .opening, .buffering:
+            // MobileVLCKit frequently stays in or emits spurious .buffering events while frames are actively decoding
+            if vlc.hasStartedPlaying || isVLCActivelyAdvancing() {
+                break
+            }
             vlcIsBuffering = true
             controlsView.loadingIndicator.startAnimating()
             controlsView.updatePlayingState(isPlaying: false, isBuffering: true)
             if wantsPlayback {
-                scheduleStallRecoveryIfNeeded(targetTime: pendingSeekTarget ?? currentTime, delay: 6.0)
+                scheduleStallRecoveryIfNeeded(targetTime: pendingSeekTarget ?? currentTime, delay: 8.0)
             }
         case .playing:
             vlcIsBuffering = false
@@ -1440,6 +1471,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             controlsView.updatePlayingState(isPlaying: true, isBuffering: false)
             scheduleAutoHide()
         case .paused:
+            if wantsPlayback && isVLCActivelyAdvancing() {
+                break
+            }
             vlcIsBuffering = false
             controlsView.loadingIndicator.stopAnimating()
             controlsView.updatePlayingState(isPlaying: false, isBuffering: false)
@@ -1504,6 +1538,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             lastHealthPlayhead = sec
             lastPlayheadAdvanceTimestamp = CACurrentMediaTime()
             stallSinceTimestamp = nil
+            if wantsPlayback && !(vlcController?.isPausedRequested ?? true) {
+                markVLCAsActivelyPlaying()
+            }
             if autoRebuildCount > 0 && abs(sec - lastRebuildOriginTime) >= 3.0 {
                 autoRebuildCount = 0
                 lastDiagnosis = .unknown
@@ -1530,6 +1567,14 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         guard let vlc = vlcController else { return }
         let snap = vlc.snapshot()
         lastVLCSnapshot = snap
+
+        if snap.decodedVideo > lastVLCDecodedVideo {
+            lastVLCDecodedVideo = snap.decodedVideo
+            lastVLCDecodedAdvanceTimestamp = CACurrentMediaTime()
+            if wantsPlayback && !vlc.isPausedRequested {
+                markVLCAsActivelyPlaying()
+            }
+        }
 
         if snap.duration > 0 && abs(snap.duration - currentDuration) > 0.5 {
             currentDuration = snap.duration
@@ -1729,10 +1774,14 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let rawPlayhead: TimeInterval
 
         if isUsingVLC {
-            guard let vlc = vlcController, vlc.hasStartedPlaying, let snap = lastVLCSnapshot else { return }
+            guard let vlc = vlcController, (vlc.hasStartedPlaying || isVLCActivelyAdvancing()), let snap = lastVLCSnapshot else { return }
+            if isVLCActivelyAdvancing() {
+                stallSinceTimestamp = nil
+                return
+            }
             isEngineReady = true
-            isWaiting = vlcIsBuffering || snap.state == .buffering || snap.state == .opening
             isActivelyPlaying = snap.isPlaying && snap.state == .playing
+            isWaiting = !isActivelyPlaying && (vlcIsBuffering || snap.state == .buffering || snap.state == .opening)
             rawPlayhead = snap.timePos
         } else {
             guard let player = player, let item = playerItem, item.status == .readyToPlay else { return }
@@ -1826,8 +1875,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             let isBufferEmpty: Bool
             if self.isUsingVLC {
                 guard let vlc = self.vlcController, let snap = self.lastVLCSnapshot else { return }
-                isWaiting = self.vlcIsBuffering || snap.state == .buffering || snap.state == .opening
+                if self.isVLCActivelyAdvancing() {
+                    return
+                }
                 isActivelyPlaying = snap.isPlaying && snap.state == .playing
+                isWaiting = !isActivelyPlaying && (self.vlcIsBuffering || snap.state == .buffering || snap.state == .opening)
                 enginePlayhead = snap.timePos
                 isBufferEmpty = false
             } else {
