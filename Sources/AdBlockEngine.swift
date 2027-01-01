@@ -26,8 +26,10 @@ final class AdBlockManager {
 
     let patternValidationCache = NSCache<NSString, NSNumber>()
 
+    private let launchTimestamp = CACurrentMediaTime()
     private var attachedWebViews = NSHashTable<WKWebView>.weakObjects()
     private var appliedRuleListSignatureByController = NSMapTable<WKUserContentController, NSString>.weakToStrongObjects()
+    private var appliedCosmeticGenerationByController = NSMapTable<WKUserContentController, NSNumber>.weakToStrongObjects()
     var compiledListsBySource: [String: [WKContentRuleList]] = [:]
     var ruleListGeneration: Int = 0
     var cosmeticExceptionScriptsBySource: [String: WKUserScript] = [:]
@@ -76,8 +78,8 @@ final class AdBlockManager {
             object: nil
         )
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
-            self?.markReadyOnMainThread()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+            self?.markReadyOnMainThread(timedOut: true)
         }
 
         parseQueue.async { [weak self] () -> Void in
@@ -110,7 +112,7 @@ final class AdBlockManager {
         stateLock.unlock()
     }
 
-    func markReadyOnMainThread() {
+    func markReadyOnMainThread(timedOut: Bool = false) {
         stateLock.lock()
         guard !isReady else {
             stateLock.unlock()
@@ -120,6 +122,13 @@ final class AdBlockManager {
         let callbacks = readyCallbacks
         readyCallbacks.removeAll()
         stateLock.unlock()
+
+        let elapsedMs = Int((CACurrentMediaTime() - launchTimestamp) * 1000)
+        PerformanceDebugManager.shared.recordEvent(
+            category: "adblock",
+            level: timedOut ? "warn" : "info",
+            message: timedOut ? "AdBlock规则恢复超过6s超时放行(\(elapsedMs)ms)" : "AdBlock规则恢复完成(\(elapsedMs)ms)"
+        )
 
         for callback in callbacks {
             callback()
@@ -463,11 +472,13 @@ final class AdBlockManager {
 
         stateLock.lock()
         let generation = ruleListGeneration
+        let cosmeticGen = cosmeticGeneration
         let compiledListsCopy = compiledListsBySource
         stateLock.unlock()
 
         let signature = "\(generation)|\(shouldBlockHost ? 1 : 0)" as NSString
         appliedRuleListSignatureByController.setObject(signature, forKey: controller)
+        appliedCosmeticGenerationByController.setObject(NSNumber(value: cosmeticGen), forKey: controller)
 
         guard shouldBlockHost else {
             return false
@@ -508,45 +519,50 @@ final class AdBlockManager {
 
         stateLock.lock()
         let generation = ruleListGeneration
+        let cosmeticGen = cosmeticGeneration
         let compiledListsCopy = compiledListsBySource
         stateLock.unlock()
 
         let targetSignature = "\(generation)|\(shouldBlockHost ? 1 : 0)" as NSString
         let currentSignature = appliedRuleListSignatureByController.object(forKey: controller)
+        let currentCosmeticGen = appliedCosmeticGenerationByController.object(forKey: controller)?.intValue
 
-        defer {
-            var userInfo: [AnyHashable: Any] = [:]
-            if let effectiveHost = effectiveHost, !effectiveHost.isEmpty {
-                userInfo["host"] = effectiveHost
-            }
-            NotificationCenter.default.post(
-                name: NSNotification.Name("SimpleAdBlockRulesApplied"),
-                object: webView,
-                userInfo: userInfo.isEmpty ? nil : userInfo
-            )
-        }
+        let ruleListsChanged = force || (currentSignature != targetSignature)
+        let cosmeticChanged = force || (currentCosmeticGen != cosmeticGen)
 
-        if !force && currentSignature == targetSignature {
+        guard ruleListsChanged || cosmeticChanged else {
             return
         }
 
-        controller.removeAllContentRuleLists()
-        appliedRuleListSignatureByController.setObject(targetSignature, forKey: controller)
+        appliedCosmeticGenerationByController.setObject(NSNumber(value: cosmeticGen), forKey: controller)
 
-        guard shouldBlockHost else {
-            return
+        if ruleListsChanged {
+            controller.removeAllContentRuleLists()
+            appliedRuleListSignatureByController.setObject(targetSignature, forKey: controller)
+
+            if shouldBlockHost {
+                let enabledSubs = Set(loadSubscriptions().filter { $0.isEnabled }.map { $0.id })
+
+                for sourceId in compiledListsCopy.keys.sorted() {
+                    if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
+                        continue
+                    }
+                    for ruleList in compiledListsCopy[sourceId] ?? [] {
+                        controller.add(ruleList)
+                    }
+                }
+            }
         }
 
-        let enabledSubs = Set(loadSubscriptions().filter { $0.isEnabled }.map { $0.id })
-
-        for sourceId in compiledListsCopy.keys.sorted() {
-            if sourceId != Self.customSourceId && !enabledSubs.contains(sourceId) {
-                continue
-            }
-            for ruleList in compiledListsCopy[sourceId] ?? [] {
-                controller.add(ruleList)
-            }
+        var userInfo: [AnyHashable: Any] = [:]
+        if let effectiveHost = effectiveHost, !effectiveHost.isEmpty {
+            userInfo["host"] = effectiveHost
         }
+        NotificationCenter.default.post(
+            name: NSNotification.Name("SimpleAdBlockRulesApplied"),
+            object: webView,
+            userInfo: userInfo.isEmpty ? nil : userInfo
+        )
     }
 
     func applyRulesToAttachedWebViews() {
