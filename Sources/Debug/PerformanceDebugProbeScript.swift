@@ -78,6 +78,10 @@ extension PerformanceDebugManager {
             if (!raw || typeof raw !== 'string') return '';
             try {
                 var u = new URL(raw, location.href);
+                if (u.protocol === 'about:' || u.origin === 'null') {
+                    var rawOut = u.href || String(raw);
+                    return rawOut.length > 220 ? rawOut.slice(0, 220) + '...' : rawOut;
+                }
                 var sensitive = ['token', 'auth', 'key', 'secret', 'pass', 'pwd', 'session', 'sid', 'cookie', 'jwt', 'sig', 'signature', 'ticket', 'code', 'credential', 'access', 'refresh'];
                 var params = new URLSearchParams(u.search);
                 var keys = [];
