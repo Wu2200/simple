@@ -7,46 +7,6 @@ enum CustomPlayerMediaKind: String, Equatable {
     case audio
 }
 
-enum CustomVideoPlayerEngine: String, CaseIterable, Equatable {
-    case avPlayer = "avPlayer"
-    case vlc = "vlc"
-
-    var displayName: String {
-        switch self {
-        case .avPlayer:
-            return "系统 AVPlayer"
-        case .vlc:
-            return "VLC (MobileVLCKit)"
-        }
-    }
-
-    var shortName: String {
-        switch self {
-        case .avPlayer:
-            return "AVPlayer"
-        case .vlc:
-            return "VLC"
-        }
-    }
-
-    var menuTitle: String {
-        switch self {
-        case .avPlayer:
-            return "系统 AVPlayer（默认）"
-        case .vlc:
-            return "VLC（MobileVLCKit）"
-        }
-    }
-
-    static func resolve(from raw: String?) -> CustomVideoPlayerEngine {
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let engine = CustomVideoPlayerEngine(rawValue: raw) else {
-            return .avPlayer
-        }
-        return engine
-    }
-}
-
 enum CustomPlayerPageTheme: String, Equatable {
     case light
     case dark
@@ -279,53 +239,6 @@ struct CustomPlayerMediaItem: Equatable {
             headers["Cookie"] = cookie
         }
         return headers
-    }
-
-    static func buildVLCHeaderConfiguration(from headers: [String: String]) -> (userAgent: String?, referer: String?, cookies: [String]) {
-        var userAgent: String?
-        var referer: String?
-        var cookies: [String] = []
-        for (key, value) in headers {
-            let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedKey.isEmpty, !trimmedValue.isEmpty else { continue }
-            switch trimmedKey.lowercased() {
-            case "user-agent":
-                userAgent = trimmedValue
-            case "referer":
-                referer = trimmedValue
-            case "cookie":
-                for part in trimmedValue.split(separator: ";") {
-                    let item = part.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !item.isEmpty {
-                        cookies.append(item)
-                    }
-                }
-            default:
-                break
-            }
-        }
-        return (userAgent, referer, cookies)
-    }
-
-    static func vlcNetworkCachingMilliseconds(
-        configuredSeconds: Double,
-        memoryPressureCapped: Bool,
-        cappedSeconds: Double
-    ) -> Int {
-        let base = configuredSeconds.isFinite && configuredSeconds > 0
-            ? configuredSeconds
-            : CustomPlayerSettings.defaultForwardBufferDuration
-        let cap = cappedSeconds.isFinite && cappedSeconds > 0 ? cappedSeconds : 12.0
-        let effective = memoryPressureCapped ? min(base, cap) : base
-        let desiredMs = Int((effective * 1000.0).rounded())
-        let maxMs = memoryPressureCapped ? 3000 : 8000
-        return min(max(desiredMs, 1500), maxMs)
-    }
-
-    static func formatVLCMetadataBadge(resolution: String, lostPictures _: Int = 0) -> String {
-        let cleanRes = resolution.trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleanRes.isEmpty ? "VLC" : "\(cleanRes) · VLC"
     }
 
     static func volumeHUDDescriptor(for volume: Float) -> (iconName: String, text: String, progress: Float) {
@@ -864,7 +777,6 @@ final class CustomPlayerSettings {
         static let autoRotateLandscape = "simple_custom_player_auto_rotate_landscape_v2"
         static let syncProgressBack = "simple_custom_player_sync_progress_back_v1"
         static let forwardBufferDuration = "simple_custom_player_forward_buffer_duration_v1"
-        static let videoPlayerEngine = "simple_custom_player_video_engine_v3"
         static let floatingButtonPosX = "simple_custom_player_floating_btn_pos_x_v1"
         static let floatingButtonPosY = "simple_custom_player_floating_btn_pos_y_v1"
         static let miniAudioBarPosX = "simple_custom_player_mini_audio_pos_x_v1"
@@ -1016,14 +928,6 @@ final class CustomPlayerSettings {
         }
         set {
             defaults.set(Self.sanitizedForwardBufferDuration(newValue), forKey: Keys.forwardBufferDuration)
-            notifyChanged()
-        }
-    }
-
-    var videoPlayerEngine: CustomVideoPlayerEngine {
-        get { CustomVideoPlayerEngine.resolve(from: defaults.string(forKey: Keys.videoPlayerEngine)) }
-        set {
-            defaults.set(newValue.rawValue, forKey: Keys.videoPlayerEngine)
             notifyChanged()
         }
     }
