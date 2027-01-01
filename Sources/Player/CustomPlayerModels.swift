@@ -1111,28 +1111,48 @@ final class CustomPlayerProgressStore {
 }
 
 enum CustomPlayerOrientationManager {
-    static var supportedOrientations: UIInterfaceOrientationMask = .portrait
+    /// Browser and players allow portrait and both landscape orientations by default.
+    /// System Control Center orientation lock is still respected automatically by UIKit.
+    static var supportedOrientations: UIInterfaceOrientationMask = .allButUpsideDown
+    private static var requestGeneration: Int = 0
+
+    static func resolveShouldAutoRotateToLandscape(
+        settingEnabled: Bool,
+        isLandscapeMedia: Bool,
+        didAutoRotateForItem: Bool,
+        isAlreadyLandscape: Bool
+    ) -> Bool {
+        settingEnabled && isLandscapeMedia && !didAutoRotateForItem && !isAlreadyLandscape
+    }
+
+    static func resolveShouldRestorePortraitOnExit(
+        didForceAutoRotateFromPortrait: Bool,
+        deviceIsLandscape: Bool
+    ) -> Bool {
+        didForceAutoRotateFromPortrait && !deviceIsLandscape
+    }
+
+    static func isSceneLandscape(for viewController: UIViewController) -> Bool {
+        if let scene = activeWindowScene(for: viewController) {
+            return scene.interfaceOrientation.isLandscape
+        }
+        let size = viewController.viewIfLoaded?.bounds.size ?? .zero
+        return size.width > size.height
+    }
 
     static func setPlayerMode(
         _ enabled: Bool,
         preferredMask: UIInterfaceOrientationMask? = nil,
         in viewController: UIViewController
     ) {
-        if enabled {
-            supportedOrientations = .allButUpsideDown
-            if let mask = preferredMask {
-                requestOrientation(mask, in: viewController)
-            } else {
-                notifyOrientationUpdate(in: viewController)
-            }
+        _ = enabled
+        supportedOrientations = .allButUpsideDown
+        if let mask = preferredMask {
+            requestOrientation(mask, in: viewController)
         } else {
-            let needsReset = supportedOrientations != .portrait
-            supportedOrientations = .portrait
-            if needsReset {
-                requestOrientation(.portrait, in: viewController)
-            } else {
-                notifyOrientationUpdate(in: viewController)
-            }
+            // Cancel any stale orientation retry from an earlier transition
+            requestGeneration += 1
+            notifyOrientationUpdate(in: viewController)
         }
     }
 
@@ -1150,13 +1170,26 @@ enum CustomPlayerOrientationManager {
         return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
     }
 
-    static func requestOrientation(_ mask: UIInterfaceOrientationMask, in viewController: UIViewController, retryCount: Int = 0) {
+    static func requestOrientation(
+        _ mask: UIInterfaceOrientationMask,
+        in viewController: UIViewController,
+        retryCount: Int = 0,
+        generation: Int? = nil
+    ) {
+        let gen: Int
+        if let existing = generation {
+            gen = existing
+        } else {
+            requestGeneration += 1
+            gen = requestGeneration
+        }
         notifyOrientationUpdate(in: viewController)
         if #available(iOS 16.0, *) {
             // Defer geometry update to the next runloop turn so UIKit commits the updated
             // supportedInterfaceOrientations mask before evaluating the request (avoids Code 101 race).
             DispatchQueue.main.async { [weak viewController] in
                 guard let viewController = viewController else { return }
+                guard gen == requestGeneration else { return }
                 guard supportedOrientations.contains(mask) else { return }
                 guard let scene = activeWindowScene(for: viewController) else { return }
                 let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
@@ -1164,9 +1197,10 @@ enum CustomPlayerOrientationManager {
                     guard let viewController = viewController, retryCount < 2 else { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak viewController] in
                         guard let viewController = viewController else { return }
+                        guard gen == requestGeneration else { return }
                         guard supportedOrientations.contains(mask) else { return }
                         _ = error
-                        requestOrientation(mask, in: viewController, retryCount: retryCount + 1)
+                        requestOrientation(mask, in: viewController, retryCount: retryCount + 1, generation: gen)
                     }
                 }
             }
