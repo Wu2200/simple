@@ -171,6 +171,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var windowDragStartOrigin: CGPoint = .zero
     private var windowDragPan: UIPanGestureRecognizer?
     private var contentPanGesture: UIPanGestureRecognizer?
+    private var singleTapGesture: UITapGestureRecognizer?
+    private var doubleTapGesture: UITapGestureRecognizer?
+    private var longPressGesture: UILongPressGestureRecognizer?
     private var currentVideoAspectRatio: CGFloat = 16.0 / 9.0
 
     var isPlayerFullscreen: Bool { isFullscreen }
@@ -829,10 +832,12 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
         singleTap.numberOfTapsRequired = 1
         singleTap.delegate = self
+        singleTapGesture = singleTap
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
         doubleTap.delegate = self
+        doubleTapGesture = doubleTap
         singleTap.require(toFail: doubleTap)
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -848,6 +853,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.35
         longPress.delegate = self
+        longPressGesture = longPress
 
         videoShadowView.addGestureRecognizer(dragPan)
         videoCardView.addGestureRecognizer(singleTap)
@@ -3393,6 +3399,18 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             }
         }
         return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === singleTapGesture || gestureRecognizer === doubleTapGesture {
+            let isOwnGesture = otherGestureRecognizer === singleTapGesture
+                || otherGestureRecognizer === doubleTapGesture
+                || otherGestureRecognizer === contentPanGesture
+                || otherGestureRecognizer === longPressGesture
+                || otherGestureRecognizer === windowDragPan
+            return !isOwnGesture && otherGestureRecognizer.view === videoCardView
+        }
+        return false
     }
 
     // MARK: - AVPictureInPictureControllerDelegate
