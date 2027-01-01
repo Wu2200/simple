@@ -467,7 +467,7 @@ extension BrowserViewController {
         guard homeView.alpha < 0.5 else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if activeTab.forceRebuildAndReload() {
-            showToastNotice("已强制重启并刷新")
+            showToastNotice("已清理当前站点缓存并重启刷新")
         }
     }
 
@@ -566,7 +566,7 @@ extension BrowserViewController {
         guard activeTab.failedURL != nil else { return }
         activeTab.isDisplayingFailurePage = false
         failureOverlayView.isHidden = true
-        activeTab.reloadFromTop()
+        activeTab.reloadFromTop(forceFreshRequest: true)
         updateUIState()
         updateAddressRightButtons()
     }
