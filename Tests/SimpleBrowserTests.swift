@@ -2560,7 +2560,20 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 0), "4K · VLC")
         XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 12), "4K · VLC")
         XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "", lostPictures: 0), "VLC")
-        XCTAssertFalse(VLCEngineController().renderView.isUserInteractionEnabled)
+        let vlcController = VLCEngineController()
+        XCTAssertFalse(vlcController.renderView.isUserInteractionEnabled)
+        XCTAssertEqual(vlcController.renderView.subviews.count, 1)
+        let injectedTap = UITapGestureRecognizer()
+        vlcController.renderView.addGestureRecognizer(injectedTap)
+        XCTAssertFalse(injectedTap.isEnabled)
+        XCTAssertTrue(vlcController.renderView.gestureRecognizers?.isEmpty ?? true)
+        if let drawableHost = vlcController.renderView.subviews.first {
+            XCTAssertFalse(drawableHost.isUserInteractionEnabled)
+            let drawableTap = UITapGestureRecognizer()
+            drawableHost.addGestureRecognizer(drawableTap)
+            XCTAssertFalse(drawableTap.isEnabled)
+            XCTAssertTrue(drawableHost.gestureRecognizers?.isEmpty ?? true)
+        }
 
         let muted = CustomPlayerMediaItem.volumeHUDDescriptor(for: 0)
         XCTAssertEqual(muted.iconName, "speaker.slash.fill")
