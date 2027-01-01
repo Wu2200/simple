@@ -412,6 +412,7 @@ final class FloatingDebugOverlayView: UIView {
             "物理内存: \(native.physFootprintMB) MB | 驻留: \(native.residentMemoryMB) MB | 剩余可用: \(native.availableMemoryMB) MB",
             "App CPU: \(native.appCPUUsagePercent)% | 内存警告: \(native.memoryWarningCount) | 渲染进程终止: \(native.webProcessTerminationCount)",
             "标签页: \(native.tabCount) (已加载 \(native.loadedWebTabCount)) | 模式: \(native.userAgentMode) / \(native.preferredContentMode)",
+            "导航状态: tab=\(native.activeTabIsLoading ? "加载中" : "空闲") | wv=\(native.activeTabWebViewIsLoading ? "加载中" : "空闲") \(Int((native.activeTabEstimatedProgress * 100).rounded()))% | 提交=\(native.activeTabHasCommitted ? "是" : "否") | 遮罩=\(native.activeTabReloadCoverVisible ? "显示" : "隐藏")",
             "",
             "[网页实时]",
             "网页帧率: \(webStatus)",
