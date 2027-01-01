@@ -229,8 +229,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var currentPresentationSize: CGSize = .zero
     private var wantsPlayback = false
     private var isSeekInFlight = false
-    private var isMemoryPressureBufferCapped = false
-    private var cappedForwardBufferDuration: TimeInterval = 12.0
     private var pendingRecoveryResumeTime: TimeInterval?
     private var lastErrorLogHint: String?
     private var lastDiagnosis: CustomPlayerMediaItem.PlaybackStallDiagnosis = .unknown
@@ -896,12 +894,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleMemoryWarning),
-            name: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
             selector: #selector(handleMediaServicesWereReset),
             name: AVAudioSession.mediaServicesWereResetNotification,
             object: nil
@@ -1049,17 +1041,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
-    @objc private func handleMemoryWarning() {
-        guard !isTransitioningOut, let item = playerItem else { return }
-        let effectiveCap = CustomPlayerMediaItem.memoryPressureBufferCap(
-            configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
-            presentationSize: currentPresentationSize
-        )
-        isMemoryPressureBufferCapped = true
-        cappedForwardBufferDuration = effectiveCap
-        item.preferredForwardBufferDuration = effectiveCap
-    }
-
     @objc private func handleMediaServicesWereReset() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self, !self.isTransitioningOut, self.player != nil else { return }
@@ -1096,16 +1077,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
-    private func effectiveForwardBufferDuration() -> TimeInterval {
-        let configured = CustomPlayerSettings.shared.forwardBufferDuration
-        if isMemoryPressureBufferCapped {
-            return min(configured, cappedForwardBufferDuration)
-        }
-        return configured
-    }
-
     @objc private func handleSettingsUpdated() {
-        playerItem?.preferredForwardBufferDuration = effectiveForwardBufferDuration()
+        playerItem?.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
         let persistedRate = CustomPlayerSettings.shared.defaultRate
         if abs(currentRate - persistedRate) > 0.001 {
             currentRate = persistedRate
@@ -1208,7 +1181,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         didForceAutoRotateFromPortrait = false
         hasKnownPresentationSize = false
         currentPresentationSize = .zero
-        isMemoryPressureBufferCapped = false
         pendingRecoveryResumeTime = nil
         autoRebuildCount = 0
         lastRebuildOriginTime = 0
@@ -1258,16 +1230,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let itemToLoad = currentItem
         lastRebuildOriginTime = clamped
 
-        // Shrink forward buffer slightly on rebuild of high-res media to avoid repeating memory/decoder stalls
-        if currentPresentationSize.width > 0 && currentPresentationSize.height > 0 {
-            let cap = CustomPlayerMediaItem.memoryPressureBufferCap(
-                configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
-                presentationSize: currentPresentationSize
-            )
-            isMemoryPressureBufferCapped = true
-            cappedForwardBufferDuration = cap
-        }
-
         teardownPlayer()
         hasAppliedInitialSeek = false
         pendingRecoveryResumeTime = clamped
@@ -1313,7 +1275,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
 
         let avItem = AVPlayerItem(asset: asset)
-        avItem.preferredForwardBufferDuration = effectiveForwardBufferDuration()
+        avItem.preferredForwardBufferDuration = CustomPlayerSettings.shared.forwardBufferDuration
         // Keep resolution/bitrate uncapped for highest available quality; avoid paused live-stream churn
         avItem.canUseNetworkResourcesForLiveStreamingWhilePaused = false
         let avPlayer = AVPlayer(playerItem: avItem)
@@ -1898,14 +1860,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 if size.width > 0 && size.height > 0 {
                     self.hasKnownPresentationSize = true
                     self.currentPresentationSize = size
-                    if self.isMemoryPressureBufferCapped {
-                        let cap = CustomPlayerMediaItem.memoryPressureBufferCap(
-                            configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
-                            presentationSize: size
-                        )
-                        self.cappedForwardBufferDuration = cap
-                        item.preferredForwardBufferDuration = cap
-                    }
                     let ratio = min(max(size.width / size.height, 0.56), 2.1)
                     if abs(ratio - self.currentVideoAspectRatio) > 0.08 {
                         self.currentVideoAspectRatio = ratio
@@ -2594,7 +2548,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 userInterfaceStyle: .dark,
                 onSaved: { [weak self] seconds in
                     guard let self = self else { return }
-                    self.isMemoryPressureBufferCapped = false
                     self.playerItem?.preferredForwardBufferDuration = seconds
                     self.rebuildMoreMenu()
                     self.controlsView.showHUD(
