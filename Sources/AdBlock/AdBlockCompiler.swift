@@ -124,7 +124,12 @@ extension AdBlockManager {
         }
 
         DispatchQueue.main.async {
-            let store = WKContentRuleListStore.default()
+            guard let store = WKContentRuleListStore.default() else {
+                for _ in identifiers {
+                    group.leave()
+                }
+                return
+            }
             for id in identifiers {
                 store.lookUpContentRuleList(forIdentifier: id) { ruleList, _ in
                     if let ruleList = ruleList {
