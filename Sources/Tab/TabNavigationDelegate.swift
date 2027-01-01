@@ -266,6 +266,11 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
             if let host = currentURL.host {
                 DomainRelationStore.shared.recordPrimaryDomain(host)
             }
+            PerformanceDebugManager.shared.recordEvent(
+                category: "nav",
+                level: "info",
+                message: "已提交文档: \(PerformanceDebugSanitizer.sanitizeURLString(currentURL.absoluteString))"
+            )
         }
         ensureCoreScripts()
         applyDesktopViewAdaptationIfNeeded()
@@ -345,6 +350,7 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         cancelReloadLivenessWatchdog()
+        cancelPendingAdBlockLoad()
         PerformanceDebugManager.shared.recordWebProcessTermination(url: url ?? webView.url)
         hideReloadCover()
         isLoading = false
@@ -365,6 +371,19 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
+        let nsError = error as NSError
+        let isCancelled = (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+        let failedTarget = PerformanceDebugSanitizer.sanitizeURLString((navigationActionURL ?? webView.url ?? url)?.absoluteString)
+        if !isOnHome && !isSuspendingToBlank {
+            PerformanceDebugManager.shared.recordEvent(
+                category: "nav",
+                level: isCancelled ? "info" : "error",
+                message: "预加载失败(\(nsError.domain):\(nsError.code)): \(failedTarget) \(nsError.localizedDescription)"
+            )
+        }
+        if isCancelled && (webView.isLoading || isAwaitingAdBlockReadyLoad) {
+            return
+        }
         markReloadLivenessNavigationStarted()
         let wasOnHome = isOnHome
         let wasExplicitUserLoad = isExplicitUserLoad
@@ -434,6 +453,19 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         didFail navigation: WKNavigation!,
         withError error: Error
     ) {
+        let nsError = error as NSError
+        let isCancelled = (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+        let failedTarget = PerformanceDebugSanitizer.sanitizeURLString((navigationActionURL ?? webView.url ?? url)?.absoluteString)
+        if !isOnHome && !isSuspendingToBlank {
+            PerformanceDebugManager.shared.recordEvent(
+                category: "nav",
+                level: isCancelled ? "info" : "error",
+                message: "页面加载失败(\(nsError.domain):\(nsError.code)): \(failedTarget) \(nsError.localizedDescription)"
+            )
+        }
+        if isCancelled && (webView.isLoading || isAwaitingAdBlockReadyLoad) {
+            return
+        }
         markReloadLivenessNavigationStarted()
         let wasOnHome = isOnHome
         isAwaitingInitialPopupNavigation = false
@@ -521,6 +553,13 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
 
         if Self.isUserScriptURL(targetURL) {
             decisionHandler(.cancel, preferences)
+            if navigationAction.targetFrame?.isMainFrame == true {
+                hideReloadCover()
+                if !webView.isLoading && !isAwaitingAdBlockReadyLoad {
+                    isLoading = false
+                    delegate?.tabDidUpdate(self)
+                }
+            }
             NotificationCenter.default.post(
                 name: NSNotification.Name("InstallUserScriptNotification"),
                 object: targetURL
@@ -530,6 +569,18 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         }
 
         if navigationAction.shouldPerformDownload || Self.isDirectDownloadURL(targetURL) {
+            if navigationAction.targetFrame?.isMainFrame == true {
+                hideReloadCover()
+                if !webView.isLoading && !isAwaitingAdBlockReadyLoad {
+                    isLoading = false
+                    delegate?.tabDidUpdate(self)
+                }
+                PerformanceDebugManager.shared.recordEvent(
+                    category: "nav",
+                    level: "info",
+                    message: "主框架转为下载: \(PerformanceDebugSanitizer.sanitizeURLString(targetURL.absoluteString))"
+                )
+            }
             decisionHandler(.download, preferences)
             return
         }
@@ -548,6 +599,18 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         }
 
         decisionHandler(.cancel, preferences)
+        if navigationAction.targetFrame?.isMainFrame == true {
+            hideReloadCover()
+            if !webView.isLoading && !isAwaitingAdBlockReadyLoad {
+                isLoading = false
+                delegate?.tabDidUpdate(self)
+            }
+            PerformanceDebugManager.shared.recordEvent(
+                category: "nav",
+                level: "info",
+                message: "取消非HTTP导航(\(scheme)): \(PerformanceDebugSanitizer.sanitizeURLString(targetURL.absoluteString))"
+            )
+        }
 
         if scheme == "intent", let fallbackURL = fallbackURL(from: targetURL) {
             webView.load(URLRequest(url: fallbackURL))
@@ -565,6 +628,18 @@ extension TabItem: WKNavigationDelegate, WKUIDelegate {
         if let httpResponse = navigationResponse.response as? HTTPURLResponse {
             let disposition = (httpResponse.allHeaderFields["Content-Disposition"] as? String ?? httpResponse.allHeaderFields["content-disposition"] as? String ?? "").lowercased()
             if disposition.contains("attachment") || !navigationResponse.canShowMIMEType {
+                if navigationResponse.isForMainFrame {
+                    hideReloadCover()
+                    if !webView.isLoading && !isAwaitingAdBlockReadyLoad {
+                        isLoading = false
+                        delegate?.tabDidUpdate(self)
+                    }
+                    PerformanceDebugManager.shared.recordEvent(
+                        category: "nav",
+                        level: "info",
+                        message: "响应转为下载(HTTP \(httpResponse.statusCode)): \(PerformanceDebugSanitizer.sanitizeURLString(httpResponse.url?.absoluteString))"
+                    )
+                }
                 decisionHandler(.download)
                 return
             }
