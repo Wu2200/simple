@@ -17,6 +17,115 @@ private final class PlayerRenderView: UIView {
     }
 }
 
+private final class PlaybackConnectivityProbe: NSObject, URLSessionDataDelegate {
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var completion: ((CustomPlayerMediaItem.PlaybackStallDiagnosis) -> Void)?
+    private var isFinished = false
+
+    init(url: URL, headers: [String: String], timeout: TimeInterval = 3.0) {
+        super.init()
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
+        config.waitsForConnectivity = false
+        config.httpShouldSetCookies = false
+
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        for (key, value) in headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        self.session = session
+        self.task = session.dataTask(with: request)
+    }
+
+    func start(completion: @escaping (CustomPlayerMediaItem.PlaybackStallDiagnosis) -> Void) {
+        objc_sync_enter(self)
+        if isFinished {
+            objc_sync_exit(self)
+            return
+        }
+        self.completion = completion
+        let taskToStart = task
+        objc_sync_exit(self)
+        taskToStart?.resume()
+    }
+
+    func cancel() {
+        finish(with: .unknown, notify: false)
+    }
+
+    private func finish(with diagnosis: CustomPlayerMediaItem.PlaybackStallDiagnosis, notify: Bool) {
+        let cb: ((CustomPlayerMediaItem.PlaybackStallDiagnosis) -> Void)?
+        let sessionToClose: URLSession?
+        let taskToCancel: URLSessionDataTask?
+
+        objc_sync_enter(self)
+        if isFinished {
+            objc_sync_exit(self)
+            return
+        }
+        isFinished = true
+        cb = notify ? completion : nil
+        completion = nil
+        taskToCancel = task
+        task = nil
+        sessionToClose = session
+        session = nil
+        objc_sync_exit(self)
+
+        taskToCancel?.cancel()
+        sessionToClose?.invalidateAndCancel()
+        if let cb = cb {
+            DispatchQueue.main.async {
+                cb(diagnosis)
+            }
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        completionHandler(.cancel)
+        if let http = response as? HTTPURLResponse {
+            let contentType = http.value(forHTTPHeaderField: "Content-Type")
+            let diagnosis = CustomPlayerMediaItem.classifyHTTPProbeResult(
+                statusCode: http.statusCode,
+                contentType: contentType,
+                errorCode: nil
+            )
+            finish(with: diagnosis, notify: true)
+        } else {
+            finish(with: .unknown, notify: true)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let nsError = error as NSError? {
+            if nsError.code == NSURLErrorCancelled {
+                finish(with: .unknown, notify: false)
+                return
+            }
+            let diagnosis = CustomPlayerMediaItem.classifyHTTPProbeResult(
+                statusCode: nil,
+                contentType: nil,
+                errorCode: nsError.code
+            )
+            finish(with: diagnosis, notify: true)
+        } else {
+            finish(with: .unknown, notify: true)
+        }
+    }
+}
+
 private final class VideoPlayerPassThroughView: UIView {
     var shouldPassThrough: Bool = true
     weak var targetCardView: UIView?
@@ -123,6 +232,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var cappedForwardBufferDuration: TimeInterval = 12.0
     private var pendingRecoveryResumeTime: TimeInterval?
     private var lastErrorLogHint: String?
+    private var lastDiagnosis: CustomPlayerMediaItem.PlaybackStallDiagnosis = .unknown
+    private var lastCookieHeader: String?
+    private var isNetworkSatisfied = true
 
     // Stall & 4K decoder-hang recovery state
     private let maxAutoRebuildCount = 2
@@ -130,6 +242,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var lastRebuildOriginTime: TimeInterval = 0
     private var isRebuildingPlayer = false
     private var isStallRecovering = false
+    private var isProbingConnectivity = false
+    private var connectivityProbe: PlaybackConnectivityProbe?
     private var stallRetryCount = 0
     private var stallRecoveryWorkItem: DispatchWorkItem?
     private var playbackHealthTimer: Timer?
@@ -137,6 +251,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var lastHealthBufferedAhead: TimeInterval = 0
     private var lastHealthBytesTransferred: Int64 = 0
     private var stallSinceTimestamp: TimeInterval?
+    private var lastPlayheadAdvanceTimestamp: TimeInterval = 0
 
     // Zero-snap-back seek state
     private var pendingSeekTarget: TimeInterval?
@@ -377,6 +492,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         autoHideWorkItem?.cancel()
         seekFallbackWorkItem?.cancel()
         stallRecoveryWorkItem?.cancel()
+        connectivityProbe?.cancel()
         playbackHealthTimer?.invalidate()
         pipStartTimeoutWorkItem?.cancel()
         pipPendingStartWorkItem?.cancel()
@@ -744,8 +860,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         pathMonitor?.cancel()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = (path.status == .satisfied)
             let symbol: String
-            if path.status != .satisfied {
+            if !satisfied {
                 symbol = "wifi.slash"
             } else if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) {
                 symbol = "wifi"
@@ -755,6 +872,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 symbol = "network"
             }
             DispatchQueue.main.async {
+                self?.isNetworkSatisfied = satisfied
                 self?.controlsView.updateNetworkConnectionIcon(symbolName: symbol)
             }
         }
@@ -868,6 +986,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     @objc private func handleMediaServicesWereReset() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self, !self.isTransitioningOut, self.player != nil else { return }
+            self.lastDiagnosis = .mediaServicesReset
             self.setupAudioSession()
             let resumeAt = self.pendingSeekTarget ?? self.currentTime
             let shouldPlay = self.wantsPlayback
@@ -943,8 +1062,12 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         wantsPlayback = false
         isSeekInFlight = false
         isStallRecovering = false
+        isProbingConnectivity = false
+        connectivityProbe?.cancel()
+        connectivityProbe = nil
         stallRetryCount = 0
         stallSinceTimestamp = nil
+        lastPlayheadAdvanceTimestamp = 0
         lastHealthPlayhead = -1
         lastHealthBufferedAhead = 0
         lastHealthBytesTransferred = 0
@@ -1013,6 +1136,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         lastRebuildOriginTime = 0
         isRebuildingPlayer = false
         lastErrorLogHint = nil
+        lastDiagnosis = .unknown
+        lastCookieHeader = nil
         currentDuration = currentItem.duration
         currentTime = 0
         currentRate = CustomPlayerSettings.shared.defaultRate
@@ -1099,6 +1224,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func startAVPlayer(for item: CustomPlayerMediaItem, cookieHeader: String?, autoPlay: Bool = true) {
+        self.lastCookieHeader = cookieHeader
         let headers = item.buildRequestHeaders(cookieHeader: cookieHeader)
 
         let asset: AVURLAsset
@@ -1210,6 +1336,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         lastHealthBufferedAhead = currentBufferedAhead(for: playhead)
         lastHealthBytesTransferred = currentAccessLogTotalBytes()
         stallSinceTimestamp = nil
+        lastPlayheadAdvanceTimestamp = CACurrentMediaTime()
 
         let timer = Timer(timeInterval: 3.0, repeats: true) { [weak self] _ in
             self?.evaluatePlaybackHealth()
@@ -1259,23 +1386,27 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             lastHealthPlayhead = enginePlayhead
             lastHealthBufferedAhead = bufferedAhead
             lastHealthBytesTransferred = totalBytes
+            lastPlayheadAdvanceTimestamp = now
             stallSinceTimestamp = nil
             stallRetryCount = 0
             if autoRebuildCount > 0 && abs(enginePlayhead - lastRebuildOriginTime) >= 3.0 {
                 autoRebuildCount = 0
+                lastDiagnosis = .unknown
+                lastErrorLogHint = nil
             }
             return
         }
 
-        // Still actively downloading 4K segments or growing buffer ahead -> not frozen unless decoder is wedged with plenty of buffer
+        // Still actively downloading 4K segments or growing buffer ahead -> allow normal buffering briefly,
+        // but don't stay silent forever if bytes only trickle in while playhead stays frozen for 12s+
         let bytesGrew = totalBytes > lastHealthBytesTransferred + 65_536
         let bufferGrew = bufferedAhead > lastHealthBufferedAhead + 0.3
+        let frozenDuration = lastPlayheadAdvanceTimestamp > 0 ? (now - lastPlayheadAdvanceTimestamp) : 0
         if bytesGrew || bufferGrew {
             lastHealthBufferedAhead = bufferedAhead
             lastHealthBytesTransferred = max(lastHealthBytesTransferred, totalBytes)
-            if status == .waitingToPlayAtSpecifiedRate && bufferedAhead < 10.0 {
+            if status == .waitingToPlayAtSpecifiedRate && bufferedAhead < 10.0 && frozenDuration < 12.0 {
                 stallSinceTimestamp = nil
-                stallRetryCount = 0
                 return
             }
         }
@@ -1287,10 +1418,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
 
         let stalledFor = now - (stallSinceTimestamp ?? now)
-        if stalledFor >= 3.0 && !isSeekInFlight && stallRecoveryWorkItem == nil {
+        if stalledFor >= 3.0 && !isSeekInFlight && stallRecoveryWorkItem == nil && !isProbingConnectivity {
             // Decoder hang (has buffer ahead and still frozen) or network stall with zero progress
             let isLikelyDecoderFreeze = (status == .playing && bufferedAhead >= 6.0 && stalledFor >= 6.0)
             if isLikelyDecoderFreeze {
+                lastDiagnosis = .decoderFreeze
                 triggerStallRecoveryStep(targetTime: uiPlayhead, forceRebuild: true)
             } else {
                 scheduleStallRecoveryIfNeeded(targetTime: uiPlayhead, delay: 1.0)
@@ -1300,7 +1432,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func scheduleStallRecoveryIfNeeded(targetTime: TimeInterval, delay: TimeInterval = 4.0) {
         cancelStallRecovery()
-        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, let item = playerItem else { return }
+        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, !isProbingConnectivity, playerItem != nil else { return }
         let snapshotAhead = currentBufferedAhead(for: targetTime)
         let snapshotBytes = currentAccessLogTotalBytes()
         let gen = seekGeneration
@@ -1310,6 +1442,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                   self.wantsPlayback,
                   !self.isTransitioningOut,
                   !self.isRebuildingPlayer,
+                  !self.isProbingConnectivity,
                   let player = self.player,
                   let item = self.playerItem else {
                 return
@@ -1330,8 +1463,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             let playhead = self.pendingSeekTarget ?? self.currentTime
             let currentAhead = self.currentBufferedAhead(for: playhead)
             let currentBytes = self.currentAccessLogTotalBytes()
-            if (currentAhead > snapshotAhead + 0.5 || currentBytes > snapshotBytes + 65_536) && !item.isPlaybackBufferEmpty && status == .waitingToPlayAtSpecifiedRate {
-                self.stallRetryCount = 0
+            let frozenDuration = self.lastPlayheadAdvanceTimestamp > 0 ? (CACurrentMediaTime() - self.lastPlayheadAdvanceTimestamp) : 0
+            if (currentAhead > snapshotAhead + 0.5 || currentBytes > snapshotBytes + 65_536)
+                && !item.isPlaybackBufferEmpty
+                && status == .waitingToPlayAtSpecifiedRate
+                && frozenDuration < 12.0 {
                 self.scheduleStallRecoveryIfNeeded(targetTime: playhead, delay: 4.5)
                 return
             }
@@ -1343,19 +1479,25 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private func triggerStallRecoveryStep(targetTime: TimeInterval, forceRebuild: Bool) {
-        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer,
+        guard wantsPlayback, !isTransitioningOut, !isRebuildingPlayer, !isProbingConnectivity,
               let player = player, let item = playerItem else { return }
 
+        if !forceRebuild && !currentItem.isLocalPlaybackURL && !isNetworkSatisfied {
+            lastDiagnosis = .noNetwork
+            failPlaybackWithCurrentDiagnosis()
+            return
+        }
+
+        if !forceRebuild && CustomPlayerMediaItem.isFatalNetworkDiagnosis(lastDiagnosis) {
+            failPlaybackWithCurrentDiagnosis()
+            return
+        }
+
         if forceRebuild || stallRetryCount >= 2 {
-            if autoRebuildCount < maxAutoRebuildCount {
-                autoRebuildCount += 1
-                isStallRecovering = true
-                rebuildPlayerPreservingPosition(at: targetTime, autoPlay: true, hudText: "播放卡住，正在恢复…")
+            if !forceRebuild && !currentItem.isLocalPlaybackURL {
+                probeConnectivityAndContinueRebuild(targetTime: targetTime)
             } else {
-                wantsPlayback = false
-                cancelStallRecovery()
-                stopPlaybackHealthTimer()
-                controlsView.showError(exhaustedRecoveryErrorMessage())
+                performRebuildOrFail(targetTime: targetTime)
             }
             return
         }
@@ -1396,11 +1538,65 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
     }
 
-    private func exhaustedRecoveryErrorMessage() -> String {
-        if let hint = lastErrorLogHint, !hint.isEmpty {
-            return "视频加载卡住（\(hint)），请重试"
+    private func recordDiagnosis(_ diagnosis: CustomPlayerMediaItem.PlaybackStallDiagnosis) {
+        guard diagnosis != .unknown else { return }
+        if CustomPlayerMediaItem.isFatalNetworkDiagnosis(lastDiagnosis) && !CustomPlayerMediaItem.isFatalNetworkDiagnosis(diagnosis) {
+            return
         }
-        return "视频加载卡住或解码异常，请点击重试"
+        lastDiagnosis = diagnosis
+    }
+
+    private func probeConnectivityAndContinueRebuild(targetTime: TimeInterval) {
+        connectivityProbe?.cancel()
+        isProbingConnectivity = true
+        let headers = currentItem.buildRequestHeaders(cookieHeader: lastCookieHeader)
+        let probe = PlaybackConnectivityProbe(url: currentItem.url, headers: headers, timeout: 3.0)
+        connectivityProbe = probe
+        probe.start { [weak self] diagnosis in
+            guard let self = self else { return }
+            self.connectivityProbe = nil
+            self.isProbingConnectivity = false
+            guard self.wantsPlayback, !self.isTransitioningOut, !self.isRebuildingPlayer else { return }
+
+            self.recordDiagnosis(diagnosis)
+            if CustomPlayerMediaItem.isFatalNetworkDiagnosis(self.lastDiagnosis) {
+                self.failPlaybackWithCurrentDiagnosis()
+                return
+            }
+            if diagnosis == .networkTimeout || diagnosis == .cannotConnect {
+                self.performRebuildOrFail(targetTime: targetTime, maxAttempts: 1)
+                return
+            }
+            self.performRebuildOrFail(targetTime: targetTime)
+        }
+    }
+
+    private func performRebuildOrFail(targetTime: TimeInterval, maxAttempts: Int? = nil) {
+        let limit = maxAttempts ?? maxAutoRebuildCount
+        if autoRebuildCount < limit {
+            autoRebuildCount += 1
+            isStallRecovering = true
+            let hudText = (lastDiagnosis == .decoderFreeze)
+                ? "疑似解码卡住，正在恢复…"
+                : "播放卡住，正在恢复…"
+            rebuildPlayerPreservingPosition(at: targetTime, autoPlay: true, hudText: hudText)
+        } else {
+            failPlaybackWithCurrentDiagnosis()
+        }
+    }
+
+    private func failPlaybackWithCurrentDiagnosis() {
+        wantsPlayback = false
+        cancelStallRecovery()
+        stopPlaybackHealthTimer()
+        connectivityProbe?.cancel()
+        connectivityProbe = nil
+        isProbingConnectivity = false
+        controlsView.showError(exhaustedRecoveryErrorMessage())
+    }
+
+    private func exhaustedRecoveryErrorMessage() -> String {
+        CustomPlayerMediaItem.diagnosisMessage(for: lastDiagnosis, fallbackHint: lastErrorLogHint)
     }
 
     private func scheduleSeekSafetyFallback(for generation: Int) {
@@ -1595,13 +1791,16 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                     self.scheduleAutoHide()
                 case .failed:
                     let nsError = item.error as NSError?
-                    if let nsError = nsError,
-                       CustomPlayerMediaItem.isRecoverableDecoderErrorCode(nsError.code),
-                       self.autoRebuildCount < self.maxAutoRebuildCount,
-                       self.currentTime > 0.5 {
-                        self.autoRebuildCount += 1
-                        self.rebuildPlayerPreservingPosition(at: self.pendingSeekTarget ?? self.currentTime, autoPlay: self.wantsPlayback, hudText: "解码异常，正在恢复播放…")
-                        return
+                    if let nsError = nsError {
+                        let diag = CustomPlayerMediaItem.classifyErrorCode(nsError.code, domain: nsError.domain)
+                        self.recordDiagnosis(diag)
+                        if CustomPlayerMediaItem.isRecoverableDecoderErrorCode(nsError.code),
+                           self.autoRebuildCount < self.maxAutoRebuildCount,
+                           self.currentTime > 0.5 {
+                            self.autoRebuildCount += 1
+                            self.rebuildPlayerPreservingPosition(at: self.pendingSeekTarget ?? self.currentTime, autoPlay: self.wantsPlayback, hudText: "解码异常，正在恢复播放…")
+                            return
+                        }
                     }
                     self.wantsPlayback = false
                     self.cancelStallRecovery()
@@ -1703,10 +1902,20 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         ) { [weak self] notification in
             guard let self = self, !self.isTransitioningOut else { return }
             let nsError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            var diagnosis: CustomPlayerMediaItem.PlaybackStallDiagnosis = .unknown
             if let nsError = nsError {
-                self.lastErrorLogHint = CustomPlayerMediaItem.formatErrorLogHint(statusCode: 0, domain: "\(nsError.domain) \(nsError.code)")
+                diagnosis = CustomPlayerMediaItem.classifyErrorCode(nsError.code, domain: nsError.domain)
+                self.recordDiagnosis(diagnosis)
+                self.lastErrorLogHint = CustomPlayerMediaItem.formatErrorLogHint(statusCode: nsError.code, domain: nsError.domain)
             }
-            if self.wantsPlayback && self.autoRebuildCount < self.maxAutoRebuildCount {
+            let offlineRemote = !self.currentItem.isLocalPlaybackURL && !self.isNetworkSatisfied
+            if offlineRemote {
+                self.recordDiagnosis(.noNetwork)
+            }
+            if !offlineRemote,
+               !CustomPlayerMediaItem.isFatalNetworkDiagnosis(diagnosis),
+               self.wantsPlayback,
+               self.autoRebuildCount < self.maxAutoRebuildCount {
                 self.autoRebuildCount += 1
                 self.rebuildPlayerPreservingPosition(
                     at: self.pendingSeekTarget ?? self.currentTime,
@@ -1727,10 +1936,20 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             queue: .main
         ) { [weak self] _ in
             guard let self = self, let event = self.playerItem?.errorLog()?.events.last else { return }
-            if let hint = CustomPlayerMediaItem.formatErrorLogHint(statusCode: event.errorStatusCode, domain: event.errorDomain) {
+            if let hint = CustomPlayerMediaItem.formatErrorLogHint(
+                statusCode: event.errorStatusCode,
+                domain: event.errorDomain,
+                comment: event.errorComment
+            ) {
                 self.lastErrorLogHint = hint
             }
-            if self.wantsPlayback && !self.isRebuildingPlayer && self.stallRecoveryWorkItem == nil {
+            let codeDiag = CustomPlayerMediaItem.classifyErrorCode(event.errorStatusCode, domain: event.errorDomain)
+            if codeDiag != .unknown {
+                self.recordDiagnosis(codeDiag)
+            } else if let commentDiag = CustomPlayerMediaItem.classifyErrorComment(event.errorComment) {
+                self.recordDiagnosis(commentDiag)
+            }
+            if self.wantsPlayback && !self.isRebuildingPlayer && !self.isProbingConnectivity && self.stallRecoveryWorkItem == nil {
                 self.scheduleStallRecoveryIfNeeded(targetTime: self.pendingSeekTarget ?? self.currentTime, delay: 4.5)
             }
         }
@@ -1788,9 +2007,15 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
             if self.lastHealthPlayhead < 0 || abs(sec - self.lastHealthPlayhead) >= 0.25 {
                 self.lastHealthPlayhead = sec
+                self.lastPlayheadAdvanceTimestamp = CACurrentMediaTime()
                 self.stallSinceTimestamp = nil
                 if self.autoRebuildCount > 0 && abs(sec - self.lastRebuildOriginTime) >= 3.0 {
                     self.autoRebuildCount = 0
+                    self.lastDiagnosis = .unknown
+                    self.lastErrorLogHint = nil
+                } else if self.autoRebuildCount == 0 && self.stallRetryCount == 0 {
+                    self.lastDiagnosis = .unknown
+                    self.lastErrorLogHint = nil
                 }
             }
 
@@ -1849,22 +2074,23 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     private func friendlyErrorMessage(for error: Error?) -> String {
         guard let nsError = error as NSError? else {
-            if let hint = lastErrorLogHint, !hint.isEmpty {
-                return "视频加载失败（\(hint)），请重试"
-            }
-            return "视频加载失败，请重试"
+            return CustomPlayerMediaItem.diagnosisMessage(for: lastDiagnosis, fallbackHint: lastErrorLogHint)
         }
-        if nsError.code == NSURLErrorNotConnectedToInternet || nsError.code == NSURLErrorNetworkConnectionLost {
-            return "网络连接异常，请检查网络后重试"
+        let codeDiag = CustomPlayerMediaItem.classifyErrorCode(nsError.code, domain: nsError.domain)
+        if codeDiag != .unknown {
+            if codeDiag == .decoderFreeze {
+                return "视频解码异常（\(nsError.code)），请点击重试"
+            }
+            return CustomPlayerMediaItem.diagnosisMessage(for: codeDiag, fallbackHint: lastErrorLogHint)
         }
         if nsError.code == -12938 || nsError.code == -12939 || nsError.code == -1100 {
             return "视频链接已失效或无法访问"
         }
-        if CustomPlayerMediaItem.isRecoverableDecoderErrorCode(nsError.code) {
-            return "视频解码异常（\(nsError.code)），请点击重试"
-        }
         if nsError.code == -11828 || nsError.code == -11850 {
             return "暂不支持该视频格式或编码"
+        }
+        if lastDiagnosis != .unknown {
+            return CustomPlayerMediaItem.diagnosisMessage(for: lastDiagnosis, fallbackHint: lastErrorLogHint)
         }
         if let hint = lastErrorLogHint, !hint.isEmpty {
             return "播放失败（\(hint)）：\(nsError.localizedDescription)"
