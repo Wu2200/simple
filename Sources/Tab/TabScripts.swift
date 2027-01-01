@@ -675,6 +675,9 @@ extension TabItem {
         let host = (notification.userInfo?["host"] as? String) ?? navigationActionURL?.host ?? url?.host ?? webView.url?.host
         lastAppliedAdBlockActive = AdBlockManager.shared.shouldBlock(for: host)
         rebuildUserContentScripts(forHost: host, force: false)
+        if !isOnHome && !isDisplayingFailurePage && hasCommittedCurrentPage {
+            ensureCosmeticRulesAppliedOnCurrentPage()
+        }
     }
 
     @objc func handleUserScriptsUpdatedNotification(_ notification: Notification) {
@@ -893,7 +896,7 @@ extension TabItem {
         let cosmeticResult = AdBlockManager.shared.activeCosmeticScriptsWithByteCount(
             for: effectiveHost,
             includeGeneric: true,
-            allowEmptyHostGeneric: isAwaitingInitialPopupNavigation
+            allowEmptyHostGeneric: true
         )
         for script in cosmeticResult.scripts {
             controller.addUserScript(script)
@@ -1379,6 +1382,69 @@ extension TabItem {
             injectedRuntimeScriptIDs.insert(script.id)
             let wrappedJS = wrapUserScriptForInjection(script: script, identifierTag: "__userscript_rt_\(script.id)__")
             webView.evaluateJavaScript(wrappedJS, completionHandler: nil)
+        }
+    }
+
+    func ensureCosmeticRulesAppliedOnCurrentPage() {
+        guard !isOnHome, !isDisplayingFailurePage, !isDormantRestoreTab else { return }
+        guard let currentURL = webView.url ?? url,
+              let scheme = currentURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = currentURL.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty else {
+            return
+        }
+        guard AdBlockManager.shared.shouldBlock(for: host) else { return }
+
+        let targetWebView = webView
+        let checkJS = """
+        (function() {
+            var h = (location.hostname || '').toLowerCase();
+            if (!h) return 'skip';
+            var c = window.__sb_ab_core__;
+            if (!c) return 'need_all';
+            if (typeof c.ensureStyleAttached === 'function') c.ensureStyleAttached();
+            if (!c.styleElement || !c.styleElement.isConnected) return 'need_all';
+            if (window.__sb_ab_host_rules_host__ !== h) return 'need_host';
+            return 'ok';
+        })();
+        """
+
+        targetWebView.evaluateJavaScript(checkJS) { [weak self, weak targetWebView] result, _ in
+            guard let self = self,
+                  let targetWebView = targetWebView,
+                  self.webView === targetWebView,
+                  !self.isOnHome,
+                  !self.isDisplayingFailurePage,
+                  let status = result as? String else {
+                return
+            }
+            guard status == "need_all" || status == "need_host" else { return }
+            let liveHost = (targetWebView.url?.host ?? host).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !liveHost.isEmpty, AdBlockManager.shared.shouldBlock(for: liveHost) else { return }
+
+            if status == "need_all" {
+                if let scriptSource = AdBlockManager.shared.runtimeCosmeticScriptSource(for: liveHost, includeGeneric: true) {
+                    PerformanceDebugManager.shared.recordEvent(
+                        category: "adblock",
+                        level: "info",
+                        message: "补注全量样式拦截规则: \(liveHost)"
+                    )
+                    targetWebView.evaluateJavaScript(scriptSource, completionHandler: nil)
+                }
+            } else {
+                if let hostSource = AdBlockManager.shared.runtimeCosmeticScriptSource(for: liveHost, includeGeneric: false) {
+                    PerformanceDebugManager.shared.recordEvent(
+                        category: "adblock",
+                        level: "info",
+                        message: "补注站点样式拦截规则: \(liveHost)"
+                    )
+                    targetWebView.evaluateJavaScript(hostSource, completionHandler: nil)
+                } else {
+                    let hostLiteral = self.javascriptStringLiteral(liveHost)
+                    targetWebView.evaluateJavaScript("window.__sb_ab_host_rules_host__ = \(hostLiteral);", completionHandler: nil)
+                }
+            }
         }
     }
 
