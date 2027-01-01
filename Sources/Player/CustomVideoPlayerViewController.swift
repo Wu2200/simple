@@ -595,6 +595,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         renderView.translatesAutoresizingMaskIntoConstraints = false
         renderView.backgroundColor = .black
+        renderView.isUserInteractionEnabled = false
         renderView.playerLayer.videoGravity = .resizeAspect
         videoCardView.addSubview(renderView)
 
@@ -716,6 +717,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.backdropView.backgroundColor = fullscreen ? .black : .clear
             self.controlsView.hideFloatingSeek(after: 0, animated: false)
             self.controlsView.applyLayoutMode(isFullscreen: fullscreen, forceVisible: fullscreen)
+            self.videoCardView.bringSubviewToFront(self.controlsView)
             self.view.layoutIfNeeded()
             self.updateVideoShadowPath()
         }
@@ -1366,8 +1368,10 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
         let vlc = VLCEngineController()
         let vlcView = vlc.renderView
+        vlcView.isUserInteractionEnabled = false
         vlcView.translatesAutoresizingMaskIntoConstraints = false
         videoCardView.insertSubview(vlcView, belowSubview: controlsView)
+        videoCardView.bringSubviewToFront(controlsView)
         NSLayoutConstraint.activate([
             vlcView.topAnchor.constraint(equalTo: videoCardView.topAnchor),
             vlcView.leadingAnchor.constraint(equalTo: videoCardView.leadingAnchor),
