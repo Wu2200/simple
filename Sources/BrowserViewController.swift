@@ -391,10 +391,11 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         }
 
         let restoredTabs = session.tabs.map { item -> TabItem in
-            let tab = TabItem()
+            let restoredURL = item.urlString.flatMap(URL.init(string:))
+            let tab = TabItem(initialHost: restoredURL?.host, isDormant: true)
             tab.delegate = self
             tab.restoreSession(
-                url: item.urlString.flatMap(URL.init(string:)),
+                url: restoredURL,
                 title: item.title
             )
             return tab
