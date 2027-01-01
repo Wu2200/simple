@@ -261,7 +261,10 @@ extension BrowserViewController {
         let isTerminated = tab.needsReloadAfterTermination ||
             (tab.url != nil && tab.webView.url == nil && !tab.isLoading)
 
-        guard isTerminated else { return }
+        guard isTerminated else {
+            tab.probeAndRecoverIfBlankOrTerminated()
+            return
+        }
         guard tab.shouldAttemptTerminationReload() else {
             showTerminationLimitFailure(for: tab)
             return
@@ -292,7 +295,7 @@ extension BrowserViewController {
             progressView.setProgress(0.08, animated: false)
         }
 
-        tab.reloadFromTop(checkLiveness: false, forceFreshRequest: true)
+        tab.reloadFromTop(checkLiveness: true, forceFreshRequest: true, resetTerminationCount: false)
     }
 
     func tabDidUpdate(_ tab: TabItem) {
