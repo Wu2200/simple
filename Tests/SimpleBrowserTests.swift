@@ -2722,4 +2722,44 @@ final class SimpleBrowserTests: XCTestCase {
             manager.isEnabled = prevEnabled
         }
     }
+
+    func testBlankDocumentProbeRecoveryHelper() {
+        let pageURL = URL(string: "https://example.com/post")!
+        XCTAssertTrue(TabItem.shouldRecoverBlankDocumentProbe(
+            probeHref: "about:blank",
+            nodeCount: 3,
+            readyState: "complete",
+            tabURL: pageURL
+        ))
+        XCTAssertTrue(TabItem.shouldRecoverBlankDocumentProbe(
+            probeHref: "",
+            nodeCount: 0,
+            readyState: "complete",
+            tabURL: pageURL
+        ))
+        XCTAssertTrue(TabItem.shouldRecoverBlankDocumentProbe(
+            probeHref: "https://example.com/post",
+            nodeCount: 3,
+            readyState: "complete",
+            tabURL: pageURL
+        ))
+        XCTAssertFalse(TabItem.shouldRecoverBlankDocumentProbe(
+            probeHref: "https://example.com/post",
+            nodeCount: 3,
+            readyState: "loading",
+            tabURL: pageURL
+        ))
+        XCTAssertFalse(TabItem.shouldRecoverBlankDocumentProbe(
+            probeHref: "https://example.com/post",
+            nodeCount: 120,
+            readyState: "complete",
+            tabURL: pageURL
+        ))
+        XCTAssertFalse(TabItem.shouldRecoverBlankDocumentProbe(
+            probeHref: "about:blank",
+            nodeCount: 3,
+            readyState: "complete",
+            tabURL: nil
+        ))
+    }
 }
