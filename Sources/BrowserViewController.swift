@@ -292,6 +292,16 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         dismissCalloutMenu()
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self = self else { return }
+            self.view.layoutIfNeeded()
+            self.updateMiniAudioBarLayout()
+        }, completion: { [weak self] _ in
+            guard let self = self else { return }
+            self.ensureBottomPanelPosition()
+            self.updateMiniAudioBarLayout()
+            self.setNeedsStatusBarAppearanceUpdate()
+        })
     }
 
     override func didReceiveMemoryWarning() {
