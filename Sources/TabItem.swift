@@ -3,6 +3,7 @@ import WebKit
 
 final class TabItem: NSObject {
     static let reloadLivenessTimeout: TimeInterval = 2.0
+    static let reloadNavigationStartTimeout: TimeInterval = 2.5
     static let reloadColdStartGracePeriod: TimeInterval = 2.0
     private static let scriptMessageHandlerNames = [
         "GM",
@@ -46,6 +47,9 @@ final class TabItem: NSObject {
     private var webViewCreatedAt: TimeInterval = 0
     private var reloadWatchdogToken: UUID?
     private var reloadWatchdogWorkItem: DispatchWorkItem?
+    private var reloadNavigationWatchdogWorkItem: DispatchWorkItem?
+    private var blankRecoveryProbeToken: UUID?
+    private var blankRecoveryTimeoutWorkItem: DispatchWorkItem?
     private var reloadLivenessState = ReloadLivenessState()
     let gmBridgeToken = UUID().uuidString
     var title = "主页"
@@ -71,6 +75,27 @@ final class TabItem: NSObject {
     var needsReloadAfterTermination = false
     private var lastTerminationReloadTime: TimeInterval = 0
     private var rapidTerminationCount: Int = 0
+
+    static func shouldRecoverBlankDocumentProbe(
+        probeHref: String?,
+        nodeCount: Int,
+        readyState: String,
+        tabURL: URL?
+    ) -> Bool {
+        guard let tabURL = tabURL,
+              let scheme = tabURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return false
+        }
+        let cleanHref = probeHref?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if cleanHref.isEmpty || cleanHref == "about:blank" {
+            return true
+        }
+        if nodeCount <= 3 && readyState.lowercased() == "complete" {
+            return true
+        }
+        return false
+    }
 
     static func shouldIgnoreBlankDocumentCallback(
         currentWebURL: URL?,
@@ -421,7 +446,12 @@ final class TabItem: NSObject {
     deinit {
         reloadWatchdogWorkItem?.cancel()
         reloadWatchdogWorkItem = nil
+        reloadNavigationWatchdogWorkItem?.cancel()
+        reloadNavigationWatchdogWorkItem = nil
         reloadWatchdogToken = nil
+        blankRecoveryTimeoutWorkItem?.cancel()
+        blankRecoveryTimeoutWorkItem = nil
+        blankRecoveryProbeToken = nil
         NotificationCenter.default.removeObserver(self)
         urlObservation?.invalidate()
         urlObservation = nil
@@ -497,6 +527,7 @@ final class TabItem: NSObject {
         let targetURL = request.url
         activateIfDormant(forHost: targetURL?.host)
         cancelReloadLivenessWatchdog()
+        cancelBlankRecoveryProbe()
         cancelPendingAdBlockLoad()
 
         if showCover {
@@ -564,6 +595,7 @@ final class TabItem: NSObject {
 
     func stopLoading() {
         cancelReloadLivenessWatchdog()
+        cancelBlankRecoveryProbe()
         cancelPendingAdBlockLoad()
         isLoading = false
         hideReloadCover()
@@ -577,10 +609,127 @@ final class TabItem: NSObject {
         return candidate
     }
 
+    func cancelBlankRecoveryProbe() {
+        blankRecoveryTimeoutWorkItem?.cancel()
+        blankRecoveryTimeoutWorkItem = nil
+        blankRecoveryProbeToken = nil
+    }
+
+    func probeAndRecoverIfBlankOrTerminated() {
+        guard !isDestroyed,
+              !isOnHome,
+              !isDisplayingFailurePage,
+              !isLoading,
+              !isAwaitingAdBlockReadyLoad,
+              !hasPendingRestoreURL,
+              !isSuspendingToBlank,
+              !isDormantRestoreTab,
+              UIApplication.shared.applicationState == .active,
+              let targetURL = normalizedWebURL(url) ?? normalizedWebURL(webView.url),
+              let scheme = targetURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return
+        }
+
+        cancelBlankRecoveryProbe()
+        let token = UUID()
+        let watchedWebView = webView
+        blankRecoveryProbeToken = token
+
+        let timeoutWorkItem = DispatchWorkItem { [weak self, weak watchedWebView] in
+            guard let self = self,
+                  let watchedWebView = watchedWebView,
+                  self.blankRecoveryProbeToken == token,
+                  self.webView === watchedWebView,
+                  !self.isDestroyed,
+                  !self.isOnHome,
+                  !self.isLoading,
+                  !self.isDisplayingFailurePage,
+                  UIApplication.shared.applicationState == .active else {
+                return
+            }
+            self.blankRecoveryProbeToken = nil
+            self.blankRecoveryTimeoutWorkItem = nil
+            PerformanceDebugManager.shared.recordEvent(
+                category: "webkit",
+                level: "warn",
+                message: "切回标签页探测无响应，自动重建恢复: \(PerformanceDebugSanitizer.sanitizeURLString(targetURL.absoluteString))"
+            )
+            self.rebuildWebView(loading: targetURL)
+        }
+        blankRecoveryTimeoutWorkItem = timeoutWorkItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.reloadLivenessTimeout, execute: timeoutWorkItem)
+
+        let probeJS = """
+        (function() {
+            return JSON.stringify({
+                href: location.href || '',
+                nodes: document.getElementsByTagName('*').length,
+                readyState: document.readyState || ''
+            });
+        })();
+        """
+
+        watchedWebView.evaluateJavaScript(probeJS) { [weak self, weak watchedWebView] result, error in
+            DispatchQueue.main.async {
+                guard let self = self,
+                      let watchedWebView = watchedWebView,
+                      self.blankRecoveryProbeToken == token,
+                      self.webView === watchedWebView else {
+                    return
+                }
+                self.cancelBlankRecoveryProbe()
+
+                guard !self.isDestroyed,
+                      !self.isOnHome,
+                      !self.isLoading,
+                      !self.isDisplayingFailurePage else {
+                    return
+                }
+
+                if let nsError = error as NSError?,
+                   nsError.domain == WKError.errorDomain,
+                   (nsError.code == WKError.Code.webContentProcessTerminated.rawValue ||
+                    nsError.code == WKError.Code.webViewInvalidated.rawValue) {
+                    PerformanceDebugManager.shared.recordEvent(
+                        category: "webkit",
+                        level: "warn",
+                        message: "检测到后台标签进程已终止，自动重建恢复: \(PerformanceDebugSanitizer.sanitizeURLString(targetURL.absoluteString))"
+                    )
+                    self.rebuildWebView(loading: targetURL)
+                    return
+                }
+
+                if let jsonStr = result as? String,
+                   let data = jsonStr.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let href = obj["href"] as? String
+                    let nodes = obj["nodes"] as? Int ?? 0
+                    let readyState = obj["readyState"] as? String ?? ""
+                    if Self.shouldRecoverBlankDocumentProbe(
+                        probeHref: href,
+                        nodeCount: nodes,
+                        readyState: readyState,
+                        tabURL: targetURL
+                    ) {
+                        PerformanceDebugManager.shared.recordEvent(
+                            category: "webkit",
+                            level: "warn",
+                            message: "检测到后台标签空白文档(href=\(href ?? ""), nodes=\(nodes))，自动刷新恢复: \(PerformanceDebugSanitizer.sanitizeURLString(targetURL.absoluteString))"
+                        )
+                        self.reloadFromTop(checkLiveness: true, forceFreshRequest: true)
+                    }
+                }
+            }
+        }
+    }
+
     func cancelReloadLivenessWatchdog() {
         reloadLivenessState.cancelled = true
         reloadWatchdogWorkItem?.cancel()
         reloadWatchdogWorkItem = nil
+        reloadNavigationWatchdogWorkItem?.cancel()
+        reloadNavigationWatchdogWorkItem = nil
         reloadWatchdogToken = nil
     }
 
@@ -589,7 +738,6 @@ final class TabItem: NSObject {
         reloadLivenessState.probeResponded = true
         reloadWatchdogWorkItem?.cancel()
         reloadWatchdogWorkItem = nil
-        reloadWatchdogToken = nil
     }
 
     func markReloadLivenessNavigationStarted() {
@@ -597,11 +745,14 @@ final class TabItem: NSObject {
         reloadLivenessState.navigationStarted = true
         reloadWatchdogWorkItem?.cancel()
         reloadWatchdogWorkItem = nil
+        reloadNavigationWatchdogWorkItem?.cancel()
+        reloadNavigationWatchdogWorkItem = nil
         reloadWatchdogToken = nil
     }
 
     private func startReloadLivenessWatchdog(for targetURL: URL) {
         cancelReloadLivenessWatchdog()
+        cancelBlankRecoveryProbe()
 
         let token = UUID()
         let watchedWebView = webView
@@ -638,7 +789,11 @@ final class TabItem: NSObject {
 
             let shouldRebuild = self.reloadLivenessState.shouldRebuild
             self.reloadWatchdogWorkItem = nil
-            self.reloadWatchdogToken = nil
+            if shouldRebuild {
+                self.reloadNavigationWatchdogWorkItem?.cancel()
+                self.reloadNavigationWatchdogWorkItem = nil
+                self.reloadWatchdogToken = nil
+            }
             guard shouldRebuild else { return }
 
             PerformanceDebugManager.shared.recordEvent(
@@ -653,7 +808,36 @@ final class TabItem: NSObject {
         reloadWatchdogWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.reloadLivenessTimeout, execute: workItem)
 
-        watchedWebView.evaluateJavaScript("1") { [weak self, weak watchedWebView] _, error in
+        let navWorkItem = DispatchWorkItem { [weak self, weak watchedWebView] in
+            guard let self = self,
+                  let watchedWebView = watchedWebView,
+                  self.reloadWatchdogToken == token,
+                  self.webView === watchedWebView else {
+                return
+            }
+            let canRebuild = !self.reloadLivenessState.cancelled &&
+                !self.reloadLivenessState.navigationStarted &&
+                !self.isDestroyed &&
+                !self.isOnHome &&
+                !self.isSuspendingToBlank &&
+                !(AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady) &&
+                UIApplication.shared.applicationState == .active
+            self.cancelReloadLivenessWatchdog()
+            guard canRebuild else { return }
+
+            PerformanceDebugManager.shared.recordEvent(
+                category: "nav",
+                level: "warn",
+                message: "刷新超过\(Self.reloadNavigationStartTimeout)s未启动导航，自动重建并刷新: \(PerformanceDebugSanitizer.sanitizeURLString(targetURL.absoluteString))"
+            )
+            self.rebuildWebView(loading: targetURL)
+            self.delegate?.tabRequestShowToast("网页无响应，已重启并刷新")
+        }
+
+        reloadNavigationWatchdogWorkItem = navWorkItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.reloadNavigationStartTimeout, execute: navWorkItem)
+
+        watchedWebView.evaluateJavaScript("location.href || ''") { [weak self, weak watchedWebView] result, error in
             DispatchQueue.main.async {
                 guard let self = self,
                       let watchedWebView = watchedWebView,
@@ -661,14 +845,24 @@ final class TabItem: NSObject {
                       self.webView === watchedWebView else {
                     return
                 }
-                if let nsError = error as NSError?,
-                   nsError.domain == WKError.errorDomain,
-                   (nsError.code == WKError.Code.webContentProcessTerminated.rawValue ||
-                    nsError.code == WKError.Code.webViewInvalidated.rawValue) {
-                    self.cancelReloadLivenessWatchdog()
+                if let nsError = error as NSError? {
+                    if nsError.domain == WKError.errorDomain &&
+                       (nsError.code == WKError.Code.webContentProcessTerminated.rawValue ||
+                        nsError.code == WKError.Code.webViewInvalidated.rawValue) {
+                        self.cancelReloadLivenessWatchdog()
+                        PerformanceDebugManager.shared.recordEvent(
+                            category: "webkit",
+                            level: "warn",
+                            message: "刷新探测发现进程已终止，立即重建WebView: \(PerformanceDebugSanitizer.sanitizeURLString(targetURL.absoluteString))"
+                        )
+                        self.rebuildWebView(loading: targetURL)
+                    }
                     return
                 }
-                self.markReloadLivenessProbeResponded()
+                let href = (result as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                if !href.isEmpty && href != "about:blank" {
+                    self.markReloadLivenessProbeResponded()
+                }
             }
         }
     }
@@ -708,6 +902,7 @@ final class TabItem: NSObject {
     func rebuildWebView(loading targetURL: URL) {
         guard !isDestroyed else { return }
         cancelReloadLivenessWatchdog()
+        cancelBlankRecoveryProbe()
         cancelPendingAdBlockLoad()
         resetRapidTerminationCount()
 
@@ -748,11 +943,16 @@ final class TabItem: NSObject {
         suspendForMemoryWarning()
     }
 
-    func reloadFromTop(checkLiveness: Bool = true, forceFreshRequest: Bool = false) {
+    func reloadFromTop(
+        checkLiveness: Bool = true,
+        forceFreshRequest: Bool = false,
+        resetTerminationCount: Bool = true
+    ) {
         guard !isDestroyed else { return }
         cancelReloadLivenessWatchdog()
+        cancelBlankRecoveryProbe()
         cancelPendingAdBlockLoad()
-        if checkLiveness {
+        if resetTerminationCount {
             resetRapidTerminationCount()
         }
         let wasAfterTermination = needsReloadAfterTermination
@@ -760,7 +960,10 @@ final class TabItem: NSObject {
         let wasCommitted = hasCommittedCurrentPage
         let hasCurrentItem = webView.backForwardList.currentItem != nil
 
-        let targetURL = normalizedWebURL(url) ?? normalizedWebURL(webView.url)
+        let targetURL = normalizedWebURL(url)
+            ?? normalizedWebURL(webView.url)
+            ?? normalizedWebURL(failedURL)
+            ?? normalizedWebURL(previousURL)
         activateIfDormant(forHost: targetURL?.host)
 
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
@@ -878,6 +1081,7 @@ final class TabItem: NSObject {
         let wasFailureOrIncomplete = isDisplayingFailurePage || !hasCommittedCurrentPage
 
         cancelReloadLivenessWatchdog()
+        cancelBlankRecoveryProbe()
         cancelPendingAdBlockLoad()
         webView.stopLoading()
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
@@ -925,6 +1129,7 @@ final class TabItem: NSObject {
     func prepareForExplicitLoad(url targetURL: URL, isUserInitiated: Bool = true) {
         activateIfDormant(forHost: targetURL.host)
         cancelReloadLivenessWatchdog()
+        cancelBlankRecoveryProbe()
         cancelPendingAdBlockLoad()
         resetRapidTerminationCount()
         if url != targetURL {
@@ -1005,6 +1210,7 @@ final class TabItem: NSObject {
         guard !isDestroyed else { return }
         isDestroyed = true
         cancelReloadLivenessWatchdog()
+        cancelBlankRecoveryProbe()
         cancelPendingAdBlockLoad()
         AudioPlaybackManager.shared.clearSessionHistory(for: id)
         AudioPlaybackManager.shared.stopIfOwned(by: id)
@@ -1069,6 +1275,7 @@ final class TabItem: NSObject {
         injectedRuntimeScriptIDs.removeAll()
         externalFrameMedia.clear()
         cancelReloadLivenessWatchdog()
+        cancelBlankRecoveryProbe()
         cancelPendingAdBlockLoad()
         hideReloadCover()
         webView.stopLoading()
