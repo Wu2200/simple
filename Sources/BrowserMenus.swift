@@ -825,7 +825,7 @@ extension BrowserViewController {
             if let url = targetURL, url.absoluteString != "about:blank" {
                 self.showBrowserUI()
                 self.activeTab.url = url
-                self.activeTab.webView.load(URLRequest(url: url))
+                self.activeTab.webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
             }
         }
     }
