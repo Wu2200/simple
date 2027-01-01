@@ -998,9 +998,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         if !isTransitioningOut, wantsPlayback {
             startPlaybackHealthTimer()
         }
-        if !isTransitioningOut, playerItem?.status == .readyToPlay {
-            ensurePiPControllerPrepared()
-        }
     }
 
     @objc private func handleMemoryWarning() {
@@ -1722,7 +1719,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     @discardableResult
     private func ensurePiPControllerPrepared() -> AVPictureInPictureController? {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
-        guard !isAppInBackground, !isTransitioningOut else { return pipController }
+        // Hard guard: never attach AVPictureInPictureController until the user explicitly taps PiP,
+        // otherwise iOS SpringBoard auto-starts PiP when swiping Home from a fullscreen AVPlayerLayer.
+        guard userRequestedPiP, !isAppInBackground, !isTransitioningOut else { return nil }
         if let existing = pipController {
             return existing
         }
@@ -1730,7 +1729,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             return nil
         }
         pip.delegate = self
-        // Always disabled so swiping Home (even in fullscreen) can never auto-start PiP.
         pip.canStartPictureInPictureAutomaticallyFromInline = false
         pipController = pip
         pipPossibleObservation?.invalidate()
@@ -1738,7 +1736,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             DispatchQueue.main.async {
                 guard let self = self, self.isWaitingForManualPiP, self.userRequestedPiP else { return }
                 if controller.isPictureInPicturePossible {
-                    self.scheduleManualPiPStart(on: controller, delay: 0.08)
+                    self.scheduleManualPiPStart(on: controller, delay: 0.18)
                 }
             }
         }
@@ -1818,7 +1816,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                         return
                     }
                     self.applyInitialResumeSeekIfNeeded()
-                    self.ensurePiPControllerPrepared()
                     self.controlsView.updatePlayingState(isPlaying: player.rate > 0, isBuffering: false)
                     self.scheduleAutoHide()
                 case .failed:
@@ -2258,7 +2255,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
 
         if pip.isPictureInPicturePossible {
-            scheduleManualPiPStart(on: pip, delay: wasCold ? 0.08 : 0)
+            scheduleManualPiPStart(on: pip, delay: wasCold ? 0.18 : 0)
             return
         }
 
@@ -2923,11 +2920,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        // Keep PiP controller destroyed after stop so subsequent swipe-Home from fullscreen never auto-starts PiP.
         destroyPiPController()
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self, !self.isAppInBackground, !self.isTransitioningOut,
-                  self.playerItem?.status == .readyToPlay else { return }
-            self.ensurePiPControllerPrepared()
-        }
     }
 }
