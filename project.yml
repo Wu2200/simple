@@ -5,15 +5,22 @@ options:
   xcodeVersion: "15.0"
   minimumXcodeVersion: "15.0"
 
+packages:
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer.git
+    exactVersion: 2.3.4
+
 targets:
   SimpleBrowser:
     type: application
     platform: iOS
-    deploymentTarget: "15.0"
+    deploymentTarget: "16.0"
     sources:
       - path: Sources
       - path: Resources
       - path: Assets.xcassets
+    dependencies:
+      - package: KSPlayer
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.SimpleBrowser
@@ -34,7 +41,7 @@ targets:
   SimpleBrowserTests:
     type: bundle.unit-test
     platform: iOS
-    deploymentTarget: "15.0"
+    deploymentTarget: "16.0"
     sources:
       - path: Tests
     dependencies:
