@@ -6,9 +6,9 @@ options:
   minimumXcodeVersion: "15.0"
 
 packages:
-  KSPlayer:
-    url: https://github.com/kingslay/KSPlayer.git
-    exactVersion: 2.3.4
+  MPVKit:
+    url: https://github.com/mpvkit/MPVKit.git
+    exactVersion: 1.1.1
 
 targets:
   SimpleBrowser:
@@ -20,7 +20,8 @@ targets:
       - path: Resources
       - path: Assets.xcassets
     dependencies:
-      - package: KSPlayer
+      - package: MPVKit
+        product: MPVKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.SimpleBrowser
