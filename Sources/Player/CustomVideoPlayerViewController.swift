@@ -3,6 +3,7 @@ import AVKit
 import MediaPlayer
 import Network
 import UIKit
+import VLCKitSPM
 
 private final class PlayerRenderView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -189,15 +190,15 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     }
 
     private var activeEngine: CustomVideoPlayerEngine = CustomPlayerSettings.shared.videoPlayerEngine
-    private var isUsingMPV: Bool { activeEngine == .mpv }
-    private var hasActivePlayer: Bool { isUsingMPV ? (mpvController != nil) : (player != nil) }
+    private var isUsingVLC: Bool { activeEngine == .vlc }
+    private var hasActivePlayer: Bool { isUsingVLC ? (vlcController != nil) : (player != nil) }
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
-    private var mpvController: MPVEngineController?
-    private var mpvTimeTimer: Timer?
-    private var mpvIsBuffering = false
-    private var lastMPVSnapshot: MPVPlaybackSnapshot?
-    private var lastDisplayedMPVBadge: String?
+    private var vlcController: VLCEngineController?
+    private var vlcTimeTimer: Timer?
+    private var vlcIsBuffering = false
+    private var lastVLCSnapshot: VLCPlaybackSnapshot?
+    private var lastDisplayedVLCBadge: String?
     private var timeObserverToken: Any?
     private var statusObservation: NSKeyValueObservation?
     private var bufferEmptyObservation: NSKeyValueObservation?
@@ -1037,7 +1038,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         isAppInBackground = true
         stopPlaybackHealthTimer()
         detachSystemVolumeInterceptor()
-        mpvController?.enterBackground()
         updateNetworkSpeedSamplingState()
         if !userRequestedPiP {
             destroyPiPController()
@@ -1047,12 +1047,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     @objc private func handleAppDidBecomeActive() {
         isAppInBackground = false
         attachSystemVolumeInterceptorIfNeeded()
-        if let mpv = mpvController {
-            mpv.enterForeground()
-            if wantsPlayback && !isTransitioningOut {
-                mpv.play()
-            }
-        }
         if isMonitoringStatusStrip {
             UIDevice.current.isBatteryMonitoringEnabled = true
             updateClockDisplay()
@@ -1073,7 +1067,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         isMemoryPressureBufferCapped = true
         cappedForwardBufferDuration = effectiveCap
         playerItem?.preferredForwardBufferDuration = effectiveCap
-        applyMPVCacheConfig()
     }
 
     @objc private func handleMediaServicesWereReset() {
@@ -1122,7 +1115,6 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     @objc private func handleSettingsUpdated() {
         playerItem?.preferredForwardBufferDuration = effectiveForwardBufferDuration()
-        applyMPVCacheConfig()
         let persistedRate = CustomPlayerSettings.shared.defaultRate
         if abs(currentRate - persistedRate) > 0.001 {
             currentRate = persistedRate
@@ -1209,20 +1201,18 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         presentationSizeObservation?.invalidate()
         presentationSizeObservation = nil
         destroyPiPController()
-        mpvTimeTimer?.invalidate()
-        mpvTimeTimer = nil
-        mpvIsBuffering = false
-        lastMPVSnapshot = nil
-        lastDisplayedMPVBadge = nil
-        if let mpv = mpvController {
-            mpv.onFileLoaded = nil
-            mpv.onPlaybackRestart = nil
-            mpv.onPausedForCacheChanged = nil
-            mpv.onEndOfFile = nil
-            mpv.renderView.removeFromSuperview()
-            mpv.shutdown()
+        vlcTimeTimer?.invalidate()
+        vlcTimeTimer = nil
+        vlcIsBuffering = false
+        lastVLCSnapshot = nil
+        lastDisplayedVLCBadge = nil
+        if let vlc = vlcController {
+            vlc.onStateChanged = nil
+            vlc.onTimeChanged = nil
+            vlc.renderView.removeFromSuperview()
+            vlc.shutdown()
         }
-        mpvController = nil
+        vlcController = nil
         renderView.isHidden = false
 
         player?.pause()
