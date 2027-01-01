@@ -251,7 +251,12 @@ extension BrowserViewController {
     }
 
     func reloadTerminatedTabIfNeeded(_ tab: TabItem) {
-        guard !tab.isDisplayingFailurePage, !tab.isAwaitingInitialPopupNavigation else { return }
+        guard !tab.isDisplayingFailurePage,
+              !tab.isAwaitingInitialPopupNavigation,
+              !tab.isAwaitingAdBlockReadyLoad,
+              !tab.hasPendingRestoreURL else {
+            return
+        }
 
         let isTerminated = tab.needsReloadAfterTermination ||
             (tab.url != nil && tab.webView.url == nil && !tab.isLoading)
@@ -266,11 +271,17 @@ extension BrowserViewController {
     }
 
     func reloadTerminatedTab(_ tab: TabItem) {
-        tab.needsReloadAfterTermination = false
         guard let targetURL = tab.url ?? tab.webView.url ?? tab.previousURL,
               targetURL.absoluteString != "about:blank" else {
+            tab.needsReloadAfterTermination = false
             return
         }
+
+        PerformanceDebugManager.shared.recordEvent(
+            category: "webkit",
+            level: "warn",
+            message: "恢复重载标签页: \(PerformanceDebugSanitizer.sanitizeURLString(targetURL.absoluteString))"
+        )
 
         tab.url = targetURL
         if tab.id == activeTab.id {
@@ -281,14 +292,7 @@ extension BrowserViewController {
             progressView.setProgress(0.08, animated: false)
         }
 
-        if AdBlockManager.shared.isEnabled && !AdBlockManager.shared.isReady {
-            AdBlockManager.shared.performWhenReady { [weak tab] in
-                guard let tab = tab else { return }
-                tab.reloadFromTop(checkLiveness: false)
-            }
-        } else {
-            tab.reloadFromTop(checkLiveness: false)
-        }
+        tab.reloadFromTop(checkLiveness: false, forceFreshRequest: true)
     }
 
     func tabDidUpdate(_ tab: TabItem) {
