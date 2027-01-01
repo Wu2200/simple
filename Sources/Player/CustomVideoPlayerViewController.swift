@@ -150,6 +150,44 @@ private final class VideoPlayerPassThroughView: UIView {
     }
 }
 
+private final class BrowserKSPlayerOptions: KSOptions {
+    var videoDecodeBadge: String?
+
+    override func videoFrameMaxCount(fps _: Float, naturalSize: CGSize, isLive: Bool) -> UInt8 {
+        CustomPlayerMediaItem.ksPlayerVideoFrameMaxCount(naturalSize: naturalSize, isLive: isLive)
+    }
+
+    override func process(assetTrack: some MediaPlayerTrack) {
+        super.process(assetTrack: assetTrack)
+        guard assetTrack.mediaType == .video else { return }
+        if !hardwareDecode {
+            if assetTrack.rotation > 0 {
+                videoDecodeBadge = "软解(旋转)"
+            } else if [FFmpegFieldOrder.bb, .bt, .tt, .tb].contains(assetTrack.fieldOrder) {
+                videoDecodeBadge = "软解(隔行)"
+            } else {
+                videoDecodeBadge = "软解"
+            }
+        } else if assetTrack.dovi != nil {
+            videoDecodeBadge = "硬解(DoVi)"
+        } else {
+            videoDecodeBadge = "硬解"
+        }
+    }
+
+    override func videoClockSync(main: KSClock, nextVideoTime: TimeInterval, fps: Double, frameCount: Int) -> (Double, ClockProcessType) {
+        let (diff, action) = super.videoClockSync(main: main, nextVideoTime: nextVideoTime, fps: fps, frameCount: frameCount)
+        // Avoid aggressive full-pipeline flush/seek micro-stutters on high-bitrate 4K B-frame/VFR jitter
+        if action == .flush && diff > -2.5 {
+            return (diff, .dropNextFrame)
+        }
+        if action == .seek && diff > -12.0 {
+            return (diff, .dropNextFrame)
+        }
+        return (diff, action)
+    }
+}
+
 final class CustomVideoPlayerViewController: UIViewController, UIGestureRecognizerDelegate, AVPictureInPictureControllerDelegate, MediaPlayerDelegate {
     private let backdropView = UIView()
     private let videoShadowView = UIView()
@@ -195,10 +233,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
     private var ksPlayer: KSMEPlayer?
-    private var ksOptions: KSOptions?
+    private var ksOptions: BrowserKSPlayerOptions?
     private weak var ksRenderView: UIView?
     private var ksTimeTimer: Timer?
     private var ksIsBuffering = false
+    private var lastDisplayedKSBadge: String?
     private var timeObserverToken: Any?
     private var statusObservation: NSKeyValueObservation?
     private var bufferEmptyObservation: NSKeyValueObservation?
@@ -294,14 +333,58 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private var panTargetTime: TimeInterval = 0
     private var panStartBrightness: CGFloat = 0.5
     private var panStartVolume: Float = 0.5
+    private var outputVolumeObservation: NSKeyValueObservation?
+    private var lastObservedOutputVolume: Float = AVAudioSession.sharedInstance().outputVolume
+    private var lastPanVolumeUpdateTimestamp: TimeInterval = 0
+    private var cachedVolumeSlider: UISlider?
 
-    private lazy var volumeSlider: UISlider? = {
-        volumeView.alpha = 0.01
-        volumeView.isUserInteractionEnabled = false
-        volumeView.showsRouteButton = false
-        view.addSubview(volumeView)
-        return volumeView.subviews.compactMap { $0 as? UISlider }.first
-    }()
+    private var volumeSlider: UISlider? {
+        if let cached = cachedVolumeSlider, volumeView.superview === view {
+            return cached
+        }
+        if volumeView.superview !== view {
+            volumeView.alpha = 0.01
+            volumeView.isUserInteractionEnabled = false
+            volumeView.showsRouteButton = false
+            view.addSubview(volumeView)
+        }
+        cachedVolumeSlider = volumeView.subviews.compactMap { $0 as? UISlider }.first
+        return cachedVolumeSlider
+    }
+
+    private func attachSystemVolumeInterceptorIfNeeded() {
+        guard !isTransitioningOut, !isAppInBackground else { return }
+        _ = volumeSlider
+        guard outputVolumeObservation == nil else { return }
+        let session = AVAudioSession.sharedInstance()
+        lastObservedOutputVolume = session.outputVolume
+        outputVolumeObservation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+            let nextVolume = change.newValue ?? AVAudioSession.sharedInstance().outputVolume
+            DispatchQueue.main.async {
+                guard let self = self,
+                      !self.isAppInBackground,
+                      !self.isTransitioningOut else { return }
+                let clamped = min(max(nextVolume.isFinite ? nextVolume : 0, 0), 1)
+                guard abs(clamped - self.lastObservedOutputVolume) > 0.004 else { return }
+                self.lastObservedOutputVolume = clamped
+                // Avoid double-HUD while vertical pan gesture is actively updating the slider
+                guard CACurrentMediaTime() - self.lastPanVolumeUpdateTimestamp > 0.25 else { return }
+                let hud = CustomPlayerMediaItem.volumeHUDDescriptor(for: clamped)
+                self.controlsView.showHUD(
+                    iconName: hud.iconName,
+                    text: hud.text,
+                    progress: hud.progress,
+                    autoHideAfter: 1.2
+                )
+            }
+        }
+    }
+
+    private func detachSystemVolumeInterceptor() {
+        outputVolumeObservation?.invalidate()
+        outputVolumeObservation = nil
+        volumeView.removeFromSuperview()
+    }
 
     init(
         item: CustomPlayerMediaItem,
@@ -360,7 +443,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         setupAudioSession()
         setupNotifications()
         setupStatusStripMonitoring()
-        _ = volumeSlider
+        attachSystemVolumeInterceptorIfNeeded()
 
         controlsView.updateSourceListVisibility(count: candidates.count)
         controlsView.applyLayoutMode(isFullscreen: false)
@@ -498,6 +581,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         saveCurrentProgress()
         teardownPlayer()
         stopStatusStripMonitoring()
+        detachSystemVolumeInterceptor()
         restoreOrientationOnExitIfNeeded()
         if parent != nil {
             willMove(toParent: nil)
@@ -510,6 +594,8 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        outputVolumeObservation?.invalidate()
+        outputVolumeObservation = nil
         autoHideWorkItem?.cancel()
         seekFallbackWorkItem?.cancel()
         stallRecoveryWorkItem?.cancel()
@@ -990,6 +1076,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     @objc private func handleAppDidEnterBackground() {
         isAppInBackground = true
         stopPlaybackHealthTimer()
+        detachSystemVolumeInterceptor()
         updateNetworkSpeedSamplingState()
         if !userRequestedPiP {
             destroyPiPController()
@@ -998,6 +1085,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     @objc private func handleAppDidBecomeActive() {
         isAppInBackground = false
+        attachSystemVolumeInterceptorIfNeeded()
         if isMonitoringStatusStrip {
             UIDevice.current.isBatteryMonitoringEnabled = true
             updateClockDisplay()
@@ -1165,6 +1253,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         ksTimeTimer?.invalidate()
         ksTimeTimer = nil
         ksIsBuffering = false
+        lastDisplayedKSBadge = nil
         if let ks = ksPlayer {
             ks.delegate = nil
             ks.shutdown()
@@ -1330,10 +1419,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         KSOptions.canStartPictureInPictureAutomaticallyFromInline = false
         KSOptions.isAutoPlay = autoPlay
 
-        let options = KSOptions()
+        let options = BrowserKSPlayerOptions()
         options.registerRemoteControll = false
         options.canStartPictureInPictureAutomaticallyFromInline = false
         options.hardwareDecode = true
+        options.videoAdaptable = false
         options.isSecondOpen = true
         options.isSeekedAutoPlay = false
         options.isLoopPlay = false
@@ -1448,11 +1538,16 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
     private func updateVideoMetadataFromKSPlayer(_ mp: KSMEPlayer) {
         let size = mp.naturalSize
         guard size.width > 0 && size.height > 0 else { return }
-        if abs(size.width - currentPresentationSize.width) < 1 && abs(size.height - currentPresentationSize.height) < 1 && hasKnownPresentationSize {
+        let decodeBadge = ksOptions?.videoDecodeBadge
+        let sizeUnchanged = abs(size.width - currentPresentationSize.width) < 1
+            && abs(size.height - currentPresentationSize.height) < 1
+            && hasKnownPresentationSize
+        if sizeUnchanged && decodeBadge == lastDisplayedKSBadge {
             return
         }
         hasKnownPresentationSize = true
         currentPresentationSize = size
+        lastDisplayedKSBadge = decodeBadge
         if isMemoryPressureBufferCapped {
             let cap = CustomPlayerMediaItem.memoryPressureBufferCap(
                 configuredSeconds: CustomPlayerSettings.shared.forwardBufferDuration,
@@ -1473,12 +1568,20 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         }
         let resText = CustomPlayerMediaItem.formatResolution(size: size)
         controlsView.updateResolution(resText)
+        let host = (currentItem.pageURL?.host ?? currentItem.url.host ?? "").replacingOccurrences(of: "www.", with: "")
+        var parts: [String] = [currentItem.formatBadgeText]
         if !resText.isEmpty {
-            let host = (currentItem.pageURL?.host ?? currentItem.url.host ?? "").replacingOccurrences(of: "www.", with: "")
-            controlsView.subtitleLabel.text = host.isEmpty
-                ? "\(currentItem.formatBadgeText) · \(resText)"
-                : "\(currentItem.formatBadgeText) · \(resText) · \(host)"
+            parts.append(resText)
         }
+        if let badge = decodeBadge, !badge.isEmpty {
+            parts.append("FFmpeg \(badge)")
+        } else {
+            parts.append("FFmpeg")
+        }
+        if !host.isEmpty {
+            parts.append(host)
+        }
+        controlsView.subtitleLabel.text = parts.joined(separator: " · ")
     }
 
     private func startAVPlayer(for item: CustomPlayerMediaItem, cookieHeader: String?, autoPlay: Bool = true) {
@@ -2675,6 +2778,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let list = candidates.map { $0.url == audioItem.url ? audioItem : $0 }
         teardownPlayer()
         stopStatusStripMonitoring()
+        detachSystemVolumeInterceptor()
         restoreOrientationOnExitIfNeeded()
 
         dismissMenusAndPresented { [weak self] in
@@ -2736,6 +2840,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         let syncCallback = CustomPlayerSettings.shared.syncProgressBack ? onCloseSyncTime : nil
         teardownPlayer()
         stopStatusStripMonitoring()
+        detachSystemVolumeInterceptor()
         restoreOrientationOnExitIfNeeded()
         dismissMenusAndPresented { [weak self] in
             guard let self = self else { return }
@@ -3120,12 +3225,14 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             case .volume:
                 let height = max(1, videoCardView.bounds.height * 0.7)
                 let next = Float(min(max(CGFloat(panStartVolume) - translation.y / height, 0), 1))
+                lastPanVolumeUpdateTimestamp = CACurrentMediaTime()
+                lastObservedOutputVolume = next
                 volumeSlider?.value = next
-                let icon = next <= 0.01 ? "speaker.slash.fill" : (next < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
+                let hud = CustomPlayerMediaItem.volumeHUDDescriptor(for: next)
                 controlsView.showHUD(
-                    iconName: icon,
-                    text: "\(Int((next * 100).rounded()))%",
-                    progress: next,
+                    iconName: hud.iconName,
+                    text: hud.text,
+                    progress: hud.progress,
                     autoHideAfter: nil
                 )
             case .none:
