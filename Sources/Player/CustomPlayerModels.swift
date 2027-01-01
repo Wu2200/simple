@@ -9,14 +9,14 @@ enum CustomPlayerMediaKind: String, Equatable {
 
 enum CustomVideoPlayerEngine: String, CaseIterable, Equatable {
     case avPlayer = "avPlayer"
-    case mpv = "mpv"
+    case vlc = "vlc"
 
     var displayName: String {
         switch self {
         case .avPlayer:
             return "系统 AVPlayer"
-        case .mpv:
-            return "mpv (MPVKit)"
+        case .vlc:
+            return "VLC (MobileVLCKit)"
         }
     }
 
@@ -24,8 +24,8 @@ enum CustomVideoPlayerEngine: String, CaseIterable, Equatable {
         switch self {
         case .avPlayer:
             return "AVPlayer"
-        case .mpv:
-            return "mpv"
+        case .vlc:
+            return "VLC"
         }
     }
 
@@ -33,8 +33,8 @@ enum CustomVideoPlayerEngine: String, CaseIterable, Equatable {
         switch self {
         case .avPlayer:
             return "系统 AVPlayer（默认）"
-        case .mpv:
-            return "mpv（MPVKit）"
+        case .vlc:
+            return "VLC（MobileVLCKit）"
         }
     }
 
@@ -281,11 +281,11 @@ struct CustomPlayerMediaItem: Equatable {
         return headers
     }
 
-    static func buildMPVHeaderConfiguration(from headers: [String: String]) -> (userAgent: String?, referer: String?, extraFields: [String]) {
+    static func buildVLCHeaderConfiguration(from headers: [String: String]) -> (userAgent: String?, referer: String?, cookies: [String]) {
         var userAgent: String?
         var referer: String?
-        var extraFields: [String] = []
-        for (key, value) in headers.sorted(by: { $0.key < $1.key }) {
+        var cookies: [String] = []
+        for (key, value) in headers {
             let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedKey.isEmpty, !trimmedValue.isEmpty else { continue }
@@ -294,50 +294,39 @@ struct CustomPlayerMediaItem: Equatable {
                 userAgent = trimmedValue
             case "referer":
                 referer = trimmedValue
+            case "cookie":
+                for part in trimmedValue.split(separator: ";") {
+                    let item = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !item.isEmpty {
+                        cookies.append(item)
+                    }
+                }
             default:
-                extraFields.append("\(trimmedKey): \(trimmedValue)")
+                break
             }
         }
-        return (userAgent, referer, extraFields)
+        return (userAgent, referer, cookies)
     }
 
-    static func mpvCacheConfiguration(
+    static func vlcNetworkCachingMilliseconds(
         configuredSeconds: Double,
         memoryPressureCapped: Bool,
         cappedSeconds: Double
-    ) -> (readaheadSeconds: Int, maxBytes: Int, maxBackBytes: Int) {
+    ) -> Int {
         let base = configuredSeconds.isFinite && configuredSeconds > 0
             ? configuredSeconds
             : CustomPlayerSettings.defaultForwardBufferDuration
         let cap = cappedSeconds.isFinite && cappedSeconds > 0 ? cappedSeconds : 12.0
-        let effective = max(6.0, memoryPressureCapped ? min(base, cap) : base)
-        let readaheadSeconds = Int(effective.rounded())
-        let maxBytes = memoryPressureCapped ? 48 * 1024 * 1024 : 96 * 1024 * 1024
-        let maxBackBytes = memoryPressureCapped ? 12 * 1024 * 1024 : 24 * 1024 * 1024
-        return (readaheadSeconds, maxBytes, maxBackBytes)
+        let effective = memoryPressureCapped ? min(base, cap) : base
+        let desiredMs = Int((effective * 1000.0).rounded())
+        let maxMs = memoryPressureCapped ? 3000 : 8000
+        return min(max(desiredMs, 1500), maxMs)
     }
 
-    static func formatVideoResolutionWithDecodeBadge(
-        resolution: String,
-        codec: String?,
-        hwdecCurrent: String?
-    ) -> String {
-        let hw = (hwdecCurrent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let cleanCodec = (codec ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    static func formatVLCMetadataBadge(resolution: String, lostPictures: Int) -> String {
         let cleanRes = resolution.trimmingCharacters(in: .whitespacesAndNewlines)
-        if hw.isEmpty && cleanCodec.isEmpty {
-            return cleanRes
-        }
-        let isHardware = !hw.isEmpty && hw != "no"
-        let modeText: String
-        if isHardware {
-            modeText = "硬解"
-        } else if !cleanCodec.isEmpty {
-            modeText = "\(cleanCodec) 软解"
-        } else {
-            modeText = "软解"
-        }
-        return cleanRes.isEmpty ? modeText : "\(cleanRes) · \(modeText)"
+        let suffix = lostPictures > 0 ? "VLC 丢\(lostPictures)帧" : "VLC"
+        return cleanRes.isEmpty ? suffix : "\(cleanRes) · \(suffix)"
     }
 
     static func volumeHUDDescriptor(for volume: Float) -> (iconName: String, text: String, progress: Float) {
@@ -876,7 +865,7 @@ final class CustomPlayerSettings {
         static let autoRotateLandscape = "simple_custom_player_auto_rotate_landscape_v2"
         static let syncProgressBack = "simple_custom_player_sync_progress_back_v1"
         static let forwardBufferDuration = "simple_custom_player_forward_buffer_duration_v1"
-        static let videoPlayerEngine = "simple_custom_player_video_engine_v2"
+        static let videoPlayerEngine = "simple_custom_player_video_engine_v3"
         static let floatingButtonPosX = "simple_custom_player_floating_btn_pos_x_v1"
         static let floatingButtonPosY = "simple_custom_player_floating_btn_pos_y_v1"
         static let miniAudioBarPosX = "simple_custom_player_mini_audio_pos_x_v1"
