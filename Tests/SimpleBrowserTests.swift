@@ -2467,4 +2467,52 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(CustomPlayerMediaItem.diagnosisMessage(for: .httpError(403)).contains("HTTP 403"))
         XCTAssertTrue(CustomPlayerMediaItem.diagnosisMessage(for: .unknown, fallbackHint: "NSURLErrorDomain -1009").contains("-1009"))
     }
+
+    func testBrowserAndPlayerOrientationSync() {
+        XCTAssertEqual(CustomPlayerOrientationManager.supportedOrientations, .allButUpsideDown)
+
+        // Auto-rotate on fullscreen entry only when enabled, landscape video, not already rotated, and currently in portrait
+        XCTAssertTrue(CustomPlayerOrientationManager.resolveShouldAutoRotateToLandscape(
+            settingEnabled: true,
+            isLandscapeMedia: true,
+            didAutoRotateForItem: false,
+            isAlreadyLandscape: false
+        ))
+        XCTAssertFalse(CustomPlayerOrientationManager.resolveShouldAutoRotateToLandscape(
+            settingEnabled: true,
+            isLandscapeMedia: true,
+            didAutoRotateForItem: false,
+            isAlreadyLandscape: true
+        ))
+        XCTAssertFalse(CustomPlayerOrientationManager.resolveShouldAutoRotateToLandscape(
+            settingEnabled: false,
+            isLandscapeMedia: true,
+            didAutoRotateForItem: false,
+            isAlreadyLandscape: false
+        ))
+        XCTAssertFalse(CustomPlayerOrientationManager.resolveShouldAutoRotateToLandscape(
+            settingEnabled: true,
+            isLandscapeMedia: false,
+            didAutoRotateForItem: false,
+            isAlreadyLandscape: false
+        ))
+
+        // Restore portrait on exit only when fullscreen entry forced auto-rotation from portrait AND device isn't held in landscape
+        XCTAssertTrue(CustomPlayerOrientationManager.resolveShouldRestorePortraitOnExit(
+            didForceAutoRotateFromPortrait: true,
+            deviceIsLandscape: false
+        ))
+        XCTAssertFalse(CustomPlayerOrientationManager.resolveShouldRestorePortraitOnExit(
+            didForceAutoRotateFromPortrait: true,
+            deviceIsLandscape: true
+        ))
+        XCTAssertFalse(CustomPlayerOrientationManager.resolveShouldRestorePortraitOnExit(
+            didForceAutoRotateFromPortrait: false,
+            deviceIsLandscape: false
+        ))
+        XCTAssertFalse(CustomPlayerOrientationManager.resolveShouldRestorePortraitOnExit(
+            didForceAutoRotateFromPortrait: false,
+            deviceIsLandscape: true
+        ))
+    }
 }
