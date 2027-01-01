@@ -135,7 +135,7 @@ final class VLCEngineController: NSObject, VLCMediaPlayerDelegate {
                 decodedVideo: 0, lostPictures: 0, isPlaying: false, state: .stopped
             )
         }
-        let timeMs = player.time?.intValue ?? 0
+        let timeMs = player.time.intValue
         let lenMs = player.media?.length.intValue ?? 0
         let stats = player.media?.statistics
         let bytesRead = Int64(max(0, stats?.readBytes ?? 0))
@@ -204,7 +204,7 @@ final class VLCEngineController: NSObject, VLCMediaPlayerDelegate {
               vlcPlayer === self.player else {
             return
         }
-        let timeMs = vlcPlayer.time?.intValue ?? 0
+        let timeMs = vlcPlayer.time.intValue
         let seconds = timeMs > 0 ? TimeInterval(timeMs) / 1000.0 : 0
         DispatchQueue.main.async { [weak self] in
             guard let self = self, vlcPlayer === self.player else { return }
