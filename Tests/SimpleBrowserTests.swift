@@ -2558,7 +2558,8 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(CustomPlayerMediaItem.vlcNetworkCachingMilliseconds(configuredSeconds: 60, memoryPressureCapped: true, cappedSeconds: 12), 3000)
 
         XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 0), "4K · VLC")
-        XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 12), "4K · VLC 丢12帧")
+        XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "4K", lostPictures: 12), "4K · VLC")
+        XCTAssertEqual(CustomPlayerMediaItem.formatVLCMetadataBadge(resolution: "", lostPictures: 0), "VLC")
 
         let muted = CustomPlayerMediaItem.volumeHUDDescriptor(for: 0)
         XCTAssertEqual(muted.iconName, "speaker.slash.fill")
