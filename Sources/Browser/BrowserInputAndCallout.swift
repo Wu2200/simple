@@ -8,7 +8,7 @@ extension BrowserViewController {
     }
 
     @objc func handleAddressLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else { return }
+        guard gesture.state == .began, !isAddressExpanded else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 
         dismissKeyboard()
@@ -168,6 +168,9 @@ extension BrowserViewController {
 
     func textFieldDidEndEditing(_ textField: UITextField) {
         if textField == addressField {
+            if isTransitioningAddressExpansion {
+                return
+            }
             hideAddressSuggestions()
             if let url = activeTab.url {
                 textField.text = formattedAddress(for: url)
@@ -186,6 +189,58 @@ extension BrowserViewController {
                 self.editingDimmingView.isHidden = true
             }
         }
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        guard textView == expandedAddressTextView else { return }
+        hideAddressSuggestions(animated: false)
+        navigationStack.isHidden = true
+        updateAddressEditingAppearance()
+        editingDimmingView.isHidden = false
+        UIView.animate(withDuration: 0.2) {
+            self.editingDimmingView.alpha = 1
+        }
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        guard textView == expandedAddressTextView else { return }
+        updateExpandedAddressHeight(animated: true)
+        updateAddressEditingAppearance()
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        guard textView == expandedAddressTextView else { return }
+        if isTransitioningAddressExpansion {
+            return
+        }
+        collapseExpandedAddress(animated: true, restoreURL: !isSubmittingExpandedAddress, resignFocus: false)
+    }
+
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard textView == expandedAddressTextView else { return true }
+        if text == "\n" {
+            let rawText = textView.text ?? ""
+            isSubmittingExpandedAddress = true
+            collapseExpandedAddress(animated: true, restoreURL: false, resignFocus: true)
+            isSubmittingExpandedAddress = false
+            if let url = destinationURL(from: rawText) {
+                load(url: url)
+            }
+            return false
+        }
+        if text.contains("\n") || text.contains("\r") {
+            let sanitized = text
+                .replacingOccurrences(of: "\r", with: "")
+                .replacingOccurrences(of: "\n", with: "")
+            if let current = textView.text, let swiftRange = Range(range, in: current) {
+                textView.text = current.replacingCharacters(in: swiftRange, with: sanitized)
+                let newCursor = range.location + sanitized.utf16.count
+                textView.selectedRange = NSRange(location: newCursor, length: 0)
+                textViewDidChange(textView)
+            }
+            return false
+        }
+        return true
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -214,7 +269,7 @@ extension BrowserViewController {
             if touch.view?.isDescendant(of: miniAudioBar) == true {
                 return false
             }
-            guard addressField.isFirstResponder || homeSearchField.isFirstResponder else {
+            guard addressField.isFirstResponder || expandedAddressTextView.isFirstResponder || homeSearchField.isFirstResponder else {
                 return false
             }
             if touch.view?.isDescendant(of: bottomPanel) == true ||
@@ -263,6 +318,14 @@ extension BrowserViewController {
     }
 
     @objc func clearAddressInput() {
+        if isAddressExpanded {
+            expandedAddressTextView.text = ""
+            expandedAddressTextView.becomeFirstResponder()
+            updateExpandedAddressHeight(animated: true)
+            updateAddressEditingAppearance()
+            hideAddressSuggestions()
+            return
+        }
         addressField.text = ""
         addressField.becomeFirstResponder()
         updateAddressEditingAppearance()
@@ -290,7 +353,7 @@ extension BrowserViewController {
         let curve = userInfo[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 7
         let options = UIView.AnimationOptions(rawValue: curve << 16)
 
-        if addressField.isFirstResponder && overlap > 0 {
+        if (addressField.isFirstResponder || expandedAddressTextView.isFirstResponder) && overlap > 0 {
             bottomPanelBottomConstraint?.constant = -overlap
             UIView.animate(withDuration: duration, delay: 0, options: options) {
                 self.view.layoutIfNeeded()
