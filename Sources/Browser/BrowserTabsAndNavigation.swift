@@ -362,6 +362,8 @@ extension BrowserViewController {
             reloadButton.alpha = 0
             clearButton.isHidden = true
             clearButton.alpha = 0
+            scanButton.isHidden = true
+            scanButton.alpha = 0
             expandButton.isHidden = true
             expandButton.alpha = 0
             return
@@ -382,12 +384,18 @@ extension BrowserViewController {
             let showClear = hasText
             clearButton.isHidden = !showClear
             clearButton.alpha = showClear ? 1 : 0
+            let showScan = !hasText
+            scanButton.isHidden = !showScan
+            scanButton.alpha = showScan ? 1 : 0
         } else {
             clearButton.isHidden = true
             clearButton.alpha = 0
             let showReload = !isHome && (currentTab.url != nil || currentTab.isDisplayingFailurePage)
             reloadButton.isHidden = !showReload
             reloadButton.alpha = showReload ? 1 : 0
+            let showScan = isHome && !showReload
+            scanButton.isHidden = !showScan
+            scanButton.alpha = showScan ? 1 : 0
             let iconName = currentTab.isLoading ? "xmark" : "arrow.clockwise"
             reloadButton.setImage(
                 UIImage(
@@ -400,6 +408,21 @@ extension BrowserViewController {
                 for: .normal
             )
         }
+    }
+
+    @objc func handleScanQRCode() {
+        dismissKeyboard()
+        let scanner = QRScannerViewController()
+        scanner.modalPresentationStyle = .fullScreen
+        scanner.onScanned = { [weak self] raw in
+            guard let self = self else { return }
+            if let url = self.destinationURL(from: raw) {
+                self.load(url: url)
+            } else {
+                self.showToastNotice("未能识别有效链接")
+            }
+        }
+        present(scanner, animated: true)
     }
 
     @objc func handleExpandAddress() {
@@ -498,7 +521,7 @@ extension BrowserViewController {
             }
         }
 
-        return SearchEngineStore.shared.currentEngine.searchURL(query: value)
+        return SearchEngineStore.shared.searchURL(query: value)
     }
 
     func setFullscreen(_ enabled: Bool) {
