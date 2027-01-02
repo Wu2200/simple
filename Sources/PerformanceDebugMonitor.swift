@@ -104,6 +104,12 @@ final class PerformanceDebugManager {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDeviceOrientationDidChange),
+            name: UIDevice.orientationDidChangeNotification,
+            object: nil
+        )
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -280,6 +286,35 @@ final class PerformanceDebugManager {
         fpsWindowStart = 0
         fpsWindowFrames = 0
         ignoreStallsUntil = CACurrentMediaTime() + 1.2
+    }
+
+    @objc private func handleDeviceOrientationDidChange() {
+        guard isEnabled else { return }
+        let device = UIDevice.current.orientation
+        let sceneOrientation: UIInterfaceOrientation
+        if let vc = browserViewController {
+            sceneOrientation = CustomPlayerOrientationManager.currentInterfaceOrientation(for: vc)
+        } else {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            sceneOrientation = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.interfaceOrientation ?? .unknown
+        }
+        recordEvent(
+            category: "rotation",
+            level: "info",
+            message: "物理方向变化 -> \(CustomPlayerOrientationManager.describe(deviceOrientation: device)) (scene=\(CustomPlayerOrientationManager.describe(interfaceOrientation: sceneOrientation)))"
+        )
+    }
+
+    func recordOrientationStateIfMismatched(sceneOrientation: UIInterfaceOrientation, reason: String) {
+        guard isEnabled else { return }
+        let device = UIDevice.current.orientation
+        let mismatch = (device.isPortrait && !sceneOrientation.isPortrait) || (device.isLandscape && !sceneOrientation.isLandscape)
+        guard mismatch else { return }
+        recordEvent(
+            category: "rotation",
+            level: "warn",
+            message: "方向不一致(\(reason)): device=\(CustomPlayerOrientationManager.describe(deviceOrientation: device)) scene=\(CustomPlayerOrientationManager.describe(interfaceOrientation: sceneOrientation))"
+        )
     }
 
     private func startMonitoring() {
@@ -700,6 +735,25 @@ final class PerformanceDebugManager {
         stateLock.unlock()
 
         let avgFPS = fpsSampleCount > 0 ? PerformanceSystemMetrics.round1(fpsSum / Double(fpsSampleCount)) : currentFPS
+        let deviceOrientationText = CustomPlayerOrientationManager.describe(deviceOrientation: UIDevice.current.orientation)
+        let sceneOrientationText: String
+        let supportedMaskText: String
+        let topVCName: String
+        if let vc = vc {
+            let scene = CustomPlayerOrientationManager.activeWindowScene(for: vc)
+            sceneOrientationText = CustomPlayerOrientationManager.describe(interfaceOrientation: scene?.interfaceOrientation ?? .unknown)
+            var topVC: UIViewController = vc
+            while let presented = topVC.presentedViewController, !presented.isBeingDismissed {
+                topVC = presented
+            }
+            topVCName = String(describing: type(of: topVC))
+            let mask = UIApplication.shared.supportedInterfaceOrientations(for: vc.viewIfLoaded?.window)
+            supportedMaskText = "app=\(CustomPlayerOrientationManager.describe(mask: mask))/top=\(CustomPlayerOrientationManager.describe(mask: topVC.supportedInterfaceOrientations))"
+        } else {
+            sceneOrientationText = "unknown"
+            topVCName = "none"
+            supportedMaskText = CustomPlayerOrientationManager.describe(mask: CustomPlayerOrientationManager.supportedOrientations)
+        }
 
         return DebugNativeSnapshot(
             currentFPS: currentFPS,
@@ -725,6 +779,11 @@ final class PerformanceDebugManager {
             activeTabReloadCoverVisible: activeTab?.isReloadCoverVisible ?? false,
             activeTabWebViewURL: PerformanceDebugSanitizer.sanitizeURLString(activeTab?.webView.url?.absoluteString),
             isFullscreen: vc?.isFullscreen ?? false,
+            deviceOrientation: deviceOrientationText,
+            sceneOrientation: sceneOrientationText,
+            supportedOrientationsMask: supportedMaskText,
+            topViewControllerName: topVCName,
+            videoPlayerFullscreen: vc?.activeVideoPlayerVC?.isPlayerFullscreen ?? false,
             eyeProtectionEnabled: EyeProtectionManager.shared.isEnabled,
             userAgentMode: UserAgentStore.shared.currentMode.rawValue,
             selectedUAName: selectedUA.name,
