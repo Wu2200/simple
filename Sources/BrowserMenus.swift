@@ -579,20 +579,14 @@ extension BrowserViewController {
             }
         ))
 
-        let isEyeOn = EyeProtectionManager.shared.isEnabled
         items.append(CustomBottomSheetItem(
-            title: "夜间模式",
-            iconName: "moon.stars",
-            isSwitchOn: isEyeOn,
-            dismissOnTap: false,
+            title: "页内查找",
+            iconName: "text.magnifyingglass",
+            dismissOnTap: true,
             handler: { [weak self] in
-                EyeProtectionManager.shared.toggle(in: self?.view.window)
-            },
-            longPressHandler: { [weak self] in
-                self?.showEyeProtectionLevelPicker()
+                self?.presentFindInPage()
             }
         ))
-
         items.append(CustomBottomSheetItem(
             title: "添加",
             customImage: getAddBookmarkIcon(),
@@ -669,12 +663,17 @@ extension BrowserViewController {
             }
         ))
 
+        let isEyeOn = EyeProtectionManager.shared.isEnabled
         items.append(CustomBottomSheetItem(
-            title: "页内查找",
-            iconName: "text.magnifyingglass",
-            dismissOnTap: true,
+            title: "夜间模式",
+            iconName: "moon.stars",
+            isSwitchOn: isEyeOn,
+            dismissOnTap: false,
             handler: { [weak self] in
-                self?.presentFindInPage()
+                EyeProtectionManager.shared.toggle(in: self?.view.window)
+            },
+            longPressHandler: { [weak self] in
+                self?.showEyeProtectionLevelPicker()
             }
         ))
 
