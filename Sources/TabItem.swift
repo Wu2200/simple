@@ -147,7 +147,7 @@ final class TabItem: NSObject {
     private(set) var isDormantRestoreTab = false
     private var pendingAdBlockLoadToken: UUID?
     private var abandonedBackHistoryCount = 0
-    private var isDestroyed = false
+    private(set) var isDestroyed = false
 
     var isAwaitingAdBlockReadyLoad: Bool {
         pendingAdBlockLoadToken != nil
