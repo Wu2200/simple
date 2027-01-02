@@ -793,8 +793,8 @@ final class CustomPlayerSettings {
         static let autoRotateLandscape = "simple_custom_player_auto_rotate_landscape_v2"
         static let syncProgressBack = "simple_custom_player_sync_progress_back_v1"
         static let forwardBufferDuration = "simple_custom_player_forward_buffer_duration_v1"
-        static let floatingButtonPosX = "simple_custom_player_floating_btn_pos_x_v1"
-        static let floatingButtonPosY = "simple_custom_player_floating_btn_pos_y_v1"
+        static let floatingButtonPosX = "simple_custom_player_floating_btn_pos_x_v2"
+        static let floatingButtonPosY = "simple_custom_player_floating_btn_pos_y_v2"
         static let miniAudioBarPosX = "simple_custom_player_mini_audio_pos_x_v1"
         static let miniAudioBarPosY = "simple_custom_player_mini_audio_pos_y_v1"
     }
@@ -2544,7 +2544,7 @@ enum CustomPlayerScript {
                     var t = e.touches[0];
                     var dx = t.clientX - dragState.startX;
                     var dy = t.clientY - dragState.startY;
-                    if (!dragState.moved && Math.hypot(dx, dy) < 6) return;
+                    if (!dragState.moved && Math.hypot(dx, dy) < 14) return;
                     dragState.moved = true;
                     var vw = window.innerWidth || document.documentElement.clientWidth || 390;
                     var vh = window.innerHeight || document.documentElement.clientHeight || 844;
