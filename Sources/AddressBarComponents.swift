@@ -26,22 +26,274 @@ enum SearchEngine: String, CaseIterable, Codable {
     }
 }
 
+struct CustomSearchEngine: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var urlTemplate: String
+
+    static func isValidTemplate(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("%s") else { return false }
+        let sample = buildSearchURL(template: trimmed, query: "test")
+        guard let url = sample, let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https"), url.host != nil else {
+            return false
+        }
+        return true
+    }
+
+    static func buildSearchURL(template rawTemplate: String, query: String) -> URL? {
+        let template = rawTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard template.contains("%s") else { return nil }
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=#?")
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        let resolved = template.replacingOccurrences(of: "%s", with: encoded)
+        return URL(string: resolved)
+    }
+
+    func searchURL(query: String) -> URL? {
+        Self.buildSearchURL(template: urlTemplate, query: query)
+    }
+}
+
 final class SearchEngineStore {
     static let shared = SearchEngineStore()
     private let key = "browser_selected_search_engine_v1"
-    private init() {}
+    private let customEnginesKey = "browser_custom_search_engines_v1"
+    private let selectedCustomIdKey = "browser_selected_custom_search_engine_id_v1"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
 
     var currentEngine: SearchEngine {
         get {
-            guard let raw = UserDefaults.standard.string(forKey: key),
+            guard let raw = defaults.string(forKey: key),
                   let engine = SearchEngine(rawValue: raw) else {
                 return .google
             }
             return engine
         }
         set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: key)
+            defaults.set(newValue.rawValue, forKey: key)
+            defaults.removeObject(forKey: selectedCustomIdKey)
         }
+    }
+
+    var customEngines: [CustomSearchEngine] {
+        get {
+            guard let data = defaults.data(forKey: customEnginesKey),
+                  let list = try? JSONDecoder().decode([CustomSearchEngine].self, from: data) else {
+                return []
+            }
+            return list
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: customEnginesKey)
+            }
+        }
+    }
+
+    var selectedCustomEngineId: String? {
+        get { defaults.string(forKey: selectedCustomIdKey) }
+        set {
+            if let id = newValue, !id.isEmpty {
+                defaults.set(id, forKey: selectedCustomIdKey)
+            } else {
+                defaults.removeObject(forKey: selectedCustomIdKey)
+            }
+        }
+    }
+
+    var currentCustomEngine: CustomSearchEngine? {
+        guard let selectedId = selectedCustomEngineId else { return nil }
+        return customEngines.first { $0.id == selectedId }
+    }
+
+    var currentEngineDisplayName: String {
+        currentCustomEngine?.name ?? currentEngine.name
+    }
+
+    func selectBuiltIn(_ engine: SearchEngine) {
+        currentEngine = engine
+    }
+
+    func selectCustom(id: String) {
+        guard customEngines.contains(where: { $0.id == id }) else { return }
+        selectedCustomEngineId = id
+    }
+
+    @discardableResult
+    func addCustomEngine(name: String, urlTemplate: String) -> CustomSearchEngine? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTemplate = urlTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, CustomSearchEngine.isValidTemplate(cleanTemplate) else { return nil }
+        let item = CustomSearchEngine(id: UUID().uuidString, name: cleanName, urlTemplate: cleanTemplate)
+        var list = customEngines
+        list.append(item)
+        customEngines = list
+        return item
+    }
+
+    @discardableResult
+    func updateCustomEngine(id: String, name: String, urlTemplate: String) -> Bool {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTemplate = urlTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, CustomSearchEngine.isValidTemplate(cleanTemplate) else { return false }
+        var list = customEngines
+        guard let idx = list.firstIndex(where: { $0.id == id }) else { return false }
+        list[idx].name = cleanName
+        list[idx].urlTemplate = cleanTemplate
+        customEngines = list
+        return true
+    }
+
+    func deleteCustomEngine(id: String) {
+        var list = customEngines
+        list.removeAll { $0.id == id }\n        customEngines = list
+        if selectedCustomEngineId == id {
+            selectedCustomEngineId = nil
+        }
+    }
+
+    func searchURL(query: String) -> URL? {
+        if let custom = currentCustomEngine, let url = custom.searchURL(query: query) {
+            return url
+        }
+        return currentEngine.searchURL(query: query)
+    }
+}
+
+final class CustomSearchEngineManagerViewController: UITableViewController {
+    var onSelectionChanged: (() -> Void)?
+    private var engines: [CustomSearchEngine] = []
+
+    init() {
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "自定义搜索引擎"
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "完成", style: .done, target: self, action: #selector(handleDone))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(handleAdd))
+        reloadData()
+    }
+
+    private func reloadData() {
+        engines = SearchEngineStore.shared.customEngines
+        tableView.reloadData()
+    }
+
+    @objc private func handleDone() {
+        dismiss(animated: true)
+    }
+
+    @objc private func handleAdd() {
+        presentEditor(existing: nil)
+    }
+
+    private func presentEditor(existing: CustomSearchEngine?) {
+        let alert = UIAlertController(
+            title: existing == nil ? "添加搜索引擎" : "编辑搜索引擎",
+            message: "请在 URL 模板中使用 %s 代表搜索关键词，例如：\nhttps://duckduckgo.com/?q=%s",
+            preferredStyle: .alert
+        )
+        alert.addTextField { tf in
+            tf.placeholder = "名称（如 DuckDuckGo）"
+            tf.text = existing?.name
+        }
+        alert.addTextField { tf in
+            tf.placeholder = "https://example.com/search?q=%s"
+            tf.text = existing?.urlTemplate
+            tf.autocapitalizationType = .none
+            tf.autocorrectionType = .no
+            tf.keyboardType = .URL
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            let name = alert.textFields?[0].text ?? ""
+            let template = alert.textFields?[1].text ?? ""
+            let ok: Bool
+            if let existing = existing {
+                ok = SearchEngineStore.shared.updateCustomEngine(id: existing.id, name: name, urlTemplate: template)
+            } else if let added = SearchEngineStore.shared.addCustomEngine(name: name, urlTemplate: template) {
+                SearchEngineStore.shared.selectCustom(id: added.id)
+                ok = true
+            } else {
+                ok = false
+            }
+            if ok {
+                self.reloadData()
+                self.onSelectionChanged?()
+            } else {
+                let err = UIAlertController(title: "格式无效", message: "请填写名称，并确保模板为包含 %s 的有效 http/https 地址。", preferredStyle: .alert)
+                err.addAction(UIAlertAction(title: "好", style: .default))
+                self.present(err, animated: true)
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        return 1
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        return max(1, engines.count)
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        engines.isEmpty ? nil : "点击可设为默认搜索引擎，左滑可编辑或删除。"
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        if engines.isEmpty {
+            cell.textLabel?.text = "暂无自定义搜索引擎，点击右上角 + 添加"
+            cell.textLabel?.textColor = .secondaryLabel
+            cell.selectionStyle = .none
+            return cell
+        }
+        let item = engines[indexPath.row]
+        cell.textLabel?.text = item.name
+        cell.detailTextLabel?.text = item.urlTemplate
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
+        let isSelected = (SearchEngineStore.shared.selectedCustomEngineId == item.id)
+        cell.accessoryType = isSelected ? .checkmark : .none
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.row < engines.count else { return }
+        let item = engines[indexPath.row]
+        SearchEngineStore.shared.selectCustom(id: item.id)
+        reloadData()
+        onSelectionChanged?()
+    }
+
+    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard indexPath.row < engines.count else { return nil }
+        let item = engines[indexPath.row]
+        let delete = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, done in
+            SearchEngineStore.shared.deleteCustomEngine(id: item.id)
+            self?.reloadData()
+            self?.onSelectionChanged?()
+            done(true)
+        }
+        let edit = UIContextualAction(style: .normal, title: "编辑") { [weak self] _, _, done in
+            self?.presentEditor(existing: item)
+            done(true)
+        }
+        edit.backgroundColor = .systemBlue
+        return UISwipeActionsConfiguration(actions: [delete, edit])
     }
 }
 
