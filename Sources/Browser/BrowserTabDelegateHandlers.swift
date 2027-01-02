@@ -396,18 +396,21 @@ extension BrowserViewController {
         }
     }
 
-    func presentDownloadedMedia(item: CustomPlayerMediaItem) {
+    func presentDownloadedMedia(item: CustomPlayerMediaItem, subtitleURL: URL? = nil) {
         if item.isAudioOnly {
             presentCustomAudioPlayer(tab: activeTab, item: item, candidates: [item], presentSheet: true, animateMiniBar: true)
         } else {
-            presentCustomVideoPlayer(tab: activeTab, item: item, candidates: [item])
+            presentCustomVideoPlayer(tab: activeTab, item: item, candidates: [item], initialSubtitleURL: subtitleURL)
         }
     }
 
-    func presentCustomVideoPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem]) {
+    func presentCustomVideoPlayer(tab: TabItem, item: CustomPlayerMediaItem, candidates: [CustomPlayerMediaItem], initialSubtitleURL: URL? = nil) {
         if let existing = activeVideoPlayerVC,
            existing.canReuse(for: tab.id, url: item.url) {
             existing.mergeCandidates(candidates)
+            if let subtitleURL = initialSubtitleURL {
+                existing.loadExternalSubtitle(from: subtitleURL)
+            }
             if let presented = presentedViewController {
                 presented.dismiss(animated: false) {
                     existing.revealForRepeatedOpen()
@@ -433,6 +436,7 @@ extension BrowserViewController {
                 item: item,
                 candidates: candidates,
                 ownerTabID: tab.id,
+                initialSubtitleURL: initialSubtitleURL,
                 cookieHeaderProvider: self.makeCookieHeaderProvider(for: tab)
             )
             let originTabURL = item.isLocalPlaybackURL ? nil : tab.url
