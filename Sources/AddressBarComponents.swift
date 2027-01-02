@@ -152,7 +152,8 @@ final class SearchEngineStore {
 
     func deleteCustomEngine(id: String) {
         var list = customEngines
-        list.removeAll { $0.id == id }\n        customEngines = list
+        list.removeAll { $0.id == id }
+        customEngines = list
         if selectedCustomEngineId == id {
             selectedCustomEngineId = nil
         }
