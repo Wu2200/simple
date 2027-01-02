@@ -2514,6 +2514,48 @@ final class SimpleBrowserTests: XCTestCase {
             didForceAutoRotateFromPortrait: false,
             deviceIsLandscape: true
         ))
+
+        XCTAssertTrue(CustomPlayerOrientationManager.mask(.allButUpsideDown, contains: .portrait))
+        XCTAssertTrue(CustomPlayerOrientationManager.mask(.allButUpsideDown, contains: .landscapeLeft))
+        XCTAssertTrue(CustomPlayerOrientationManager.mask(.allButUpsideDown, contains: .landscapeRight))
+        XCTAssertFalse(CustomPlayerOrientationManager.mask(.allButUpsideDown, contains: .portraitUpsideDown))
+        XCTAssertTrue(CustomPlayerOrientationManager.mask(.landscape, contains: .landscapeLeft))
+        XCTAssertTrue(CustomPlayerOrientationManager.mask(.landscape, contains: .landscapeRight))
+        XCTAssertFalse(CustomPlayerOrientationManager.mask(.landscape, contains: .portrait))
+
+        XCTAssertEqual(CustomPlayerOrientationManager.resolvePreferredLandscapeMask(for: .portrait, allowLandscapeMask: true), .landscape)
+        XCTAssertEqual(CustomPlayerOrientationManager.resolvePreferredLandscapeMask(for: .landscapeRight, allowLandscapeMask: false), .landscapeLeft)
+        XCTAssertEqual(CustomPlayerOrientationManager.resolvePreferredLandscapeMask(for: .landscapeLeft, allowLandscapeMask: false), .landscapeRight)
+
+        XCTAssertEqual(
+            CustomPlayerOrientationManager.resolveRestorePortraitMask(
+                didForceAutoRotateFromPortrait: true,
+                deviceOrientation: .portrait,
+                sceneOrientation: .landscapeRight
+            ),
+            .portrait
+        )
+        XCTAssertNil(
+            CustomPlayerOrientationManager.resolveRestorePortraitMask(
+                didForceAutoRotateFromPortrait: true,
+                deviceOrientation: .portrait,
+                sceneOrientation: .portrait
+            )
+        )
+        XCTAssertNil(
+            CustomPlayerOrientationManager.resolveRestorePortraitMask(
+                didForceAutoRotateFromPortrait: true,
+                deviceOrientation: .landscapeLeft,
+                sceneOrientation: .landscapeRight
+            )
+        )
+        XCTAssertNil(
+            CustomPlayerOrientationManager.resolveRestorePortraitMask(
+                didForceAutoRotateFromPortrait: false,
+                deviceOrientation: .portrait,
+                sceneOrientation: .landscapeRight
+            )
+        )
     }
 
     func testContextMenuAllowsFreeTextSelectionAndExtractsLinkText() {
