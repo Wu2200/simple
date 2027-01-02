@@ -106,6 +106,8 @@ extension BrowserViewController {
         let tab = activeTab
         miniAudioBar.setActiveTabID(tab.id)
         mountWebView(tab.webView)
+        lastSentFloatingButtonBottomInset = -1
+        syncFloatingPlayerButtonInset(force: true)
 
         bindProgressObservation(to: tab.webView)
 
