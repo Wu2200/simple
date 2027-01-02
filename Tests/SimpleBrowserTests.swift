@@ -2767,4 +2767,25 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertTrue(script.contains("filename: filename || ''"))
         XCTAssertTrue(script.contains("if (handleAnchorDownload(el))"))
     }
+
+    func testScriptDataStoreGenerationTracksMutations() {
+        let store = ScriptDataStore.shared
+        let sid = "test_gen_\(UUID().uuidString)"
+        defer { store.clearDataForScript(scriptId: sid) }
+
+        let g0 = store.generation(forScriptId: sid)
+        store.setValue(scriptId: sid, name: "cfg", value: ["enabled": true])
+        let g1 = store.generation(forScriptId: sid)
+        XCTAssertNotEqual(g0, g1)
+
+        store.deleteValue(scriptId: sid, name: "cfg")
+        let g2 = store.generation(forScriptId: sid)
+        XCTAssertNotEqual(g1, g2)
+
+        store.setValue(scriptId: sid, name: "cfg", value: "abc")
+        let g3 = store.generation(forScriptId: sid)
+        store.clearDataForScript(scriptId: sid)
+        let g4 = store.generation(forScriptId: sid)
+        XCTAssertNotEqual(g3, g4)
+    }
 }
