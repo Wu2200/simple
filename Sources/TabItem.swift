@@ -139,6 +139,7 @@ final class TabItem: NSObject {
     var cachedUserScriptCount: Int = 0
     var cachedUserScriptChars: Int = 0
     var installedScriptsSignature: String?
+    var scriptDataRebuildWorkItem: DispatchWorkItem?
     private var homeReturnURL: URL?
     private var homeReturnTitle: String?
     private var wasFailurePageWhenReturnedHome = false
@@ -430,6 +431,13 @@ final class TabItem: NSObject {
 
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(handleScriptDataUpdatedNotification(_:)),
+            name: ScriptDataStore.didUpdateValuesNotification,
+            object: nil
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(handleMemoryWarningNotification),
             name: UIApplication.didReceiveMemoryWarningNotification,
             object: nil
@@ -452,6 +460,8 @@ final class TabItem: NSObject {
         blankRecoveryTimeoutWorkItem?.cancel()
         blankRecoveryTimeoutWorkItem = nil
         blankRecoveryProbeToken = nil
+        scriptDataRebuildWorkItem?.cancel()
+        scriptDataRebuildWorkItem = nil
         NotificationCenter.default.removeObserver(self)
         urlObservation?.invalidate()
         urlObservation = nil
