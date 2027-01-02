@@ -519,3 +519,147 @@ final class UserScriptStore {
         return false
     }
 }
+
+struct UserScriptUpdateResult {
+    let scriptId: String
+    let name: String
+    let currentVersion: String
+    let remoteVersion: String
+    let remoteCode: String
+    let metadata: UserScriptMetadata
+}
+
+struct UserScriptUpdateSummary {
+    let updates: [UserScriptUpdateResult]
+    let checkedCount: Int
+    let skippedNoURLCount: Int
+    let failedCount: Int
+}
+
+enum UserScriptUpdater {
+    static func updateCandidateURL(for script: UserScript) -> URL? {
+        let parsed = UserScriptStore.shared.parseMetadata(from: script.code)
+        let candidates = [
+            script.downloadURL,
+            parsed.downloadURL,
+            script.updateURL,
+            parsed.updateURL
+        ]
+        for raw in candidates {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  let url = URL(string: trimmed),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  url.host != nil else {
+                continue
+            }
+            return url
+        }
+        return nil
+    }
+
+    static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        func numericParts(_ raw: String) -> [Int] {
+            raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+                .split(separator: ".")
+                .map { segment in
+                    let digits = segment.prefix { $0.isNumber }
+                    return Int(digits) ?? 0
+                }
+        }
+        let a = numericParts(lhs)
+        let b = numericParts(rhs)
+        let count = max(a.count, b.count)
+        for idx in 0..<count {
+            let av = idx < a.count ? a[idx] : 0
+            let bv = idx < b.count ? b[idx] : 0
+            if av < bv { return .orderedAscending }
+            if av > bv { return .orderedDescending }
+        }
+        return .orderedSame
+    }
+
+    static func checkForUpdates(
+        scripts: [UserScript],
+        completion: @escaping (UserScriptUpdateSummary) -> Void
+    ) {
+        var checkItems: [(UserScript, URL)] = []
+        var skipped = 0
+        for script in scripts {
+            if let url = updateCandidateURL(for: script) {
+                checkItems.append((script, url))
+            } else {
+                skipped += 1
+            }
+        }
+        guard !checkItems.isEmpty else {
+            DispatchQueue.main.async {
+                completion(UserScriptUpdateSummary(updates: [], checkedCount: 0, skippedNoURLCount: skipped, failedCount: 0))
+            }
+            return
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 25
+        let session = URLSession(configuration: config)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var updates: [UserScriptUpdateResult] = []
+        var failedCount = 0
+
+        for (script, url) in checkItems {
+            group.enter()
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
+            req.setValue(UserAgentStore.shared.getSelectedUA(), forHTTPHeaderField: "User-Agent")
+            session.dataTask(with: req) { data, response, error in
+                defer { group.leave() }
+                guard error == nil,
+                      let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      let data = data,
+                      let remoteCode = String(data: data, encoding: .utf8),
+                      !remoteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    lock.lock()
+                    failedCount += 1
+                    lock.unlock()
+                    return
+                }
+                let parsed = UserScriptStore.shared.parseMetadata(from: remoteCode)
+                let currentVer = (script.version ?? UserScriptStore.shared.parseMetadata(from: script.code).version ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let remoteVer = (parsed.version ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let hasUpdate: Bool
+                if !currentVer.isEmpty && !remoteVer.isEmpty {
+                    hasUpdate = (compareVersions(remoteVer, currentVer) == .orderedDescending)
+                } else {
+                    hasUpdate = (remoteCode.trimmingCharacters(in: .whitespacesAndNewlines) != script.code.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                if hasUpdate {
+                    lock.lock()
+                    updates.append(UserScriptUpdateResult(
+                        scriptId: script.id,
+                        name: script.name,
+                        currentVersion: currentVer.isEmpty ? "未知" : currentVer,
+                        remoteVersion: remoteVer.isEmpty ? "新版" : remoteVer,
+                        remoteCode: remoteCode,
+                        metadata: parsed
+                    ))
+                    lock.unlock()
+                }
+            }.resume()
+        }
+
+        group.notify(queue: .main) {
+            session.finishTasksAndInvalidate()
+            completion(UserScriptUpdateSummary(
+                updates: updates,
+                checkedCount: checkItems.count,
+                skippedNoURLCount: skipped,
+                failedCount: failedCount
+            ))
+        }
+    }
+}
