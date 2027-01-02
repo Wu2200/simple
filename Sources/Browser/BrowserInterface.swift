@@ -683,15 +683,21 @@ extension BrowserViewController {
         }
     }
 
-    func showToastNotice(_ text: String) {
+    func showToastNotice(
+        _ text: String,
+        actionTitle: String? = nil,
+        duration: TimeInterval = 1.8,
+        onAction: (() -> Void)? = nil
+    ) {
         if !Thread.isMainThread {
             DispatchQueue.main.async { [weak self] in
-                self?.showToastNotice(text)
+                self?.showToastNotice(text, actionTitle: actionTitle, duration: duration, onAction: onAction)
             }
             return
         }
         currentToastView?.layer.removeAllAnimations()
         currentToastView?.removeFromSuperview()
+        currentToastAction = nil
 
         let toast = UIView()
         toast.translatesAutoresizingMaskIntoConstraints = false
@@ -716,16 +722,59 @@ extension BrowserViewController {
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         toast.addSubview(label)
 
+        let hasAction = (actionTitle?.isEmpty == false) && (onAction != nil)
+        if hasAction, let title = actionTitle {
+            currentToastAction = onAction
+            label.textAlignment = .left
+
+            let separator = UIView()
+            separator.translatesAutoresizingMaskIntoConstraints = false
+            separator.backgroundColor = UIColor(white: 0.88, alpha: 1.0)
+
+            let actionButton = TouchButton()
+            actionButton.translatesAutoresizingMaskIntoConstraints = false
+            actionButton.setTitle(title, for: .normal)
+            actionButton.setTitleColor(.systemBlue, for: .normal)
+            actionButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+            actionButton.hitTestInsets = UIEdgeInsets(top: -8, left: -10, bottom: -8, right: -12)
+            actionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+            actionButton.setContentHuggingPriority(.required, for: .horizontal)
+            actionButton.addTarget(self, action: #selector(handleToastActionTapped), for: .touchUpInside)
+
+            toast.addSubview(separator)
+            toast.addSubview(actionButton)
+
+            let tapToast = UITapGestureRecognizer(target: self, action: #selector(handleToastActionTapped))
+            toast.addGestureRecognizer(tapToast)
+
+            NSLayoutConstraint.activate([
+                label.topAnchor.constraint(equalTo: toast.topAnchor, constant: 9),
+                label.bottomAnchor.constraint(equalTo: toast.bottomAnchor, constant: -9),
+                label.leadingAnchor.constraint(equalTo: toast.leadingAnchor, constant: 14),
+
+                separator.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 10),
+                separator.centerYAnchor.constraint(equalTo: toast.centerYAnchor),
+                separator.widthAnchor.constraint(equalToConstant: 0.5),
+                separator.heightAnchor.constraint(equalToConstant: 14),
+
+                actionButton.leadingAnchor.constraint(equalTo: separator.trailingAnchor, constant: 10),
+                actionButton.trailingAnchor.constraint(equalTo: toast.trailingAnchor, constant: -14),
+                actionButton.centerYAnchor.constraint(equalTo: toast.centerYAnchor)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                label.topAnchor.constraint(equalTo: toast.topAnchor, constant: 8),
+                label.bottomAnchor.constraint(equalTo: toast.bottomAnchor, constant: -8),
+                label.leadingAnchor.constraint(equalTo: toast.leadingAnchor, constant: 16),
+                label.trailingAnchor.constraint(equalTo: toast.trailingAnchor, constant: -16)
+            ])
+        }
+
         view.addSubview(toast)
         currentToastView = toast
         PerformanceDebugManager.shared.bringOverlayToFront(below: toast)
 
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: toast.topAnchor, constant: 8),
-            label.bottomAnchor.constraint(equalTo: toast.bottomAnchor, constant: -8),
-            label.leadingAnchor.constraint(equalTo: toast.leadingAnchor, constant: 16),
-            label.trailingAnchor.constraint(equalTo: toast.trailingAnchor, constant: -16),
-
             toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             toast.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
             toast.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
@@ -734,11 +783,27 @@ extension BrowserViewController {
 
         toast.alpha = 0
         UIView.animate(withDuration: 0.18) { toast.alpha = 1 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak toast] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.8, duration)) { [weak self, weak toast] in
             guard let toast = toast else { return }
             UIView.animate(withDuration: 0.2, animations: { toast.alpha = 0 }) { _ in
+                if self?.currentToastView === toast {
+                    self?.currentToastView = nil
+                    self?.currentToastAction = nil
+                }
                 toast.removeFromSuperview()
             }
         }
+    }
+
+    @objc func handleToastActionTapped() {
+        let action = currentToastAction
+        currentToastAction = nil
+        if let toast = currentToastView {
+            currentToastView = nil
+            toast.layer.removeAllAnimations()
+            toast.removeFromSuperview()
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        action?()
     }
 }
