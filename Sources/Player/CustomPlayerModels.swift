@@ -105,6 +105,22 @@ struct CustomPlayerMediaItem: Equatable {
         return max(0, end - target)
     }
 
+    static func isSeekTargetBuffered(
+        ranges: [(start: TimeInterval, duration: TimeInterval)],
+        target: TimeInterval,
+        minLeadSeconds: TimeInterval = 0.25
+    ) -> Bool {
+        guard target.isFinite else { return false }
+        let clamped = max(0, target)
+        let lead = max(0, minLeadSeconds)
+        return ranges.contains { entry in
+            guard entry.start.isFinite, entry.duration.isFinite, entry.duration > 0 else { return false }
+            let start = max(0, entry.start)
+            let end = start + entry.duration
+            return clamped >= start && end >= clamped + lead
+        }
+    }
+
     static func isPreviewURL(_ url: URL) -> Bool {
         let host = (url.host ?? "").lowercased()
         if !host.isEmpty {
