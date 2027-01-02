@@ -244,19 +244,23 @@ extension TabItem {
             };
             window.__gm_handleXhrResponse = window.__handleXhrResponse;
 
-            window.__handleXhrError = function(id, errorText) {
+            window.__handleXhrError = function(id, errorText, isTimeout) {
                 var opts = __xhrCallbacks[id];
                 if (!opts) return;
                 delete __xhrCallbacks[id];
                 var res = {
                     status: 0,
                     statusText: errorText,
+                    error: errorText,
                     responseText: errorText,
                     response: null,
-                    responseHeaders: '',
                     readyState: 4
                 };
-                if (opts.onerror) opts.onerror(res);
+                if (isTimeout && typeof opts.ontimeout === 'function') {
+                    opts.ontimeout(res);
+                } else if (typeof opts.onerror === 'function') {
+                    opts.onerror(res);
+                }
             };
             window.__gm_handleXhrError = window.__handleXhrError;
 
@@ -316,10 +320,28 @@ extension TabItem {
                 xhr: function(token, scriptId, opts) {
                     if (token !== __expectedBridgeToken || !opts) {
                         if (opts && opts.onerror) opts.onerror({ status: 0, statusText: 'Unauthorized', responseText: 'Unauthorized', response: null, responseHeaders: '', readyState: 4 });
-                        return;
+                        return { abort: function() {} };
                     }
                     var id = 'xhr_' + Math.random().toString(36).substr(2, 9);
                     __xhrCallbacks[id] = opts;
+                    var aborted = false;
+                    var handle = {
+                        abort: function() {
+                            if (aborted) return;
+                            aborted = true;
+                            var cb = __xhrCallbacks[id];
+                            delete __xhrCallbacks[id];
+                            postGMMessage({
+                                action: 'xhr_abort',
+                                id: id,
+                                scriptId: scriptId,
+                                bridgeToken: token
+                            });
+                            if (cb && typeof cb.onabort === 'function') {
+                                cb.onabort({ status: 0, statusText: 'Aborted', readyState: 4 });
+                            }
+                        }
+                    };
                     if (!postGMMessage({
                         action: 'xhr',
                         id: id,
@@ -330,11 +352,13 @@ extension TabItem {
                         headers: opts.headers || {},
                         data: opts.data || null,
                         responseType: opts.responseType || '',
-                        timeout: opts.timeout || 0
+                        timeout: opts.timeout || 0,
+                        anonymous: !!opts.anonymous
                     })) {
                         delete __xhrCallbacks[id];
                         if (opts.onerror) opts.onerror({ status: 0, statusText: 'Bridge unavailable', responseText: 'Bridge unavailable', response: null, responseHeaders: '', readyState: 4 });
                     }
+                    return handle;
                 }
             };
 
@@ -1144,10 +1168,11 @@ extension TabItem {
                 } : undefined;
                 var GM_xmlhttpRequest = function(opts) {
                     if (bridge) {
-                        bridge.xhr(bridgeToken, scriptId, opts);
+                        return bridge.xhr(bridgeToken, scriptId, opts);
                     } else if (opts && opts.onerror) {
                         opts.onerror({ status: 0, statusText: 'Bridge unavailable', responseText: 'Bridge unavailable', response: null, responseHeaders: '', readyState: 4 });
                     }
+                    return { abort: function() {} };
                 };
                 var GM = {
                     info: GM_info,
