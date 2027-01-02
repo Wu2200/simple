@@ -291,6 +291,14 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
+        let oldSize = view.bounds.size
+        let deviceText = CustomPlayerOrientationManager.describe(deviceOrientation: UIDevice.current.orientation)
+        let sceneText = CustomPlayerOrientationManager.describe(interfaceOrientation: CustomPlayerOrientationManager.currentInterfaceOrientation(for: self))
+        PerformanceDebugManager.shared.recordEvent(
+            category: "rotation",
+            level: "info",
+            message: "浏览器旋转 \(Int(oldSize.width))x\(Int(oldSize.height))->\(Int(size.width))x\(Int(size.height)) (scene=\(sceneText), device=\(deviceText), videoFS=\(activeVideoPlayerVC?.isPlayerFullscreen == true))"
+        )
         dismissCalloutMenu()
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self else { return }
