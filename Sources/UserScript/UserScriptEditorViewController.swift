@@ -7,9 +7,12 @@ final class UserScriptEditorViewController: UIViewController, UITextViewDelegate
     let nameField = UITextField()
     let matchField = UITextView()
     private let matchPlaceholderLabel = UILabel()
+    private let codeHeaderLabel = UILabel()
+    let overwriteClipboardButton = TouchButton()
     let textView = UITextView()
     private var isMatchAutoSyncedFromCode = false
     private var draftExcludedHosts: [String] = []
+    private var overwriteFeedbackWorkItem: DispatchWorkItem?
 
     init(script: UserScript?) {
         self.script = script
@@ -83,6 +86,15 @@ final class UserScriptEditorViewController: UIViewController, UITextViewDelegate
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
         textView.delegate = self
 
+        codeHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
+        codeHeaderLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        codeHeaderLabel.textColor = .secondaryLabel
+        codeHeaderLabel.text = "脚本代码"
+
+        overwriteClipboardButton.translatesAutoresizingMaskIntoConstraints = false
+        configureOverwriteButton(isSuccessState: false)
+        overwriteClipboardButton.addTarget(self, action: #selector(handleOverwriteFromClipboard), for: .touchUpInside)
+
         if let currentScript = script {
             nameField.text = currentScript.name
             textView.text = currentScript.code
@@ -112,9 +124,12 @@ final class UserScriptEditorViewController: UIViewController, UITextViewDelegate
             isMatchAutoSyncedFromCode = false
         }
         updateMatchPlaceholderVisibility()
+        updateCodeHeaderLabel()
 
         view.addSubview(nameField)
         view.addSubview(matchField)
+        view.addSubview(codeHeaderLabel)
+        view.addSubview(overwriteClipboardButton)
         view.addSubview(textView)
 
         NSLayoutConstraint.activate([
@@ -132,11 +147,109 @@ final class UserScriptEditorViewController: UIViewController, UITextViewDelegate
             matchPlaceholderLabel.leadingAnchor.constraint(equalTo: matchField.frameLayoutGuide.leadingAnchor, constant: 15),
             matchPlaceholderLabel.trailingAnchor.constraint(equalTo: matchField.frameLayoutGuide.trailingAnchor, constant: -15),
 
-            textView.topAnchor.constraint(equalTo: matchField.bottomAnchor, constant: 12),
+            overwriteClipboardButton.topAnchor.constraint(equalTo: matchField.bottomAnchor, constant: 10),
+            overwriteClipboardButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            overwriteClipboardButton.heightAnchor.constraint(equalToConstant: 30),
+
+            codeHeaderLabel.centerYAnchor.constraint(equalTo: overwriteClipboardButton.centerYAnchor),
+            codeHeaderLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            codeHeaderLabel.trailingAnchor.constraint(lessThanOrEqualTo: overwriteClipboardButton.leadingAnchor, constant: -10),
+
+            textView.topAnchor.constraint(equalTo: overwriteClipboardButton.bottomAnchor, constant: 8),
             textView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             textView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             textView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12)
         ])
+    }
+
+    private func configureOverwriteButton(isSuccessState: Bool) {
+        var config = UIButton.Configuration.filled()
+        config.cornerStyle = .capsule
+        config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 11, bottom: 5, trailing: 11)
+        config.imagePadding = 5
+        if isSuccessState {
+            config.title = "已覆盖"
+            config.image = UIImage(
+                systemName: "checkmark",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+            )
+            config.baseBackgroundColor = UIColor.systemGreen.withAlphaComponent(0.16)
+            config.baseForegroundColor = .systemGreen
+        } else {
+            config.title = "从粘贴板覆盖"
+            config.image = UIImage(
+                systemName: "doc.on.clipboard",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+            )
+            config.baseBackgroundColor = .tertiarySystemFill
+            config.baseForegroundColor = .label
+        }
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var outgoing = incoming
+            outgoing.font = .systemFont(ofSize: 12.5, weight: .medium)
+            return outgoing
+        }
+        overwriteClipboardButton.configuration = config
+    }
+
+    private func updateCodeHeaderLabel() {
+        let code = textView.text ?? ""
+        let trimmedCount = code.trimmingCharacters(in: .whitespacesAndNewlines).count
+        if trimmedCount == 0 {
+            codeHeaderLabel.text = "脚本代码"
+            return
+        }
+        let byteCount = code.utf8.count
+        if byteCount >= 1024 {
+            let kb = Double(byteCount) / 1024.0
+            codeHeaderLabel.text = String(format: "脚本代码 · %.1f KB", kb)
+        } else {
+            codeHeaderLabel.text = "脚本代码 · \(code.count) 字"
+        }
+    }
+
+    @discardableResult
+    func applyCodeFromClipboard(_ content: String) -> Bool {
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        textView.resignFirstResponder()
+        textView.text = content
+        textView.selectedRange = NSRange(location: 0, length: 0)
+        textView.setContentOffset(.zero, animated: false)
+        textViewDidChange(textView)
+
+        if (nameField.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            let parsed = UserScriptStore.shared.parseMetadata(from: content)
+            if !parsed.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                nameField.text = parsed.name
+            }
+        }
+        return true
+    }
+
+    @objc private func handleOverwriteFromClipboard() {
+        guard let clipboard = UIPasteboard.general.string,
+              applyCodeFromClipboard(clipboard) else {
+            let alert = UIAlertController(
+                title: "粘贴板为空",
+                message: "请先复制新的脚本代码，再点击「从粘贴板覆盖」。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "好", style: .default))
+            present(alert, animated: true)
+            return
+        }
+
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        overwriteFeedbackWorkItem?.cancel()
+        configureOverwriteButton(isSuccessState: true)
+
+        let resetWorkItem = DispatchWorkItem { [weak self] in
+            self?.configureOverwriteButton(isSuccessState: false)
+        }
+        overwriteFeedbackWorkItem = resetWorkItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: resetWorkItem)
     }
 
     private static func splitMatchTokens(_ raw: String) -> [String] {
@@ -234,6 +347,7 @@ final class UserScriptEditorViewController: UIViewController, UITextViewDelegate
                 isMatchAutoSyncedFromCode = false
             }
             updateMatchPlaceholderVisibility()
+            updateCodeHeaderLabel()
         }
     }
 
