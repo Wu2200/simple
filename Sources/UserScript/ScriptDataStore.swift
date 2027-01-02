@@ -2,10 +2,13 @@ import Foundation
 
 final class ScriptDataStore {
     static let shared = ScriptDataStore()
+    static let didUpdateValuesNotification = NSNotification.Name("ScriptDataStoreDidUpdateValuesNotification")
 
     private let lock = NSLock()
     private let storageURL: URL
     private var storage: [String: [String: Any]] = [:]
+    private var globalGeneration: Int = 0
+    private var generationByScriptId: [String: Int] = [:]
 
     private init() {
         let fm = FileManager.default
@@ -103,6 +106,30 @@ final class ScriptDataStore {
         try? data.write(to: storageURL, options: .atomic)
     }
 
+    private func notifyValuesUpdated(scriptId: String?) {
+        let userInfo: [AnyHashable: Any]? = scriptId.map { ["scriptId": $0] }
+        let post = {
+            NotificationCenter.default.post(
+                name: Self.didUpdateValuesNotification,
+                object: nil,
+                userInfo: userInfo
+            )
+        }
+        if Thread.isMainThread {
+            post()
+        } else {
+            DispatchQueue.main.async(execute: post)
+        }
+    }
+
+    func generation(forScriptId scriptId: String) -> Int {
+        lock.lock()
+        let gen = generationByScriptId[scriptId] ?? 0
+        let global = globalGeneration
+        lock.unlock()
+        return global &+ gen
+    }
+
     func getValue(scriptId: String, name: String) -> Any? {
         lock.lock()
         let val = storage[scriptId]?[name]
@@ -116,36 +143,59 @@ final class ScriptDataStore {
         var dict = storage[scriptId] ?? [:]
         dict[name] = safeVal
         storage[scriptId] = dict
+        generationByScriptId[scriptId, default: 0] &+= 1
         persistLocked()
         lock.unlock()
+        notifyValuesUpdated(scriptId: scriptId)
     }
 
     func deleteValue(scriptId: String, name: String) {
+        var didChange = false
         lock.lock()
-        if var dict = storage[scriptId] {
-            dict.removeValue(forKey: name)
+        if var dict = storage[scriptId], dict.removeValue(forKey: name) != nil {
             if dict.isEmpty {
                 storage.removeValue(forKey: scriptId)
             } else {
                 storage[scriptId] = dict
             }
+            generationByScriptId[scriptId, default: 0] &+= 1
             persistLocked()
+            didChange = true
         }
         lock.unlock()
+        if didChange {
+            notifyValuesUpdated(scriptId: scriptId)
+        }
     }
 
     func clearDataForScript(scriptId: String) {
+        var didChange = false
         lock.lock()
-        storage.removeValue(forKey: scriptId)
-        persistLocked()
+        if storage.removeValue(forKey: scriptId) != nil {
+            generationByScriptId[scriptId, default: 0] &+= 1
+            persistLocked()
+            didChange = true
+        }
         lock.unlock()
+        if didChange {
+            notifyValuesUpdated(scriptId: scriptId)
+        }
     }
 
     func clearAllScriptData() {
+        var didChange = false
         lock.lock()
-        storage.removeAll()
-        persistLocked()
+        if !storage.isEmpty {
+            storage.removeAll()
+            globalGeneration &+= 1
+            generationByScriptId.removeAll()
+            persistLocked()
+            didChange = true
+        }
         lock.unlock()
+        if didChange {
+            notifyValuesUpdated(scriptId: nil)
+        }
     }
 
     func getAllValuesJSON(scriptId: String) -> String {
