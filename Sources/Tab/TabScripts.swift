@@ -352,21 +352,23 @@ extension TabItem {
         """
     }
 
-    private static let coreDownloadScriptSource = """
+    static let coreDownloadScriptSource = """
     (function() {
         if (window.__simple_download_hooked__) return;
         window.__simple_download_hooked__ = true;
 
         function sendBlobData(url, filename) {
-            if (!url) return;
+            if (!url) return false;
             if (url.startsWith('data:')) {
                 try {
                     window.webkit.messageHandlers.DownloadBridge.postMessage({
                         filename: filename || 'file',
                         dataUrl: url
                     });
-                } catch(e) {}
-                return;
+                    return true;
+                } catch(e) {
+                    return false;
+                }
             }
             if (url.startsWith('blob:')) {
                 fetch(url).then(function(res) {
@@ -383,43 +385,70 @@ extension TabItem {
                     };
                     reader.readAsDataURL(blob);
                 }).catch(function(err) {});
-                return;
+                return true;
             }
+            return false;
+        }
+
+        function sendRemoteDownload(url, filename) {
+            if (!url || !/^https?:\\/\\//i.test(url)) return false;
+            try {
+                window.webkit.messageHandlers.DownloadBridge.postMessage({
+                    url: url,
+                    filename: filename || ''
+                });
+                return true;
+            } catch(e) {
+                return false;
+            }
+        }
+
+        function handleAnchorDownload(anchor) {
+            if (!anchor) return false;
+            var rawHref = anchor.getAttribute('href') || '';
+            var href = anchor.href || rawHref;
+            var lowerHref = (href || '').toLowerCase();
+            var dl = anchor.getAttribute('download');
+            if (lowerHref.startsWith('blob:') || lowerHref.startsWith('data:')) {
+                return sendBlobData(href, dl || anchor.download || 'downloaded_file');
+            }
+            if (dl !== null && /^https?:\\/\\//i.test(href)) {
+                return sendRemoteDownload(href, dl || anchor.download || '');
+            }
+            return false;
         }
 
         var origClick = HTMLAnchorElement.prototype.click;
         HTMLAnchorElement.prototype.click = function() {
-            var href = this.href || '';
-            var dl = this.getAttribute('download');
-            if (dl !== null || href.startsWith('blob:') || href.startsWith('data:')) {
-                var name = dl || this.download || 'downloaded_file';
-                sendBlobData(href, name);
+            if (handleAnchorDownload(this)) {
                 return;
             }
             return origClick.apply(this, arguments);
         };
 
         document.addEventListener('click', function(e) {
+            if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (typeof e.button === 'number' && e.button !== 0)) {
+                return;
+            }
             var el = e.target;
             while (el && el.tagName !== 'A') {
                 el = el.parentElement;
             }
             if (!el) return;
-            var href = el.href || el.getAttribute('href') || '';
-            var dl = el.getAttribute('download');
-            if (dl !== null || href.startsWith('blob:') || href.startsWith('data:')) {
+            if (handleAnchorDownload(el)) {
                 e.preventDefault();
                 e.stopPropagation();
-                var name = dl || el.download || 'downloaded_file';
-                sendBlobData(href, name);
             }
         }, true);
 
         var origOpen = window.open;
         window.open = function(url) {
-            if (typeof url === 'string' && (url.startsWith('blob:') || url.startsWith('data:'))) {
-                sendBlobData(url, 'downloaded_file');
-                return null;
+            if (typeof url === 'string') {
+                var lower = url.toLowerCase();
+                if (lower.startsWith('blob:') || lower.startsWith('data:')) {
+                    sendBlobData(url, 'downloaded_file');
+                    return null;
+                }
             }
             return origOpen.apply(this, arguments);
         };
