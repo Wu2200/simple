@@ -1,4 +1,5 @@
 import XCTest
+import CoreImage
 import CryptoKit
 import UIKit
 import WebKit
@@ -2969,5 +2970,45 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/folder", isDir: true)), .other)
         XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/v", hlsAudioOnly: false)), .video)
         XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/a", hlsAudioOnly: true)), .audio)
+    }
+
+    func testExpandedAddressBarHeightCapsAtSixLines() {
+        let lineHeight: CGFloat = 17.5
+        let maxExpected = ceil(lineHeight * 6) + 14 + 8
+        XCTAssertEqual(
+            BrowserViewController.expandedAddressBarHeight(fittedTextHeight: 32, lineHeight: lineHeight),
+            76
+        )
+        XCTAssertEqual(
+            BrowserViewController.expandedAddressBarHeight(fittedTextHeight: 84, lineHeight: lineHeight),
+            92
+        )
+        XCTAssertEqual(
+            BrowserViewController.expandedAddressBarHeight(fittedTextHeight: 320, lineHeight: lineHeight),
+            maxExpected
+        )
+    }
+
+    func testQRScannerDecodesGeneratedQRCodeFromImage() {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else {
+            XCTFail("CIQRCodeGenerator unavailable")
+            return
+        }
+        filter.setValue(Data("https://example.com/qr-test".utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
+              let cgImage = CIContext().createCGImage(output, from: output.extent) else {
+            XCTFail("Failed to render QR code image")
+            return
+        }
+        let qrImage = UIImage(cgImage: cgImage)
+        XCTAssertEqual(QRScannerViewController.decodeQRCodes(from: qrImage), ["https://example.com/qr-test"])
+
+        let blankRenderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64))
+        let blankImage = blankRenderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+        XCTAssertTrue(QRScannerViewController.decodeQRCodes(from: blankImage).isEmpty)
     }
 }
