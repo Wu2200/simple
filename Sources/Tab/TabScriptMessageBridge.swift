@@ -72,10 +72,32 @@ extension TabItem: WKScriptMessageHandler {
         }
 
         if message.name == "DownloadBridge",
-           let body = message.body as? [String: Any],
-           let dataUrl = body["dataUrl"] as? String {
-            let filename = (body["filename"] as? String) ?? "downloaded_file"
-            handleBlobDataURL(dataUrl, filename: filename)
+           let body = message.body as? [String: Any] {
+            if let dataUrl = body["dataUrl"] as? String {
+                let filename = (body["filename"] as? String) ?? "downloaded_file"
+                handleBlobDataURL(dataUrl, filename: filename)
+            } else if let urlStr = body["url"] as? String,
+                      let targetURL = URL(string: urlStr),
+                      let scheme = targetURL.scheme?.lowercased(),
+                      (scheme == "http" || scheme == "https"),
+                      targetURL.host != nil {
+                let rawFilename = (body["filename"] as? String) ?? ""
+                let normalized = rawFilename
+                    .replacingOccurrences(of: "\\", with: "/")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let lastComponent = (normalized as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+                let preferredFilename = (lastComponent.isEmpty || lastComponent == "." || lastComponent == "..") ? nil : lastComponent
+
+                var request = URLRequest(url: targetURL)
+                if let referer = webView.url?.absoluteString,
+                   !referer.isEmpty,
+                   referer != "about:blank" {
+                    request.setValue(referer, forHTTPHeaderField: "Referer")
+                }
+                webView.startDownload(using: request) { download in
+                    DownloadCoordinator.shared.attachDownload(download, preferredFilename: preferredFilename)
+                }
+            }
             return
         }
 
