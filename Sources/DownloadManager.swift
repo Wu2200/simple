@@ -2,6 +2,7 @@ import UIKit
 import WebKit
 
 private var downloadTaskIDKey: UInt8 = 0
+private var downloadPreferredFilenameKey: UInt8 = 0
 
 extension WKDownload {
     var associatedTaskID: String? {
@@ -10,6 +11,15 @@ extension WKDownload {
         }
         set {
             objc_setAssociatedObject(self, &downloadTaskIDKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
+    }
+
+    var preferredFilename: String? {
+        get {
+            objc_getAssociatedObject(self, &downloadPreferredFilenameKey) as? String
+        }
+        set {
+            objc_setAssociatedObject(self, &downloadPreferredFilenameKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
     }
 }
@@ -507,8 +517,12 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
         }
     }
 
-    func attachDownload(_ download: WKDownload) {
+    func attachDownload(_ download: WKDownload, preferredFilename: String? = nil) {
         let downloadID = ObjectIdentifier(download)
+        if let preferredFilename = preferredFilename?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !preferredFilename.isEmpty {
+            download.preferredFilename = preferredFilename
+        }
         pendingWKDownloads[downloadID] = download
         download.delegate = self
     }
@@ -519,7 +533,9 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
         suggestedFilename: String,
         completionHandler: @escaping (URL?) -> Void
     ) {
-        let filename = suggestedFilename.isEmpty ? "download_\(Int(Date().timeIntervalSince1970))" : suggestedFilename
+        let preferred = download.preferredFilename?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chosenRaw = (preferred?.isEmpty == false) ? preferred! : suggestedFilename
+        let filename = chosenRaw.isEmpty ? "download_\(Int(Date().timeIntervalSince1970))" : chosenRaw
         let host = response.url?.host ?? response.url?.absoluteString ?? "未知来源"
         let downloadID = ObjectIdentifier(download)
 
