@@ -108,6 +108,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, UIText
     var isShowingLongPressMenu = false
     weak var activeCalloutOverlay: UIView?
     weak var currentToastView: UIView?
+    var currentToastAction: (() -> Void)?
     var activeVideoPlayerVC: CustomVideoPlayerViewController?
 
     var gentleToolbarIconColor: UIColor {
