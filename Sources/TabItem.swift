@@ -140,6 +140,7 @@ final class TabItem: NSObject {
     var cachedUserScriptChars: Int = 0
     var installedScriptsSignature: String?
     var scriptDataRebuildWorkItem: DispatchWorkItem?
+    var activeGMXHRTasks: [String: URLSessionDataTask] = [:]
     private var homeReturnURL: URL?
     private var homeReturnTitle: String?
     private var wasFailurePageWhenReturnedHome = false
@@ -285,6 +286,9 @@ final class TabItem: NSObject {
         safeWebView.uiDelegate = self
         safeWebView.allowsLinkPreview = false
         safeWebView.allowsBackForwardNavigationGestures = false
+        if #available(iOS 16.0, *) {
+            safeWebView.isFindInteractionEnabled = true
+        }
         safeWebView.scrollView.keyboardDismissMode = .onDrag
         safeWebView.scrollView.contentInsetAdjustmentBehavior = .never
         safeWebView.backgroundColor = .white
@@ -352,6 +356,10 @@ final class TabItem: NSObject {
         reloadCoverView.removeFromSuperview()
 
         AdBlockManager.shared.detach(from: oldWebView)
+        for (_, task) in activeGMXHRTasks {
+            task.cancel()
+        }
+        activeGMXHRTasks.removeAll()
         if let safeOld = oldWebView as? SafeDropWebView {
             safeOld.onDropNotice = nil
         }
@@ -462,6 +470,10 @@ final class TabItem: NSObject {
         blankRecoveryProbeToken = nil
         scriptDataRebuildWorkItem?.cancel()
         scriptDataRebuildWorkItem = nil
+        for (_, task) in activeGMXHRTasks {
+            task.cancel()
+        }
+        activeGMXHRTasks.removeAll()
         NotificationCenter.default.removeObserver(self)
         urlObservation?.invalidate()
         urlObservation = nil
