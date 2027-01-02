@@ -3,6 +3,7 @@ import AVKit
 import MediaPlayer
 import Network
 import UIKit
+import UniformTypeIdentifiers
 
 private final class PlayerRenderView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -149,11 +150,20 @@ private final class VideoPlayerPassThroughView: UIView {
     }
 }
 
-final class CustomVideoPlayerViewController: UIViewController, UIGestureRecognizerDelegate, AVPictureInPictureControllerDelegate {
+final class CustomVideoPlayerViewController: UIViewController, UIGestureRecognizerDelegate, AVPictureInPictureControllerDelegate, UIDocumentPickerDelegate {
     private let backdropView = UIView()
     private let videoShadowView = UIView()
     private let videoCardView = UIView()
     private let renderView = PlayerRenderView()
+    private let subtitleContainerView = UIView()
+    private let subtitleLabel = UILabel()
+    private var subtitleBottomConstraint: NSLayoutConstraint?
+    private var subtitleCues: [SubtitleCue] = []
+    private var loadedSubtitleURL: URL?
+    private var loadedSubtitleName: String?
+    private var subtitleOffsetSeconds: TimeInterval = 0
+    private var lastDisplayedSubtitleText: String?
+    private var pendingInitialSubtitleURL: URL?
     private let controlsView = CustomPlayerControlsView()
     private let volumeView = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
 
@@ -341,9 +351,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         item: CustomPlayerMediaItem,
         candidates: [CustomPlayerMediaItem] = [],
         ownerTabID: UUID = UUID(),
+        initialSubtitleURL: URL? = nil,
         cookieHeaderProvider: ((URL, @escaping (String?) -> Void) -> Void)? = nil
     ) {
         self.ownerTabID = ownerTabID
+        self.pendingInitialSubtitleURL = initialSubtitleURL
         if candidates.isEmpty {
             self.candidates = [item]
             self.currentIndex = 0
@@ -400,6 +412,11 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         controlsView.applyLayoutMode(isFullscreen: false)
         controlsView.setControlsVisible(true, animated: false)
         rebuildMenus()
+
+        if let initialSubtitle = pendingInitialSubtitleURL {
+            pendingInitialSubtitleURL = nil
+            loadExternalSubtitle(from: initialSubtitle, showHUD: false)
+        }
 
         loadCurrentItem()
     }
@@ -593,6 +610,25 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
         renderView.playerLayer.videoGravity = .resizeAspect
         videoCardView.addSubview(renderView)
 
+        subtitleContainerView.translatesAutoresizingMaskIntoConstraints = false
+        subtitleContainerView.backgroundColor = UIColor.black.withAlphaComponent(0.56)
+        subtitleContainerView.layer.cornerRadius = 8
+        subtitleContainerView.layer.cornerCurve = .continuous
+        subtitleContainerView.isUserInteractionEnabled = false
+        subtitleContainerView.isHidden = true
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.textColor = .white
+        subtitleLabel.textAlignment = .center
+        subtitleLabel.numberOfLines = 0
+        subtitleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        subtitleLabel.layer.shadowColor = UIColor.black.cgColor
+        subtitleLabel.layer.shadowOpacity = 0.85
+        subtitleLabel.layer.shadowRadius = 2.5
+        subtitleLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+        subtitleContainerView.addSubview(subtitleLabel)
+        videoCardView.addSubview(subtitleContainerView)
+
         controlsView.translatesAutoresizingMaskIntoConstraints = false
         videoCardView.addSubview(controlsView)
 
@@ -613,6 +649,9 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             videoShadowView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ]
 
+        let subBottom = subtitleContainerView.bottomAnchor.constraint(equalTo: videoCardView.bottomAnchor, constant: -14)
+        subtitleBottomConstraint = subBottom
+
         NSLayoutConstraint.activate([
             backdropView.topAnchor.constraint(equalTo: view.topAnchor),
             backdropView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -628,6 +667,16 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             renderView.leadingAnchor.constraint(equalTo: videoCardView.leadingAnchor),
             renderView.trailingAnchor.constraint(equalTo: videoCardView.trailingAnchor),
             renderView.bottomAnchor.constraint(equalTo: videoCardView.bottomAnchor),
+
+            subtitleLabel.topAnchor.constraint(equalTo: subtitleContainerView.topAnchor, constant: 4),
+            subtitleLabel.bottomAnchor.constraint(equalTo: subtitleContainerView.bottomAnchor, constant: -4),
+            subtitleLabel.leadingAnchor.constraint(equalTo: subtitleContainerView.leadingAnchor, constant: 10),
+            subtitleLabel.trailingAnchor.constraint(equalTo: subtitleContainerView.trailingAnchor, constant: -10),
+
+            subtitleContainerView.centerXAnchor.constraint(equalTo: videoCardView.centerXAnchor),
+            subtitleContainerView.leadingAnchor.constraint(greaterThanOrEqualTo: videoCardView.leadingAnchor, constant: 16),
+            subtitleContainerView.trailingAnchor.constraint(lessThanOrEqualTo: videoCardView.trailingAnchor, constant: -16),
+            subBottom,
 
             controlsView.topAnchor.constraint(equalTo: videoCardView.topAnchor),
             controlsView.leadingAnchor.constraint(equalTo: videoCardView.leadingAnchor),
@@ -723,6 +772,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.backdropView.backgroundColor = fullscreen ? .black : .clear
             self.controlsView.hideFloatingSeek(after: 0, animated: false)
             self.controlsView.applyLayoutMode(isFullscreen: fullscreen, forceVisible: fullscreen)
+            self.updateSubtitleLayout()
             self.view.layoutIfNeeded()
             self.updateVideoShadowPath()
         }
@@ -786,6 +836,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             if visible {
                 self.syncVisiblePlaybackTimeUI(force: true)
             }
+            self.updateSubtitleLayout()
             self.updateNetworkSpeedSamplingState()
         }
         controlsView.onTogglePlay = { [weak self] in
@@ -2113,8 +2164,165 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             }
 
             self.currentTime = sec
+            self.updateSubtitleDisplay(at: sec)
             self.syncVisiblePlaybackTimeUI()
         }
+    }
+
+    // MARK: - External Subtitles
+
+    func loadExternalSubtitle(from url: URL, showHUD: Bool = true) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            let cues = try CustomPlayerSubtitleParser.loadSubtitleFile(at: url)
+            guard !cues.isEmpty else {
+                if showHUD {
+                    controlsView.showHUD(iconName: "captions.bubble", text: "字幕文件为空或格式不支持", progress: nil, autoHideAfter: 1.5)
+                }
+                return
+            }
+            subtitleCues = cues
+            loadedSubtitleURL = url
+            loadedSubtitleName = url.lastPathComponent
+            subtitleOffsetSeconds = 0
+            lastDisplayedSubtitleText = nil
+            updateSubtitleLayout()
+            updateSubtitleDisplay(at: pendingSeekTarget ?? currentTime)
+            if isViewLoaded {
+                rebuildMoreMenu()
+            }
+            if showHUD {
+                controlsView.showHUD(
+                    iconName: "captions.bubble.fill",
+                    text: "已加载字幕 \(url.lastPathComponent)",
+                    progress: nil,
+                    autoHideAfter: 1.4
+                )
+            }
+        } catch {
+            if showHUD {
+                controlsView.showHUD(iconName: "exclamationmark.triangle", text: "字幕读取失败", progress: nil, autoHideAfter: 1.5)
+            }
+        }
+    }
+
+    func clearExternalSubtitle() {
+        subtitleCues = []
+        loadedSubtitleURL = nil
+        loadedSubtitleName = nil
+        subtitleOffsetSeconds = 0
+        lastDisplayedSubtitleText = nil
+        subtitleContainerView.isHidden = true
+        subtitleLabel.text = nil
+        rebuildMoreMenu()
+        controlsView.showHUD(iconName: "captions.bubble", text: "已关闭外挂字幕", progress: nil, autoHideAfter: 1.1)
+    }
+
+    private func updateSubtitleLayout() {
+        subtitleLabel.font = .systemFont(ofSize: isFullscreen ? 18 : 11.5, weight: .semibold)
+        let offset: CGFloat
+        if isFullscreen {
+            offset = controlsView.areControlsVisible ? -96 : -28
+        } else {
+            offset = controlsView.areControlsVisible ? -42 : -10
+        }
+        subtitleBottomConstraint?.constant = offset
+    }
+
+    private func updateSubtitleDisplay(at playbackTime: TimeInterval) {
+        guard !subtitleCues.isEmpty else {
+            if !subtitleContainerView.isHidden {
+                subtitleContainerView.isHidden = true
+                lastDisplayedSubtitleText = nil
+            }
+            return
+        }
+        let nextText = CustomPlayerSubtitleParser.activeText(
+            in: subtitleCues,
+            at: playbackTime,
+            offset: subtitleOffsetSeconds
+        )
+        guard nextText != lastDisplayedSubtitleText else { return }
+        lastDisplayedSubtitleText = nextText
+        if let text = nextText, !text.isEmpty {
+            subtitleLabel.text = text
+            subtitleContainerView.isHidden = false
+        } else {
+            subtitleLabel.text = nil
+            subtitleContainerView.isHidden = true
+        }
+    }
+
+    private func presentDownloadSubtitlePicker() {
+        let rootDir = DownloadCoordinator.getDownloadsDirectory()
+        let candidates = CustomPlayerSubtitleParser.rankedSubtitles(for: currentItem.title, in: rootDir)
+        guard !candidates.isEmpty else {
+            let alert = UIAlertController(
+                title: "未找到字幕文件",
+                message: "下载目录中暂无 .srt / .vtt / .ass / .ssa 文件，可先下载字幕或从“文件 App”选择。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "从文件 App 选择", style: .default) { [weak self] _ in
+                self?.presentDocumentSubtitlePicker()
+            })
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            present(alert, animated: true)
+            return
+        }
+
+        let sheet = UIAlertController(title: "选择外挂字幕", message: nil, preferredStyle: .actionSheet)
+        for subURL in candidates.prefix(20) {
+            let isCurrent = (loadedSubtitleURL == subURL)
+            let label = isCurrent ? "\(subURL.lastPathComponent) ✓" : subURL.lastPathComponent
+            sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
+                self?.loadExternalSubtitle(from: subURL)
+                self?.scheduleAutoHide()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "从文件 App 选择…", style: .default) { [weak self] _ in
+            self?.presentDocumentSubtitlePicker()
+        })
+        if loadedSubtitleURL != nil {
+            sheet.addAction(UIAlertAction(title: "关闭字幕", style: .destructive) { [weak self] _ in
+                self?.clearExternalSubtitle()
+                self?.scheduleAutoHide()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+            self?.scheduleAutoHide()
+        })
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = controlsView.moreButton
+            popover.sourceRect = controlsView.moreButton.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    private func presentDocumentSubtitlePicker() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .text, .plainText], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        picker.overrideUserInterfaceStyle = .dark
+        present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        if !CustomPlayerSubtitleParser.isSubtitleFile(url: url) {
+            controlsView.showHUD(iconName: "exclamationmark.triangle", text: "请选择 .srt / .vtt / .ass / .ssa", progress: nil, autoHideAfter: 1.5)
+            return
+        }
+        loadExternalSubtitle(from: url)
+        scheduleAutoHide()
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        scheduleAutoHide()
     }
 
     @discardableResult
@@ -2632,6 +2840,53 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 })
             }
         }
+
+        let subOffsetLabel = String(format: "%+.1fs", subtitleOffsetSeconds)
+        var subtitleActions: [UIMenuElement] = [
+            UIAction(
+                title: "从下载管理选择",
+                image: UIImage(systemName: "arrow.down.circle")
+            ) { [weak self] _ in
+                self?.cancelAutoHide()
+                self?.presentDownloadSubtitlePicker()
+            },
+            UIAction(
+                title: "从文件 App 选择",
+                image: UIImage(systemName: "folder")
+            ) { [weak self] _ in
+                self?.cancelAutoHide()
+                self?.presentDocumentSubtitlePicker()
+            }
+        ]
+        if loadedSubtitleURL != nil {
+            let offsets: [TimeInterval] = [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]
+            let offsetChildren = offsets.map { delta -> UIAction in
+                let title = delta == 0 ? "重置 (0.0s)" : String(format: "%+.1fs", delta)
+                return UIAction(
+                    title: title,
+                    state: abs(subtitleOffsetSeconds - delta) < 0.01 ? .on : .off
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.subtitleOffsetSeconds = delta
+                    self.lastDisplayedSubtitleText = nil
+                    self.updateSubtitleDisplay(at: self.pendingSeekTarget ?? self.currentTime)
+                    self.rebuildMoreMenu()
+                    self.controlsView.showHUD(iconName: "timer", text: "字幕偏移 \(String(format: "%+.1fs", delta))", progress: nil, autoHideAfter: 1.1)
+                    self.scheduleAutoHide()
+                }
+            }
+            subtitleActions.append(UIMenu(title: "时间偏移（\(subOffsetLabel)）", image: UIImage(systemName: "clock"), children: offsetChildren))
+            subtitleActions.append(UIAction(title: "关闭字幕", image: UIImage(systemName: "xmark.circle"), attributes: .destructive) { [weak self] _ in
+                self?.clearExternalSubtitle()
+                self?.scheduleAutoHide()
+            })
+        }
+        let subtitleTitle = loadedSubtitleName.map { "字幕（\($0)）" } ?? "外挂字幕"
+        elements.append(UIMenu(
+            title: subtitleTitle,
+            image: UIImage(systemName: loadedSubtitleURL != nil ? "captions.bubble.fill" : "captions.bubble"),
+            children: subtitleActions
+        ))
 
         let bufferText = CustomPlayerSettings.formatForwardBufferMinutes(CustomPlayerSettings.shared.forwardBufferDuration)
         elements.append(UIAction(
