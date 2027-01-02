@@ -716,6 +716,25 @@ extension TabItem {
         }
     }
 
+    @objc func handleScriptDataUpdatedNotification(_ notification: Notification) {
+        let schedule = { [weak self] in
+            guard let self = self, !self.isDestroyed, !self.isDormantRestoreTab else { return }
+            self.scriptDataRebuildWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.isDestroyed, !self.isDormantRestoreTab else { return }
+                self.scriptDataRebuildWorkItem = nil
+                self.rebuildUserContentScripts(force: false)
+            }
+            self.scriptDataRebuildWorkItem = item
+            DispatchQueue.main.async(execute: item)
+        }
+        if Thread.isMainThread {
+            schedule()
+        } else {
+            DispatchQueue.main.async(execute: schedule)
+        }
+    }
+
     @objc func handleDebugModeToggledNotification(_ notification: Notification) {
         let enabled = PerformanceDebugManager.shared.isEnabled
         if Thread.isMainThread {
@@ -850,7 +869,7 @@ extension TabItem {
         let playerIntercept = CustomPlayerSettings.shared.interceptFullscreen
         let playerButton = CustomPlayerSettings.shared.showFloatingButton
         let dsSig = allowUserScripts
-            ? activeDocStartScripts.map { "\($0.id):\($0.code.utf8.count):\($0.matchPattern.utf8.count)" }.joined(separator: ",")
+            ? activeDocStartScripts.map { "\($0.id):\($0.code.utf8.count):\($0.matchPattern.utf8.count):\(ScriptDataStore.shared.generation(forScriptId: $0.id))" }.joined(separator: ",")
             : "off"
         return "\(normalizedHost)|ab:\(adBlockActive ? 1 : 0):\(adBlockGen):\(isAwaitingInitialPopupNavigation ? 1 : 0)|dbg:\(debugOn ? 1 : 0)|ply:\(playerOn ? 1 : 0):\(playerIntercept ? 1 : 0):\(playerButton ? 1 : 0)|ds:\(dsSig)"
     }
