@@ -468,6 +468,14 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
+        let oldSize = view.bounds.size
+        let deviceText = CustomPlayerOrientationManager.describe(deviceOrientation: UIDevice.current.orientation)
+        let sceneText = CustomPlayerOrientationManager.describe(interfaceOrientation: CustomPlayerOrientationManager.currentInterfaceOrientation(for: self))
+        PerformanceDebugManager.shared.recordEvent(
+            category: "rotation",
+            level: "info",
+            message: "播放器旋转 \(Int(oldSize.width))x\(Int(oldSize.height))->\(Int(size.width))x\(Int(size.height)) (fs=\(isFullscreen), scene=\(sceneText), device=\(deviceText))"
+        )
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, !self.isTransitioningOut else { return }
             if !self.isFullscreen {
@@ -495,9 +503,7 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             switchToAudioPlayer(animated: true)
             return
         }
-        if isFullscreen {
-            CustomPlayerOrientationManager.setPlayerMode(true, preferredMask: nil, in: self)
-        } else {
+        if !isFullscreen {
             updateWindowCardLayout()
         }
         scheduleAutoHide()
@@ -685,12 +691,24 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
                 didAutoRotateForItem: didAutoRotateForCurrentItem,
                 isAlreadyLandscape: alreadyLandscape
             )
-            let preferredMask: UIInterfaceOrientationMask? = shouldAutoRotate ? .landscapeRight : nil
+            let preferredMask: UIInterfaceOrientationMask? = shouldAutoRotate
+                ? CustomPlayerOrientationManager.resolvePreferredLandscapeMask(
+                    for: UIDevice.current.orientation,
+                    allowLandscapeMask: true
+                )
+                : nil
             if shouldAutoRotate {
                 didAutoRotateForCurrentItem = true
                 didForceAutoRotateFromPortrait = true
             }
-            CustomPlayerOrientationManager.setPlayerMode(true, preferredMask: preferredMask, in: self)
+            PerformanceDebugManager.shared.recordEvent(
+                category: "rotation",
+                level: "info",
+                message: "播放器进入全屏 autoRotate=\(shouldAutoRotate) mask=\(preferredMask.map { CustomPlayerOrientationManager.describe(mask: $0) } ?? "none") device=\(CustomPlayerOrientationManager.describe(deviceOrientation: UIDevice.current.orientation)) scene=\(CustomPlayerOrientationManager.describe(interfaceOrientation: CustomPlayerOrientationManager.currentInterfaceOrientation(for: self)))"
+            )
+            if let preferredMask = preferredMask {
+                CustomPlayerOrientationManager.setPlayerMode(true, preferredMask: preferredMask, in: self)
+            }
         } else {
             NSLayoutConstraint.deactivate(fullscreenConstraints)
             updateWindowCardLayout()
@@ -709,36 +727,33 @@ final class CustomVideoPlayerViewController: UIViewController, UIGestureRecogniz
             self.updateVideoShadowPath()
         }
 
-        let finish: (Bool) -> Void = { [weak self] _ in
-            guard let self = self, !self.isTransitioningOut else { return }
-            if fullscreen && self.isFullscreen {
-                // Re-notify UIKit after transition settles so physical rotation is never stuck on first entry.
-                CustomPlayerOrientationManager.notifyOrientationUpdate(in: self)
-            }
-        }
-
         if animated {
-            UIView.animate(withDuration: 0.30, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.25, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply, completion: finish)
+            UIView.animate(withDuration: 0.30, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.25, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
         } else {
             apply()
-            finish(true)
         }
 
         refreshSystemChromeAppearance()
         scheduleAutoHide()
     }
 
-    private func exitOrientationRestoreMask() -> UIInterfaceOrientationMask? {
-        let shouldRestore = CustomPlayerOrientationManager.resolveShouldRestorePortraitOnExit(
-            didForceAutoRotateFromPortrait: didForceAutoRotateFromPortrait,
-            deviceIsLandscape: UIDevice.current.orientation.isLandscape
-        )
-        return shouldRestore ? .portrait : nil
-    }
-
     private func restoreOrientationOnExitIfNeeded() {
-        let restoreMask = exitOrientationRestoreMask()
+        guard didForceAutoRotateFromPortrait else { return }
         didForceAutoRotateFromPortrait = false
+        let sceneOrientation = CustomPlayerOrientationManager.currentInterfaceOrientation(for: self)
+        let deviceOrientation = UIDevice.current.orientation
+        guard let restoreMask = CustomPlayerOrientationManager.resolveRestorePortraitMask(
+            didForceAutoRotateFromPortrait: true,
+            deviceOrientation: deviceOrientation,
+            sceneOrientation: sceneOrientation
+        ) else {
+            return
+        }
+        PerformanceDebugManager.shared.recordEvent(
+            category: "rotation",
+            level: "info",
+            message: "播放器退出恢复竖屏 device=\(CustomPlayerOrientationManager.describe(deviceOrientation: deviceOrientation)) scene=\(CustomPlayerOrientationManager.describe(interfaceOrientation: sceneOrientation))"
+        )
         CustomPlayerOrientationManager.setPlayerMode(false, preferredMask: restoreMask, in: self)
     }
 
