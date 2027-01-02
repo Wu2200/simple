@@ -587,6 +587,7 @@ extension BrowserViewController {
                 self?.presentFindInPage()
             }
         ))
+
         items.append(CustomBottomSheetItem(
             title: "添加",
             customImage: getAddBookmarkIcon(),
