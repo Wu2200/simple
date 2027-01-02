@@ -2788,4 +2788,186 @@ final class SimpleBrowserTests: XCTestCase {
         let g4 = store.generation(forScriptId: sid)
         XCTAssertNotEqual(g3, g4)
     }
+
+    func testCustomSearchEngineTemplateAndStore() {
+        XCTAssertTrue(CustomSearchEngine.isValidTemplate("https://duckduckgo.com/?q=%s"))
+        XCTAssertFalse(CustomSearchEngine.isValidTemplate("https://duckduckgo.com/?q=test"))
+        XCTAssertFalse(CustomSearchEngine.isValidTemplate("ftp://example.com/?q=%s"))
+        XCTAssertFalse(CustomSearchEngine.isValidTemplate("javascript:%s"))
+
+        let encodedURL = CustomSearchEngine.buildSearchURL(
+            template: "https://example.com/search?q=%s",
+            query: "a&b c#d?e=f+g"
+        )
+        XCTAssertNotNil(encodedURL)
+        XCTAssertEqual(encodedURL?.scheme, "https")
+        XCTAssertEqual(encodedURL?.host, "example.com")
+        let rawQuery = encodedURL?.query ?? ""
+        XCTAssertTrue(rawQuery.contains("a%26b%20c%23d%3Fe%3Df%2Bg"))
+
+        let suiteName = "test.search.engine.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = SearchEngineStore(defaults: defaults)
+        XCTAssertEqual(store.currentEngine, .google)
+        XCTAssertNil(store.currentCustomEngine)
+
+        let added = store.addCustomEngine(name: "Kagi", urlTemplate: "https://kagi.com/search?q=%s")
+        XCTAssertNotNil(added)
+        let engineId = added!.id
+        store.selectCustom(id: engineId)
+        XCTAssertEqual(store.currentEngineDisplayName, "Kagi")
+        XCTAssertEqual(store.searchURL(query: "swift")?.host, "kagi.com")
+
+        XCTAssertTrue(store.updateCustomEngine(id: engineId, name: "Startpage", urlTemplate: "https://www.startpage.com/sp/search?query=%s"))
+        XCTAssertEqual(store.currentEngineDisplayName, "Startpage")
+        XCTAssertEqual(store.searchURL(query: "ios")?.host, "www.startpage.com")
+
+        store.selectBuiltIn(.bing)
+        XCTAssertNil(store.currentCustomEngine)
+        XCTAssertEqual(store.currentEngine, .bing)
+
+        store.selectCustom(id: engineId)
+        store.deleteCustomEngine(id: engineId)
+        XCTAssertNil(store.currentCustomEngine)
+        XCTAssertTrue(store.customEngines.isEmpty)
+        XCTAssertEqual(store.currentEngine, .bing)
+    }
+
+    func testSubtitleParserSRTVTTASSAndOffset() {
+        let srt = """
+        1
+        00:00:01,500 --> 00:00:03,000
+        <i>Hello</i>
+        World
+
+        2
+        00:00:05,000 --> 00:00:07,200
+        Second line
+        """
+        let srtCues = CustomPlayerSubtitleParser.parse(content: srt, fileExtension: "srt")
+        XCTAssertEqual(srtCues.count, 2)
+        XCTAssertEqual(srtCues[0].text, "Hello\nWorld")
+        XCTAssertEqual(CustomPlayerSubtitleParser.activeText(in: srtCues, at: 2.0), "Hello\nWorld")
+        XCTAssertNil(CustomPlayerSubtitleParser.activeText(in: srtCues, at: 4.0))
+        XCTAssertEqual(CustomPlayerSubtitleParser.activeText(in: srtCues, at: 3.0, offset: 1.0), "Hello\nWorld")
+        XCTAssertEqual(CustomPlayerSubtitleParser.activeText(in: srtCues, at: 4.5, offset: -1.0), "Second line")
+
+        let vtt = """
+        WEBVTT
+
+        NOTE comment block
+
+        00:01.000 --> 00:03.500 align:start
+        VTT cue
+        """
+        let vttCues = CustomPlayerSubtitleParser.parse(content: vtt, fileExtension: "vtt")
+        XCTAssertEqual(vttCues.count, 1)
+        XCTAssertEqual(vttCues[0].start, 1.0, accuracy: 0.001)
+        XCTAssertEqual(vttCues[0].text, "VTT cue")
+
+        let ass = """
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\i1}First\\NSecond, with comma
+        Dialogue: 0,0:00:15.00,0:00:16.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 100
+        """
+        let assCues = CustomPlayerSubtitleParser.parse(content: ass, fileExtension: "ass")
+        XCTAssertEqual(assCues.count, 1)
+        XCTAssertEqual(assCues[0].start, 10.0, accuracy: 0.001)
+        XCTAssertEqual(assCues[0].end, 14.5, accuracy: 0.001)
+        XCTAssertEqual(assCues[0].text, "First\nSecond, with comma")
+
+        XCTAssertGreaterThan(
+            CustomPlayerSubtitleParser.matchScore(mediaTitle: "Otonari_E01", candidateName: "Otonari_E01.zh"),
+            CustomPlayerSubtitleParser.matchScore(mediaTitle: "Otonari_E01", candidateName: "Random_Movie")
+        )
+    }
+
+    func testUserScriptUpdaterVersionsAndCandidateURL() {
+        XCTAssertEqual(UserScriptUpdater.compareVersions("2.10", "2.2"), .orderedDescending)
+        XCTAssertEqual(UserScriptUpdater.compareVersions("1.5.0", "1.5"), .orderedSame)
+        XCTAssertEqual(UserScriptUpdater.compareVersions("v1.2", "1.3"), .orderedAscending)
+
+        let script = UserScript(
+            id: "u1",
+            name: "Demo",
+            matchPattern: "*://example.com/*",
+            code: """
+            // ==UserScript==
+            // @name Demo
+            // @version 1.0
+            // @updateURL https://example.com/demo.meta.js
+            // @downloadURL https://example.com/demo.user.js
+            // ==/UserScript==
+            """,
+            isEnabled: true,
+            runAt: "document-end",
+            version: "1.0",
+            namespace: nil,
+            updateURL: nil,
+            downloadURL: nil,
+            excludedHosts: nil
+        )
+        XCTAssertEqual(
+            UserScriptUpdater.updateCandidateURL(for: script)?.absoluteString,
+            "https://example.com/demo.user.js"
+        )
+
+        let noURLScript = UserScript(
+            id: "u2",
+            name: "NoURL",
+            matchPattern: "*",
+            code: "// ==UserScript==\n// @name NoURL\n// @updateURL ftp://example.com/s.js\n// ==/UserScript==",
+            isEnabled: true,
+            runAt: nil,
+            version: nil,
+            namespace: nil,
+            updateURL: nil,
+            downloadURL: nil,
+            excludedHosts: nil
+        )
+        XCTAssertNil(UserScriptUpdater.updateCandidateURL(for: noURLScript))
+    }
+
+    func testDownloadFileFilterCategories() {
+        func makeItem(_ path: String, isDir: Bool = false, hlsAudioOnly: Bool? = nil) -> DownloadManagerViewController.DownloadedItem {
+            let record: OfflineHLSAssetRecord? = hlsAudioOnly.map {
+                OfflineHLSAssetRecord(
+                    id: "hls-cat",
+                    title: "HLS",
+                    originalURLString: "https://example.com/index.m3u8",
+                    bookmarkData: Data(),
+                    relativePath: nil,
+                    sizeBytes: 100,
+                    createdAt: Date(),
+                    isAudioOnly: $0,
+                    duration: 10,
+                    width: 0,
+                    height: 0,
+                    artist: nil,
+                    album: nil
+                )
+            }
+            return DownloadManagerViewController.DownloadedItem(
+                name: URL(fileURLWithPath: path).lastPathComponent,
+                url: URL(fileURLWithPath: path),
+                sizeString: "1 KB",
+                dateString: "now",
+                date: Date(),
+                isDirectory: isDir,
+                offlineHLSRecord: record
+            )
+        }
+
+        XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/a.mp4")), .video)
+        XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/b.mp3")), .audio)
+        XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/c.ass")), .subtitle)
+        XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/d.srt")), .subtitle)
+        XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/e.zip")), .other)
+        XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/folder", isDir: true)), .other)
+        XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/v", hlsAudioOnly: false)), .video)
+        XCTAssertEqual(DownloadManagerViewController.filterCategory(for: makeItem("/tmp/a", hlsAudioOnly: true)), .audio)
+    }
 }
