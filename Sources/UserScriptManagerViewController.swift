@@ -29,7 +29,7 @@ final class UserScriptManagerViewController: UIViewController, UITableViewDataSo
         let updateButton = TouchButton()
         updateButton.translatesAutoresizingMaskIntoConstraints = false
         updateButton.setImage(UIImage(systemName: "arrow.triangle.2.circlepath", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
-        updateButton.tintColor = .systemBlue
+        updateButton.tintColor = .secondaryLabel
         updateButton.addTarget(self, action: #selector(handleCheckUpdates), for: .touchUpInside)
 
         let settingsButton = TouchButton()
