@@ -2701,4 +2701,19 @@ final class SimpleBrowserTests: XCTestCase {
             tabURL: nil
         ))
     }
+
+    func testSeekTargetBufferedHelper() {
+        let ranges: [(start: TimeInterval, duration: TimeInterval)] = [
+            (start: 10, duration: 20),
+            (start: 50, duration: 0.1),
+            (start: .nan, duration: 10)
+        ]
+        XCTAssertTrue(CustomPlayerMediaItem.isSeekTargetBuffered(ranges: ranges, target: 10))
+        XCTAssertTrue(CustomPlayerMediaItem.isSeekTargetBuffered(ranges: ranges, target: 29.75))
+        XCTAssertFalse(CustomPlayerMediaItem.isSeekTargetBuffered(ranges: ranges, target: 29.9))
+        XCTAssertFalse(CustomPlayerMediaItem.isSeekTargetBuffered(ranges: ranges, target: 9.9))
+        XCTAssertFalse(CustomPlayerMediaItem.isSeekTargetBuffered(ranges: ranges, target: 50.0))
+        XCTAssertFalse(CustomPlayerMediaItem.isSeekTargetBuffered(ranges: ranges, target: .infinity))
+        XCTAssertFalse(CustomPlayerMediaItem.isSeekTargetBuffered(ranges: [], target: 0))
+    }
 }
