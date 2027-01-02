@@ -3011,4 +3011,43 @@ final class SimpleBrowserTests: XCTestCase {
         }
         XCTAssertTrue(QRScannerViewController.decodeQRCodes(from: blankImage).isEmpty)
     }
+
+    func testUserScriptEditorOverwriteFromClipboardSyncsMetadataAndPreservesExcludes() {
+        let existing = UserScript(
+            id: "overwrite-test",
+            name: "Old Name",
+            matchPattern: "https://old.example/*",
+            code: "// ==UserScript==\n// @name Old Name\n// @match https://old.example/*\n// ==/UserScript==\nconsole.log(1);",
+            isEnabled: true,
+            runAt: "document-end",
+            version: "1.0",
+            namespace: nil,
+            updateURL: nil,
+            downloadURL: nil,
+            excludedHosts: ["blocked.example"]
+        )
+        let editor = UserScriptEditorViewController(script: existing)
+        editor.loadViewIfNeeded()
+
+        XCTAssertFalse(editor.applyCodeFromClipboard("   \n  "))
+
+        let updatedCode = """
+        // ==UserScript==
+        // @name New Script
+        // @match https://new.example/*
+        // @version 2.0
+        // ==/UserScript==
+        console.log(2);
+        """
+        XCTAssertTrue(editor.applyCodeFromClipboard(updatedCode))
+        XCTAssertEqual(editor.textView.text, updatedCode)
+        XCTAssertEqual(editor.matchField.text, "https://new.example/*, !blocked.example")
+
+        var saved: UserScript?
+        editor.onSave = { saved = $0 }
+        editor.handleSave()
+        XCTAssertEqual(saved?.id, "overwrite-test")
+        XCTAssertEqual(saved?.version, "2.0")
+        XCTAssertEqual(saved?.excludedHosts, ["blocked.example"])
+    }
 }
