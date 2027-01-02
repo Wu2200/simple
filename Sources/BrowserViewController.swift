@@ -1,7 +1,7 @@
 import UIKit
 import WebKit
 
-final class BrowserViewController: UIViewController, UITextFieldDelegate, TabItemDelegate, UIGestureRecognizerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+final class BrowserViewController: UIViewController, UITextFieldDelegate, UITextViewDelegate, TabItemDelegate, UIGestureRecognizerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
     var tabs: [TabItem] = []
     var activeTabIndex = 0
     var isFullscreen = false
@@ -60,6 +60,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     let addressContentView = UIView()
     let lockButton = TouchButton()
     let addressField = AddressTextField()
+    let expandedAddressTextView = UITextView()
     let expandButton = TouchButton()
     let clearButton = TouchButton()
     let scanButton = TouchButton()
@@ -74,6 +75,10 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     let moreButton = TouchButton()
 
     var bottomPanelBottomConstraint: NSLayoutConstraint?
+    var addressContainerHeightConstraint: NSLayoutConstraint?
+    var isAddressExpanded = false
+    var isTransitioningAddressExpansion = false
+    var isSubmittingExpandedAddress = false
     var miniAudioBarLeadingConstraint: NSLayoutConstraint?
     var miniAudioBarTopConstraint: NSLayoutConstraint?
     var miniAudioBarWidthConstraint: NSLayoutConstraint?
@@ -278,7 +283,10 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     }
 
     func ensureBottomPanelPosition() {
-        if !addressField.isFirstResponder && (bottomPanelBottomConstraint?.constant ?? 0) != 0 {
+        if !addressField.isFirstResponder &&
+            !expandedAddressTextView.isFirstResponder &&
+            !isTransitioningAddressExpansion &&
+            (bottomPanelBottomConstraint?.constant ?? 0) != 0 {
             bottomPanelBottomConstraint?.constant = 0
             view.layoutIfNeeded()
         }
@@ -308,6 +316,9 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
             self.updateMiniAudioBarLayout()
         }, completion: { [weak self] _ in
             guard let self = self else { return }
+            if self.isAddressExpanded {
+                self.updateExpandedAddressHeight(animated: false)
+            }
             self.ensureBottomPanelPosition()
             self.updateMiniAudioBarLayout()
             self.setNeedsStatusBarAppearanceUpdate()
