@@ -206,6 +206,11 @@ struct DebugNativeSnapshot: Codable {
     let activeTabReloadCoverVisible: Bool
     let activeTabWebViewURL: String
     let isFullscreen: Bool
+    let deviceOrientation: String
+    let sceneOrientation: String
+    let supportedOrientationsMask: String
+    let topViewControllerName: String
+    let videoPlayerFullscreen: Bool
     let eyeProtectionEnabled: Bool
     let userAgentMode: String
     let selectedUAName: String
