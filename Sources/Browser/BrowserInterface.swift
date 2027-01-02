@@ -90,6 +90,25 @@ extension BrowserViewController {
             for: .editingChanged
         )
 
+        expandedAddressTextView.translatesAutoresizingMaskIntoConstraints = false
+        expandedAddressTextView.delegate = self
+        expandedAddressTextView.backgroundColor = .clear
+        expandedAddressTextView.font = .systemFont(ofSize: 14.5, weight: .regular)
+        expandedAddressTextView.textColor = .label
+        expandedAddressTextView.textAlignment = .left
+        expandedAddressTextView.keyboardType = .webSearch
+        expandedAddressTextView.returnKeyType = .go
+        expandedAddressTextView.autocapitalizationType = .none
+        expandedAddressTextView.autocorrectionType = .no
+        expandedAddressTextView.textContentType = .URL
+        expandedAddressTextView.textContainerInset = UIEdgeInsets(top: 7, left: 0, bottom: 7, right: 0)
+        expandedAddressTextView.textContainer.lineFragmentPadding = 0
+        expandedAddressTextView.showsVerticalScrollIndicator = true
+        expandedAddressTextView.isScrollEnabled = true
+        expandedAddressTextView.alwaysBounceVertical = false
+        expandedAddressTextView.alpha = 0
+        expandedAddressTextView.isHidden = true
+
         expandButton.translatesAutoresizingMaskIntoConstraints = false
         expandButton.tintColor = UIColor(red: 0.48, green: 0.48, blue: 0.51, alpha: 1.0)
         expandButton.setImage(
@@ -225,6 +244,7 @@ extension BrowserViewController {
         addressContainer.addSubview(addressContentView)
         addressContentView.addSubview(lockButton)
         addressContentView.addSubview(addressField)
+        addressContentView.addSubview(expandedAddressTextView)
         addressContentView.addSubview(expandButton)
         addressContentView.addSubview(reloadButton)
         addressContentView.addSubview(clearButton)
@@ -282,6 +302,10 @@ extension BrowserViewController {
 
         bottomPanelBottomConstraint = bottomPanel.bottomAnchor.constraint(
             equalTo: view.bottomAnchor
+        )
+
+        addressContainerHeightConstraint = addressContainer.heightAnchor.constraint(
+            equalToConstant: 44
         )
 
         webTopSafeConstraint = webContainer.topAnchor.constraint(
@@ -349,7 +373,7 @@ extension BrowserViewController {
                 equalTo: bottomPanel.safeAreaLayoutGuide.trailingAnchor,
                 constant: -14
             ),
-            addressContainer.heightAnchor.constraint(equalToConstant: 44),
+            addressContainerHeightConstraint!,
 
             addressContentView.topAnchor.constraint(
                 equalTo: addressContainer.topAnchor
@@ -368,8 +392,9 @@ extension BrowserViewController {
                 equalTo: addressContentView.leadingAnchor,
                 constant: 10
             ),
-            lockButton.centerYAnchor.constraint(
-                equalTo: addressContentView.centerYAnchor
+            lockButton.topAnchor.constraint(
+                equalTo: addressContentView.topAnchor,
+                constant: 10
             ),
             lockButton.widthAnchor.constraint(equalToConstant: 24),
             lockButton.heightAnchor.constraint(equalToConstant: 24),
@@ -378,8 +403,9 @@ extension BrowserViewController {
                 equalTo: addressContentView.trailingAnchor,
                 constant: -10
             ),
-            reloadButton.centerYAnchor.constraint(
-                equalTo: addressContentView.centerYAnchor
+            reloadButton.topAnchor.constraint(
+                equalTo: addressContentView.topAnchor,
+                constant: 10
             ),
             reloadButton.widthAnchor.constraint(equalToConstant: 24),
             reloadButton.heightAnchor.constraint(equalToConstant: 24),
@@ -388,8 +414,9 @@ extension BrowserViewController {
                 equalTo: addressContentView.trailingAnchor,
                 constant: -10
             ),
-            clearButton.centerYAnchor.constraint(
-                equalTo: addressContentView.centerYAnchor
+            clearButton.topAnchor.constraint(
+                equalTo: addressContentView.topAnchor,
+                constant: 10
             ),
             clearButton.widthAnchor.constraint(equalToConstant: 24),
             clearButton.heightAnchor.constraint(equalToConstant: 24),
@@ -398,8 +425,9 @@ extension BrowserViewController {
                 equalTo: addressContentView.trailingAnchor,
                 constant: -10
             ),
-            scanButton.centerYAnchor.constraint(
-                equalTo: addressContentView.centerYAnchor
+            scanButton.topAnchor.constraint(
+                equalTo: addressContentView.topAnchor,
+                constant: 10
             ),
             scanButton.widthAnchor.constraint(equalToConstant: 24),
             scanButton.heightAnchor.constraint(equalToConstant: 24),
@@ -408,8 +436,9 @@ extension BrowserViewController {
                 equalTo: reloadButton.leadingAnchor,
                 constant: -4
             ),
-            expandButton.centerYAnchor.constraint(
-                equalTo: addressContentView.centerYAnchor
+            expandButton.topAnchor.constraint(
+                equalTo: addressContentView.topAnchor,
+                constant: 10
             ),
             expandButton.widthAnchor.constraint(equalToConstant: 24),
             expandButton.heightAnchor.constraint(equalToConstant: 24),
@@ -427,6 +456,23 @@ extension BrowserViewController {
             ),
             addressField.bottomAnchor.constraint(
                 equalTo: addressContentView.bottomAnchor
+            ),
+
+            expandedAddressTextView.leadingAnchor.constraint(
+                equalTo: lockButton.trailingAnchor,
+                constant: 6
+            ),
+            expandedAddressTextView.trailingAnchor.constraint(
+                equalTo: expandButton.leadingAnchor,
+                constant: -6
+            ),
+            expandedAddressTextView.topAnchor.constraint(
+                equalTo: addressContentView.topAnchor,
+                constant: 4
+            ),
+            expandedAddressTextView.bottomAnchor.constraint(
+                equalTo: addressContentView.bottomAnchor,
+                constant: -4
             ),
 
             progressView.leadingAnchor.constraint(
