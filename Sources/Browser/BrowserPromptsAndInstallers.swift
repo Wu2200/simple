@@ -48,13 +48,23 @@ extension BrowserViewController {
     }
 
     func showDownloadManager() {
-        if addressField.isFirstResponder {
-            addressField.resignFirstResponder()
+        if addressField.isFirstResponder || expandedAddressTextView.isFirstResponder {
+            dismissKeyboard()
+        }
+        if let nav = presentedViewController as? UINavigationController,
+           nav.topViewController is DownloadManagerViewController {
+            return
         }
         let vc = DownloadManagerViewController()
         let nav = UINavigationController(rootViewController: vc)
         nav.modalPresentationStyle = .pageSheet
         present(nav, animated: true)
+    }
+
+    private func showDownloadToast(_ text: String) {
+        showToastNotice(text, actionTitle: "查看", duration: 3.6) { [weak self] in
+            self?.showDownloadManager()
+        }
     }
 
     @objc func handlePromptDownloadNotification(_ notification: Notification) {
@@ -174,7 +184,7 @@ extension BrowserViewController {
         })
 
         alert.addAction(UIAlertAction(title: "存入下载管理", style: .default) { [weak self] _ in
-            self?.showToastNotice("已存入下载管理: \(filename)")
+            self?.showDownloadToast("已存入下载管理: \(filename)")
         })
 
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
@@ -189,13 +199,13 @@ extension BrowserViewController {
             guard let self = self else { return }
             if notification.name == NSNotification.Name("DownloadStartedNotification") {
                 let filename = (notification.object as? String) ?? "文件"
-                self.showToastNotice("已开始下载: \(filename)")
+                self.showDownloadToast("已开始下载: \(filename)")
             } else if notification.name == NSNotification.Name("DownloadFinishedNotification") {
                 let filename = (notification.object as? String) ?? "文件"
-                self.showToastNotice("下载完成: \(filename)")
+                self.showDownloadToast("下载完成: \(filename)")
             } else if notification.name == NSNotification.Name("DownloadFailedNotification") {
                 let filename = (notification.object as? String) ?? "文件"
-                self.showToastNotice("下载失败: \(filename)")
+                self.showDownloadToast("下载失败: \(filename)")
             }
         }
     }
