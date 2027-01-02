@@ -1,6 +1,24 @@
 import UIKit
 
-final class DownloadManagerViewController: UITableViewController, UIDocumentInteractionControllerDelegate {
+enum DownloadFileFilter: Int, CaseIterable {
+    case all = 0
+    case video = 1
+    case audio = 2
+    case subtitle = 3
+    case other = 4
+
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .video: return "视频"
+        case .audio: return "音频"
+        case .subtitle: return "字幕"
+        case .other: return "其他"
+        }
+    }
+}
+
+final class DownloadManagerViewController: UITableViewController, UIDocumentInteractionControllerDelegate, UISearchResultsUpdating {
     struct DownloadedItem {
         let name: String
         let url: URL
@@ -11,8 +29,32 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         let offlineHLSRecord: OfflineHLSAssetRecord?
     }
 
+    static func filterCategory(for item: DownloadedItem) -> DownloadFileFilter {
+        if let hls = item.offlineHLSRecord {
+            return hls.isAudioOnly ? .audio : .video
+        }
+        if item.isDirectory {
+            return .other
+        }
+        let ext = item.url.pathExtension.lowercased()
+        if CustomPlayerMediaItem.videoExtensions.contains(ext) {
+            return .video
+        }
+        if CustomPlayerMediaItem.audioExtensions.contains(ext) {
+            return .audio
+        }
+        if CustomPlayerSubtitleParser.supportedExtensions.contains(ext) {
+            return .subtitle
+        }
+        return .other
+    }
+
     private var currentDirectory: URL
     private var files: [DownloadedItem] = []
+    private var filteredFiles: [DownloadedItem] = []
+    private var activeFilter: DownloadFileFilter = .all
+    private let searchController = UISearchController(searchResultsController: nil)
+    private let filterControl = UISegmentedControl(items: DownloadFileFilter.allCases.map(\.title))
     private var docController: UIDocumentInteractionController?
     private weak var currentToastView: UIView?
 
@@ -33,6 +75,26 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
 
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "DownloadFileCell")
         tableView.register(DownloadProgressCell.self, forCellReuseIdentifier: "DownloadProgressCell")
+
+        searchController.searchResultsUpdater = self
+        searchController.obscuresBackgroundDuringPresentation = false
+        searchController.searchBar.placeholder = "搜索已下载文件"
+        navigationItem.searchController = searchController
+        navigationItem.hidesSearchBarWhenScrolling = false
+        definesPresentationContext = true
+
+        filterControl.selectedSegmentIndex = DownloadFileFilter.all.rawValue
+        filterControl.addTarget(self, action: #selector(handleFilterChanged), for: .valueChanged)
+        let headerContainer = UIView(frame: CGRect(x: 0, y: 0, width: max(320, tableView.bounds.width), height: 48))
+        headerContainer.autoresizingMask = [.flexibleWidth]
+        filterControl.translatesAutoresizingMaskIntoConstraints = false
+        headerContainer.addSubview(filterControl)
+        NSLayoutConstraint.activate([
+            filterControl.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor, constant: 16),
+            filterControl.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor, constant: -16),
+            filterControl.centerYAnchor.constraint(equalTo: headerContainer.centerYAnchor)
+        ])
+        tableView.tableHeaderView = headerContainer
 
         if isRoot {
             navigationItem.leftBarButtonItem = UIBarButtonItem(title: "完成", style: .done, target: self, action: #selector(handleClose))
@@ -142,7 +204,30 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
 
         list.sort { $0.date > $1.date }
         self.files = list
+        applyFilters()
+    }
+
+    private func applyFilters() {
+        let query = searchController.searchBar.text?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        filteredFiles = files.filter { item in
+            if activeFilter != .all && Self.filterCategory(for: item) != activeFilter {
+                return false
+            }
+            if !query.isEmpty {
+                return item.name.lowercased().contains(query) || item.url.lastPathComponent.lowercased().contains(query)
+            }
+            return true
+        }
         tableView.reloadData()
+    }
+
+    func updateSearchResults(for searchController: UISearchController) {
+        applyFilters()
+    }
+
+    @objc private func handleFilterChanged() {
+        activeFilter = DownloadFileFilter(rawValue: filterControl.selectedSegmentIndex) ?? .all
+        applyFilters()
     }
 
     @objc private func handleClearAll() {
@@ -189,9 +274,9 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         let isRoot = (currentDirectory == DownloadCoordinator.getDownloadsDirectory())
         let active = getActiveTasks()
         if isRoot && !active.isEmpty {
-            return section == 0 ? active.count : files.count
+            return section == 0 ? active.count : filteredFiles.count
         }
-        return files.count
+        return filteredFiles.count
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -212,13 +297,21 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         }
 
         let cell = tableView.dequeueReusableCell(withIdentifier: "DownloadFileCell", for: indexPath)
-        let item = files[indexPath.row]
+        let item = filteredFiles[indexPath.row]
         let ext = item.url.pathExtension.lowercased()
         let isArchive = (ext == "zip" || ext == "gz")
+        let category = Self.filterCategory(for: item)
 
         var content = cell.defaultContentConfiguration()
         content.text = item.name
-        content.secondaryText = "\(item.sizeString) • \(item.dateString)"
+        var subtitleText = "\(item.sizeString) • \(item.dateString)"
+        if category == .video {
+            let matchedCount = matchingSubtitles(for: item).count
+            if matchedCount > 0 {
+                subtitleText += " • 可配字幕"
+            }
+        }
+        content.secondaryText = subtitleText
 
         if let hlsRecord = item.offlineHLSRecord {
             content.image = UIImage(systemName: hlsRecord.isAudioOnly ? "headphones" : "film.fill")
@@ -226,6 +319,15 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         } else if item.isDirectory {
             content.image = UIImage(systemName: "folder.fill")
             content.imageProperties.tintColor = .systemYellow
+        } else if category == .subtitle {
+            content.image = UIImage(systemName: "captions.bubble.fill")
+            content.imageProperties.tintColor = .systemTeal
+        } else if category == .video {
+            content.image = UIImage(systemName: "film.fill")
+            content.imageProperties.tintColor = .systemIndigo
+        } else if category == .audio {
+            content.image = UIImage(systemName: "waveform")
+            content.imageProperties.tintColor = .systemPink
         } else if isArchive {
             content.image = UIImage(systemName: "doc.zipper")
             content.imageProperties.tintColor = .systemOrange
@@ -248,11 +350,17 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
             return
         }
 
-        guard indexPath.row < files.count else { return }
-        let item = files[indexPath.row]
+        guard indexPath.row < filteredFiles.count else { return }
+        let item = filteredFiles[indexPath.row]
 
         if item.offlineHLSRecord != nil {
-            playDownloadedMedia(item)
+            let subs = matchingSubtitles(for: item)
+            if !subs.isEmpty {
+                let cell = tableView.cellForRow(at: indexPath) ?? tableView
+                showFileActionMenu(for: item, sourceView: cell)
+            } else {
+                playDownloadedMedia(item)
+            }
             return
         }
 
@@ -273,8 +381,8 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
             return nil
         }
 
-        guard indexPath.row < files.count else { return nil }
-        let file = files[indexPath.row]
+        guard indexPath.row < filteredFiles.count else { return nil }
+        let file = filteredFiles[indexPath.row]
         let cell = tableView.cellForRow(at: indexPath) ?? tableView
         let ext = file.url.pathExtension.lowercased()
         let isArchive = (ext == "zip" || ext == "gz")
@@ -289,6 +397,14 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
                 ) { _ in
                     self?.playDownloadedMedia(file)
                 })
+                if !hlsRecord.isAudioOnly {
+                    actions.append(UIAction(
+                        title: "选择字幕并播放",
+                        image: UIImage(systemName: "captions.bubble")
+                    ) { _ in
+                        self?.presentSubtitlePickerAndPlay(videoItem: file, sourceView: cell)
+                    })
+                }
                 if hlsRecord.isLocalHLSPackage {
                     let exportTitle = hlsRecord.isAudioOnly ? "导出为 M4A" : "导出为 MP4"
                     actions.append(UIAction(
@@ -308,6 +424,15 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
                 return UIMenu(title: file.name, children: actions)
             }
 
+            if !file.isDirectory && CustomPlayerSubtitleParser.isSubtitleFile(url: file.url) {
+                actions.append(UIAction(
+                    title: "关联视频播放",
+                    image: UIImage(systemName: "play.rectangle")
+                ) { _ in
+                    self?.presentVideoPickerForSubtitle(subtitleURL: file.url, sourceView: cell)
+                })
+            }
+
             if !file.isDirectory && CustomPlayerMediaItem.isPlayableLocalMedia(url: file.url) {
                 actions.append(UIAction(
                     title: "使用内置播放器播放",
@@ -315,6 +440,14 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
                 ) { _ in
                     self?.playDownloadedMedia(file)
                 })
+                if Self.filterCategory(for: file) == .video {
+                    actions.append(UIAction(
+                        title: "选择字幕并播放",
+                        image: UIImage(systemName: "captions.bubble")
+                    ) { _ in
+                        self?.presentSubtitlePickerAndPlay(videoItem: file, sourceView: cell)
+                    })
+                }
             }
 
             if isArchive {
@@ -363,10 +496,61 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         let ext = file.url.pathExtension.lowercased()
         let isArchive = (ext == "zip" || ext == "gz")
 
+        if let hlsRecord = file.offlineHLSRecord {
+            sheet.addAction(UIAlertAction(title: "播放", style: .default) { [weak self] _ in
+                self?.playDownloadedMedia(file)
+            })
+            if !hlsRecord.isAudioOnly {
+                let matched = matchingSubtitles(for: file)
+                if let bestSub = matched.first {
+                    sheet.addAction(UIAlertAction(title: "带字幕播放（\(bestSub.lastPathComponent)）", style: .default) { [weak self] _ in
+                        self?.playDownloadedMedia(file, subtitleURL: bestSub)
+                    })
+                }
+                sheet.addAction(UIAlertAction(title: "选择字幕并播放…", style: .default) { [weak self] _ in
+                    self?.presentSubtitlePickerAndPlay(videoItem: file, sourceView: sourceView)
+                })
+            }
+            if hlsRecord.isLocalHLSPackage {
+                let exportTitle = hlsRecord.isAudioOnly ? "导出为 M4A" : "导出为 MP4"
+                sheet.addAction(UIAlertAction(title: exportTitle, style: .default) { [weak self] _ in
+                    self?.exportOfflineHLS(record: hlsRecord, sourceView: sourceView)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+                self?.deleteFile(file)
+            })
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            if let popover = sheet.popoverPresentationController {
+                popover.sourceView = sourceView
+                popover.sourceRect = sourceView.bounds
+                popover.permittedArrowDirections = [.up, .down]
+            }
+            present(sheet, animated: true)
+            return
+        }
+
+        if !file.isDirectory && CustomPlayerSubtitleParser.isSubtitleFile(url: file.url) {
+            sheet.addAction(UIAlertAction(title: "关联视频播放…", style: .default) { [weak self] _ in
+                self?.presentVideoPickerForSubtitle(subtitleURL: file.url, sourceView: sourceView)
+            })
+        }
+
         if !file.isDirectory && CustomPlayerMediaItem.isPlayableLocalMedia(url: file.url) {
             sheet.addAction(UIAlertAction(title: "使用内置播放器播放", style: .default) { [weak self] _ in
                 self?.playDownloadedMedia(file)
             })
+            if Self.filterCategory(for: file) == .video {
+                let matched = matchingSubtitles(for: file)
+                if let bestSub = matched.first {
+                    sheet.addAction(UIAlertAction(title: "带字幕播放（\(bestSub.lastPathComponent)）", style: .default) { [weak self] _ in
+                        self?.playDownloadedMedia(file, subtitleURL: bestSub)
+                    })
+                }
+                sheet.addAction(UIAlertAction(title: "选择字幕并播放…", style: .default) { [weak self] _ in
+                    self?.presentSubtitlePickerAndPlay(videoItem: file, sourceView: sourceView)
+                })
+            }
         }
 
         if isArchive {
@@ -397,6 +581,66 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
             popover.permittedArrowDirections = [.up, .down]
         }
 
+        present(sheet, animated: true)
+    }
+
+    private func matchingSubtitles(for videoItem: DownloadedItem) -> [URL] {
+        let baseTitle = videoItem.offlineHLSRecord?.title ?? videoItem.url.deletingPathExtension().lastPathComponent
+        let rootDir = DownloadCoordinator.getDownloadsDirectory()
+        return CustomPlayerSubtitleParser.rankedSubtitles(for: baseTitle, in: rootDir)
+    }
+
+    private func presentSubtitlePickerAndPlay(videoItem: DownloadedItem, sourceView: UIView) {
+        let subs = matchingSubtitles(for: videoItem)
+        guard !subs.isEmpty else {
+            showToastNotice("下载目录中暂无字幕文件，将直接播放视频")
+            playDownloadedMedia(videoItem)
+            return
+        }
+        let sheet = UIAlertController(title: "选择外挂字幕", message: videoItem.name, preferredStyle: .actionSheet)
+        for subURL in subs.prefix(20) {
+            sheet.addAction(UIAlertAction(title: subURL.lastPathComponent, style: .default) { [weak self] _ in
+                self?.playDownloadedMedia(videoItem, subtitleURL: subURL)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "不使用字幕直接播放", style: .default) { [weak self] _ in
+            self?.playDownloadedMedia(videoItem)
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = sourceView
+            popover.sourceRect = sourceView.bounds
+            popover.permittedArrowDirections = [.up, .down]
+        }
+        present(sheet, animated: true)
+    }
+
+    private func presentVideoPickerForSubtitle(subtitleURL: URL, sourceView: UIView) {
+        let subName = subtitleURL.deletingPathExtension().lastPathComponent
+        let allVideos = files.filter { Self.filterCategory(for: $0) == .video }.sorted { lhs, rhs in
+            let lName = lhs.offlineHLSRecord?.title ?? lhs.url.deletingPathExtension().lastPathComponent
+            let rName = rhs.offlineHLSRecord?.title ?? rhs.url.deletingPathExtension().lastPathComponent
+            let s1 = CustomPlayerSubtitleParser.matchScore(mediaTitle: lName, candidateName: subName)
+            let s2 = CustomPlayerSubtitleParser.matchScore(mediaTitle: rName, candidateName: subName)
+            if s1 != s2 { return s1 > s2 }
+            return lhs.date > rhs.date
+        }
+        guard !allVideos.isEmpty else {
+            showToastNotice("当前目录暂无可播放的视频文件")
+            return
+        }
+        let sheet = UIAlertController(title: "选择要关联的视频", message: subtitleURL.lastPathComponent, preferredStyle: .actionSheet)
+        for video in allVideos.prefix(20) {
+            sheet.addAction(UIAlertAction(title: video.name, style: .default) { [weak self] _ in
+                self?.playDownloadedMedia(video, subtitleURL: subtitleURL)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = sourceView
+            popover.sourceRect = sourceView.bounds
+            popover.permittedArrowDirections = [.up, .down]
+        }
         present(sheet, animated: true)
     }
 
@@ -514,7 +758,7 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         }
     }
 
-    private func playDownloadedMedia(_ file: DownloadedItem) {
+    private func playDownloadedMedia(_ file: DownloadedItem, subtitleURL: URL? = nil) {
         let mediaItem: CustomPlayerMediaItem
         if let record = file.offlineHLSRecord {
             guard let resolvedURL = DownloadCoordinator.shared.resolveOfflineHLSAssetURL(record) else {
@@ -551,7 +795,7 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
         let presenter = navigationController?.presentingViewController ?? presentingViewController
         if let browserVC = presenter as? BrowserViewController {
             dismiss(animated: true) {
-                browserVC.presentDownloadedMedia(item: mediaItem)
+                browserVC.presentDownloadedMedia(item: mediaItem, subtitleURL: subtitleURL)
             }
             return
         }
@@ -561,7 +805,7 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
             let audioVC = CustomAudioPlayerViewController()
             present(audioVC, animated: true)
         } else {
-            let playerVC = CustomVideoPlayerViewController(item: mediaItem, candidates: [mediaItem], ownerTabID: UUID())
+            let playerVC = CustomVideoPlayerViewController(item: mediaItem, candidates: [mediaItem], ownerTabID: UUID(), initialSubtitleURL: subtitleURL)
             playerVC.modalPresentationStyle = .fullScreen
             present(playerVC, animated: true)
         }
@@ -672,8 +916,8 @@ final class DownloadManagerViewController: UITableViewController, UIDocumentInte
             return UISwipeActionsConfiguration(actions: [deleteAction])
         }
 
-        guard indexPath.row < files.count else { return nil }
-        let file = files[indexPath.row]
+        guard indexPath.row < filteredFiles.count else { return nil }
+        let file = filteredFiles[indexPath.row]
         let ext = file.url.pathExtension.lowercased()
         let isArchive = (ext == "zip" || ext == "gz")
 
