@@ -728,7 +728,7 @@ extension BrowserViewController {
         let panel = CustomBottomSheetViewController(title: "选项", items: items, layout: .grid)
         if #available(iOS 16.0, *) {
             if let presentation = panel.sheetPresentationController {
-                presentation.detents = [.custom { _ in 320 }]
+                presentation.detents = [.custom { _ in 260 }]
                 presentation.prefersGrabberVisible = false
                 presentation.preferredCornerRadius = 24
             }
