@@ -100,6 +100,9 @@ extension BrowserViewController {
             tabs[activeTabIndex].webView.removeFromSuperview()
         }
 
+        if isAddressExpanded {
+            collapseExpandedAddress(animated: false, restoreURL: false, resignFocus: true)
+        }
         resetProgress()
         activeTabIndex = index
 
@@ -271,6 +274,9 @@ extension BrowserViewController {
         if isFullscreen {
             setFullscreen(false)
         }
+        if isAddressExpanded {
+            collapseExpandedAddress(animated: false, restoreURL: true, resignFocus: true)
+        }
         activeTab.navigateToHome()
         homeView.alpha = 1
         webContainer.alpha = 0
@@ -370,13 +376,25 @@ extension BrowserViewController {
         }
 
         let currentTab = tabs[activeTabIndex]
-        let isEditing = addressField.isFirstResponder
+        let isEditing = addressField.isFirstResponder || expandedAddressTextView.isFirstResponder || isAddressExpanded
         let isHome = homeView.alpha > 0.5
-        let hasText = !(addressField.text?.isEmpty ?? true)
+        let currentText = isAddressExpanded ? (expandedAddressTextView.text ?? "") : (addressField.text ?? "")
+        let hasText = !currentText.isEmpty
 
-        let showExpand = !isHome || isEditing || hasText
+        let showExpand = isAddressExpanded || !isHome || isEditing || hasText
         expandButton.isHidden = !showExpand
         expandButton.alpha = showExpand ? 1 : 0
+        let expandIconName = isAddressExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        expandButton.setImage(
+            UIImage(
+                systemName: expandIconName,
+                withConfiguration: UIImage.SymbolConfiguration(
+                    pointSize: 11.5,
+                    weight: .medium
+                )
+            ),
+            for: .normal
+        )
 
         if isEditing {
             reloadButton.isHidden = true
@@ -425,8 +443,60 @@ extension BrowserViewController {
         present(scanner, animated: true)
     }
 
-    @objc func handleExpandAddress() {
-        dismissKeyboard()
+    static func expandedAddressBarHeight(
+        fittedTextHeight: CGFloat,
+        lineHeight: CGFloat,
+        verticalPadding: CGFloat = 8,
+        minHeight: CGFloat = 76,
+        maxLines: Int = 6
+    ) -> CGFloat {
+        let textInsetTotal: CGFloat = 14
+        let maxHeight = ceil(lineHeight * CGFloat(maxLines)) + textInsetTotal + verticalPadding
+        return min(max(minHeight, ceil(fittedTextHeight) + verticalPadding), maxHeight)
+    }
+
+    func computeExpandedAddressHeight() -> CGFloat {
+        let textViewWidth = expandedAddressTextView.bounds.width
+        let safe = view.safeAreaInsets
+        let fallbackWidth = max(160, view.bounds.width - safe.left - safe.right - 28 - 10 - 24 - 6 - 6 - 24 - 4 - 24 - 10)
+        let measureWidth = textViewWidth > 40 ? textViewWidth : fallbackWidth
+        let fitted = expandedAddressTextView.sizeThatFits(
+            CGSize(width: measureWidth, height: .greatestFiniteMagnitude)
+        )
+        let lineHeight = expandedAddressTextView.font?.lineHeight ?? 17.3
+        return Self.expandedAddressBarHeight(
+            fittedTextHeight: fitted.height,
+            lineHeight: lineHeight
+        )
+    }
+
+    func updateExpandedAddressHeight(animated: Bool) {
+        guard isAddressExpanded else { return }
+        let targetHeight = computeExpandedAddressHeight()
+        if abs((addressContainerHeightConstraint?.constant ?? 44) - targetHeight) < 0.5 {
+            return
+        }
+        addressContainerHeightConstraint?.constant = targetHeight
+        if animated {
+            UIView.animate(
+                withDuration: 0.2,
+                delay: 0,
+                usingSpringWithDamping: 0.9,
+                initialSpringVelocity: 0.2,
+                options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.view.layoutIfNeeded()
+            }
+        } else {
+            view.layoutIfNeeded()
+        }
+    }
+
+    func expandAddressBar() {
+        guard !isAddressExpanded else { return }
+        dismissCalloutMenu()
+        hideAddressSuggestions(animated: false)
+
         let currentText: String
         if let text = addressField.text, !text.isEmpty {
             currentText = text
@@ -435,25 +505,121 @@ extension BrowserViewController {
         } else {
             currentText = ""
         }
-        let editor = ExpandedURLEditorViewController(initialURL: currentText) { [weak self] newURLString in
-            guard let self = self, let url = self.destinationURL(from: newURLString) else { return }
-            self.load(url: url)
-        }
-        let nav = UINavigationController(rootViewController: editor)
-        if #available(iOS 16.0, *) {
-            if let presentation = nav.sheetPresentationController {
-                presentation.detents = [.custom { _ in 240 }]
-                presentation.prefersGrabberVisible = true
-                presentation.preferredCornerRadius = 24
+
+        isTransitioningAddressExpansion = true
+        isAddressExpanded = true
+
+        expandedAddressTextView.text = currentText
+        expandedAddressTextView.isHidden = false
+        expandedAddressTextView.alpha = 0
+        navigationStack.isHidden = true
+        editingDimmingView.isHidden = false
+        updateAddressRightButtons()
+
+        let targetHeight = computeExpandedAddressHeight()
+        expandedAddressTextView.becomeFirstResponder()
+        expandedAddressTextView.selectedRange = NSRange(location: 0, length: 0)
+        expandedAddressTextView.setContentOffset(.zero, animated: false)
+
+        addressContainerHeightConstraint?.constant = targetHeight
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0,
+            usingSpringWithDamping: 0.88,
+            initialSpringVelocity: 0.2,
+            options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],
+            animations: {
+                self.addressContentView.layer.cornerRadius = 18
+                self.addressField.alpha = 0
+                self.expandedAddressTextView.alpha = 1
+                self.editingDimmingView.alpha = 1
+                self.view.layoutIfNeeded()
+            },
+            completion: { [weak self] _ in
+                guard let self = self else { return }
+                if self.isAddressExpanded {
+                    self.addressField.isHidden = true
+                }
+                self.isTransitioningAddressExpansion = false
+                self.updateExpandedAddressHeight(animated: false)
+                self.updateAddressRightButtons()
             }
-        } else if #available(iOS 15.0, *) {
-            if let presentation = nav.sheetPresentationController {
-                presentation.detents = [.medium()]
-                presentation.prefersGrabberVisible = true
-                presentation.preferredCornerRadius = 24
+        )
+    }
+
+    func collapseExpandedAddress(animated: Bool, restoreURL: Bool, resignFocus: Bool) {
+        guard isAddressExpanded || !expandedAddressTextView.isHidden else { return }
+
+        let editedText = expandedAddressTextView.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        isTransitioningAddressExpansion = true
+        isAddressExpanded = false
+
+        if restoreURL {
+            if let url = activeTab.url {
+                addressField.text = formattedAddress(for: url)
+            } else {
+                addressField.text = ""
             }
+        } else {
+            addressField.text = editedText
         }
-        present(nav, animated: true)
+
+        if resignFocus && expandedAddressTextView.isFirstResponder {
+            expandedAddressTextView.resignFirstResponder()
+        }
+
+        addressField.isHidden = false
+        addressField.alpha = 0
+        navigationStack.isHidden = false
+        bottomPanelBottomConstraint?.constant = 0
+        addressContainerHeightConstraint?.constant = 44
+        updateAddressRightButtons()
+
+        let finalize = { [weak self] in
+            guard let self = self else { return }
+            if !self.isAddressExpanded {
+                self.expandedAddressTextView.isHidden = true
+                self.expandedAddressTextView.setContentOffset(.zero, animated: false)
+                self.editingDimmingView.isHidden = true
+                self.addressField.alpha = 1
+                self.addressContentView.layer.cornerRadius = 22
+            }
+            self.isTransitioningAddressExpansion = false
+            self.updateAddressRightButtons()
+        }
+
+        if animated {
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                usingSpringWithDamping: 0.9,
+                initialSpringVelocity: 0.15,
+                options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
+                animations: {
+                    self.addressContentView.layer.cornerRadius = 22
+                    self.addressField.alpha = 1
+                    self.expandedAddressTextView.alpha = 0
+                    self.editingDimmingView.alpha = 0
+                    self.view.layoutIfNeeded()
+                },
+                completion: { _ in finalize() }
+            )
+        } else {
+            self.addressContentView.layer.cornerRadius = 22
+            self.addressField.alpha = 1
+            self.expandedAddressTextView.alpha = 0
+            self.editingDimmingView.alpha = 0
+            view.layoutIfNeeded()
+            finalize()
+        }
+    }
+
+    @objc func handleExpandAddress() {
+        if isAddressExpanded {
+            collapseExpandedAddress(animated: true, restoreURL: false, resignFocus: true)
+        } else {
+            expandAddressBar()
+        }
     }
 
     @objc func handleAddressReload() {
@@ -674,8 +840,8 @@ extension BrowserViewController {
     }
 
     @objc func showSiteDomainSettings() {
-        if addressField.isFirstResponder {
-            addressField.resignFirstResponder()
+        if addressField.isFirstResponder || expandedAddressTextView.isFirstResponder {
+            dismissKeyboard()
         }
         guard let host = (activeTab.url?.host ?? activeTab.failedURL?.host) else { return }
 
