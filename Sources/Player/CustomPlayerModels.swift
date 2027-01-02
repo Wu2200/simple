@@ -1146,6 +1146,25 @@ enum CustomPlayerOrientationManager {
     /// System Control Center orientation lock is still respected automatically by UIKit.
     static var supportedOrientations: UIInterfaceOrientationMask = .allButUpsideDown
     private static var requestGeneration: Int = 0
+    private static var lastNotifiedSupportedOrientations: UIInterfaceOrientationMask?
+    private static var isDeviceOrientationUpdatesActive: Bool = false
+
+    static func setDeviceOrientationUpdatesActive(_ active: Bool) {
+        let apply = {
+            guard isDeviceOrientationUpdatesActive != active else { return }
+            isDeviceOrientationUpdatesActive = active
+            if active {
+                UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            } else {
+                UIDevice.current.endGeneratingDeviceOrientationNotifications()
+            }
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
 
     static func resolveShouldAutoRotateToLandscape(
         settingEnabled: Bool,
@@ -1161,6 +1180,96 @@ enum CustomPlayerOrientationManager {
         deviceIsLandscape: Bool
     ) -> Bool {
         didForceAutoRotateFromPortrait && !deviceIsLandscape
+    }
+
+    static func resolvePreferredLandscapeMask(
+        for deviceOrientation: UIDeviceOrientation,
+        allowLandscapeMask: Bool = true
+    ) -> UIInterfaceOrientationMask {
+        if allowLandscapeMask {
+            return .landscape
+        }
+        // UIKit maps device landscapeRight <-> interface landscapeLeft and vice versa.
+        if deviceOrientation == .landscapeRight {
+            return .landscapeLeft
+        }
+        return .landscapeRight
+    }
+
+    static func resolveRestorePortraitMask(
+        didForceAutoRotateFromPortrait: Bool,
+        deviceOrientation: UIDeviceOrientation,
+        sceneOrientation: UIInterfaceOrientation
+    ) -> UIInterfaceOrientationMask? {
+        guard resolveShouldRestorePortraitOnExit(
+            didForceAutoRotateFromPortrait: didForceAutoRotateFromPortrait,
+            deviceIsLandscape: deviceOrientation.isLandscape
+        ) else {
+            return nil
+        }
+        guard sceneOrientation.isLandscape else {
+            return nil
+        }
+        return .portrait
+    }
+
+    static func mask(_ mask: UIInterfaceOrientationMask, contains orientation: UIInterfaceOrientation) -> Bool {
+        switch orientation {
+        case .portrait:
+            return mask.contains(.portrait)
+        case .portraitUpsideDown:
+            return mask.contains(.portraitUpsideDown)
+        case .landscapeLeft:
+            return mask.contains(.landscapeLeft)
+        case .landscapeRight:
+            return mask.contains(.landscapeRight)
+        default:
+            return false
+        }
+    }
+
+    static func describe(deviceOrientation: UIDeviceOrientation) -> String {
+        switch deviceOrientation {
+        case .portrait: return "portrait"
+        case .portraitUpsideDown: return "portraitUpsideDown"
+        case .landscapeLeft: return "landscapeLeft"
+        case .landscapeRight: return "landscapeRight"
+        case .faceUp: return "faceUp"
+        case .faceDown: return "faceDown"
+        case .unknown: return "unknown"
+        @unknown default: return "unknown(\(deviceOrientation.rawValue))"
+        }
+    }
+
+    static func describe(interfaceOrientation: UIInterfaceOrientation) -> String {
+        switch interfaceOrientation {
+        case .portrait: return "portrait"
+        case .portraitUpsideDown: return "portraitUpsideDown"
+        case .landscapeLeft: return "landscapeLeft"
+        case .landscapeRight: return "landscapeRight"
+        case .unknown: return "unknown"
+        @unknown default: return "unknown(\(interfaceOrientation.rawValue))"
+        }
+    }
+
+    static func describe(mask: UIInterfaceOrientationMask) -> String {
+        if mask == .all { return "all" }
+        if mask == .allButUpsideDown { return "allButUpsideDown" }
+        if mask == .portrait { return "portrait" }
+        if mask == .landscape { return "landscape" }
+        var parts: [String] = []
+        if mask.contains(.portrait) { parts.append("portrait") }
+        if mask.contains(.landscapeLeft) { parts.append("landscapeLeft") }
+        if mask.contains(.landscapeRight) { parts.append("landscapeRight") }
+        if mask.contains(.portraitUpsideDown) { parts.append("portraitUpsideDown") }
+        return parts.isEmpty ? "none" : parts.joined(separator: "|")
+    }
+
+    static func currentInterfaceOrientation(for viewController: UIViewController) -> UIInterfaceOrientation {
+        if let scene = activeWindowScene(for: viewController) {
+            return scene.interfaceOrientation
+        }
+        return .unknown
     }
 
     static func isSceneLandscape(for viewController: UIViewController) -> Bool {
@@ -1180,9 +1289,7 @@ enum CustomPlayerOrientationManager {
         supportedOrientations = .allButUpsideDown
         if let mask = preferredMask {
             requestOrientation(mask, in: viewController)
-        } else {
-            // Cancel any stale orientation retry from an earlier transition
-            requestGeneration += 1
+        } else if lastNotifiedSupportedOrientations != supportedOrientations {
             notifyOrientationUpdate(in: viewController)
         }
     }
@@ -1214,30 +1321,50 @@ enum CustomPlayerOrientationManager {
             requestGeneration += 1
             gen = requestGeneration
         }
-        notifyOrientationUpdate(in: viewController)
+
+        if lastNotifiedSupportedOrientations != supportedOrientations {
+            notifyOrientationUpdate(in: viewController)
+        }
+
         if #available(iOS 16.0, *) {
-            // Defer geometry update to the next runloop turn so UIKit commits the updated
-            // supportedInterfaceOrientations mask before evaluating the request (avoids Code 101 race).
+            // Defer geometry update to the next runloop turn so UIKit finishes the current layout pass.
             DispatchQueue.main.async { [weak viewController] in
                 guard let viewController = viewController else { return }
                 guard gen == requestGeneration else { return }
                 guard supportedOrientations.contains(mask) else { return }
                 guard let scene = activeWindowScene(for: viewController) else { return }
+                if self.mask(mask, contains: scene.interfaceOrientation) {
+                    return
+                }
                 let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
+                PerformanceDebugManager.shared.recordEvent(
+                    category: "rotation",
+                    level: "info",
+                    message: "请求旋转 -> \(describe(mask: mask)) (retry=\(retryCount), scene=\(describe(interfaceOrientation: scene.interfaceOrientation)), device=\(describe(deviceOrientation: UIDevice.current.orientation)))"
+                )
                 scene.requestGeometryUpdate(prefs) { [weak viewController] error in
-                    guard let viewController = viewController, retryCount < 2 else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak viewController] in
+                    let nsError = error as NSError
+                    PerformanceDebugManager.shared.recordEvent(
+                        category: "rotation",
+                        level: "warn",
+                        message: "requestGeometryUpdate失败 -> \(describe(mask: mask)): \(nsError.domain)(\(nsError.code)) \(nsError.localizedDescription)"
+                    )
+                    guard let viewController = viewController, retryCount < 1 else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak viewController] in
                         guard let viewController = viewController else { return }
                         guard gen == requestGeneration else { return }
                         guard supportedOrientations.contains(mask) else { return }
-                        _ = error
+                        guard let currentScene = activeWindowScene(for: viewController),
+                              !self.mask(mask, contains: currentScene.interfaceOrientation) else { return }
                         requestOrientation(mask, in: viewController, retryCount: retryCount + 1, generation: gen)
                     }
                 }
             }
         } else {
             let target: UIInterfaceOrientation
-            if mask == .landscapeRight || mask == .landscape {
+            if mask == .landscape {
+                target = (UIDevice.current.orientation == .landscapeRight) ? .landscapeLeft : .landscapeRight
+            } else if mask == .landscapeRight {
                 target = .landscapeRight
             } else if mask == .landscapeLeft {
                 target = .landscapeLeft
@@ -1250,6 +1377,7 @@ enum CustomPlayerOrientationManager {
     }
 
     static func notifyOrientationUpdate(in viewController: UIViewController) {
+        lastNotifiedSupportedOrientations = supportedOrientations
         if #available(iOS 16.0, *) {
             var visited = Set<ObjectIdentifier>()
             func notify(_ vc: UIViewController?) {
