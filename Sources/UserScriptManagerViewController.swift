@@ -26,6 +26,12 @@ final class UserScriptManagerViewController: UIViewController, UITableViewDataSo
         titleLabel.textColor = .label
         titleLabel.text = "管理面板"
 
+        let updateButton = TouchButton()
+        updateButton.translatesAutoresizingMaskIntoConstraints = false
+        updateButton.setImage(UIImage(systemName: "arrow.triangle.2.circlepath", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
+        updateButton.tintColor = .systemBlue
+        updateButton.addTarget(self, action: #selector(handleCheckUpdates), for: .touchUpInside)
+
         let settingsButton = TouchButton()
         settingsButton.translatesAutoresizingMaskIntoConstraints = false
         settingsButton.setImage(UIImage(systemName: "gearshape", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)), for: .normal)
@@ -45,6 +51,7 @@ final class UserScriptManagerViewController: UIViewController, UITableViewDataSo
         closeButton.addTarget(self, action: #selector(handleClose), for: .touchUpInside)
 
         headerView.addSubview(titleLabel)
+        headerView.addSubview(updateButton)
         headerView.addSubview(settingsButton)
         headerView.addSubview(addButton)
         headerView.addSubview(closeButton)
@@ -110,6 +117,11 @@ final class UserScriptManagerViewController: UIViewController, UITableViewDataSo
             settingsButton.widthAnchor.constraint(equalToConstant: 28),
             settingsButton.heightAnchor.constraint(equalToConstant: 28),
 
+            updateButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -14),
+            updateButton.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+            updateButton.widthAnchor.constraint(equalToConstant: 28),
+            updateButton.heightAnchor.constraint(equalToConstant: 28),
+
             searchContainer.topAnchor.constraint(equalTo: headerView.bottomAnchor, constant: 14),
             searchContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             searchContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
@@ -155,6 +167,74 @@ final class UserScriptManagerViewController: UIViewController, UITableViewDataSo
 
     @objc private func handleSearchChanged() {
         applyFilter()
+    }
+
+    @objc private func handleCheckUpdates() {
+        runUpdateCheck(for: allScripts)
+    }
+
+    private func runUpdateCheck(for targets: [UserScript]) {
+        guard !targets.isEmpty else {
+            let alert = UIAlertController(title: "检查更新", message: "当前没有已安装的脚本。", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "好", style: .default))
+            present(alert, animated: true)
+            return
+        }
+
+        let loadingAlert = UIAlertController(title: "正在检查更新", message: "正在检测 \(targets.count) 个脚本…", preferredStyle: .alert)
+        present(loadingAlert, animated: true)
+
+        UserScriptUpdater.checkForUpdates(scripts: targets) { [weak self] summary in
+            guard let self = self else { return }
+            loadingAlert.dismiss(animated: true) {
+                if summary.updates.isEmpty {
+                    var details = "已检查 \(summary.checkedCount) 个脚本，均已是最新版本。"
+                    if summary.skippedNoURLCount > 0 {
+                        details += "\n跳过 \(summary.skippedNoURLCount) 个无 @updateURL/@downloadURL 的脚本。"
+                    }
+                    if summary.failedCount > 0 {
+                        details += "\n\(summary.failedCount) 个脚本请求失败。"
+                    }
+                    let doneAlert = UIAlertController(title: "检查完成", message: details, preferredStyle: .alert)
+                    doneAlert.addAction(UIAlertAction(title: "好", style: .default))
+                    self.present(doneAlert, animated: true)
+                    return
+                }
+
+                let names = summary.updates.map { "• \($0.name): \($0.currentVersion) → \($0.remoteVersion)" }.joined(separator: "\n")
+                let alert = UIAlertController(
+                    title: "发现 \(summary.updates.count) 个脚本可更新",
+                    message: names,
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+                alert.addAction(UIAlertAction(title: "全部更新", style: .default) { [weak self] _ in
+                    guard let self = self else { return }
+                    for update in summary.updates {
+                        if let idx = self.allScripts.firstIndex(where: { $0.id == update.scriptId }) {
+                            var existing = self.allScripts[idx]
+                            existing.code = update.remoteCode
+                            existing.version = update.metadata.version ?? existing.version
+                            existing.namespace = update.metadata.namespace ?? existing.namespace
+                            existing.updateURL = update.metadata.updateURL ?? existing.updateURL
+                            existing.downloadURL = update.metadata.downloadURL ?? existing.downloadURL
+                            existing.runAt = update.metadata.runAt
+                            if update.metadata.hasExplicitMatchRules {
+                                existing.matchPattern = update.metadata.match
+                            }
+                            self.allScripts[idx] = existing
+                        }
+                    }
+                    UserScriptStore.shared.saveScripts(self.allScripts)
+                    self.loadData()
+                    self.onScriptsUpdated?()
+                    let okAlert = UIAlertController(title: "已更新", message: "已成功更新 \(summary.updates.count) 个脚本。", preferredStyle: .alert)
+                    okAlert.addAction(UIAlertAction(title: "好", style: .default))
+                    self.present(okAlert, animated: true)
+                })
+                self.present(alert, animated: true)
+            }
+        }
     }
 
     @objc private func handleOpenSettings() {
@@ -216,6 +296,17 @@ final class UserScriptManagerViewController: UIViewController, UITableViewDataSo
         }
         let nav = UINavigationController(rootViewController: editor)
         present(nav, animated: true)
+    }
+
+    func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard indexPath.row < filteredScripts.count else { return nil }
+        let script = filteredScripts[indexPath.row]
+        let checkAction = UIContextualAction(style: .normal, title: "检查更新") { [weak self] _, _, done in
+            self?.runUpdateCheck(for: [script])
+            done(true)
+        }
+        checkAction.backgroundColor = .systemBlue
+        return UISwipeActionsConfiguration(actions: [checkAction])
     }
 
     func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
