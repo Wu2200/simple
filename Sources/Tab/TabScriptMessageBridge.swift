@@ -267,6 +267,11 @@ extension TabItem: WKScriptMessageHandler {
             handleCookieDelete(requestID: reqId, details: details, message: message)
         } else if action == "cookie_set", let reqId = body["id"] as? String, let details = body["details"] as? [String: Any] {
             handleCookieSet(requestID: reqId, details: details, message: message)
+        } else if action == "xhr_abort", let reqId = body["id"] as? String {
+            guard (body["bridgeToken"] as? String) == gmBridgeToken else { return }
+            if let task = activeGMXHRTasks.removeValue(forKey: reqId) {
+                task.cancel()
+            }
         } else if action == "xhr", let reqId = body["id"] as? String {
             if let permErr = xhrPermissionError(body: body, message: message) {
                 respondToXhrError(requestID: reqId, errorText: permErr)
@@ -282,6 +287,7 @@ extension TabItem: WKScriptMessageHandler {
 
             let method = (body["method"] as? String) ?? "GET"
             let responseType = ((body["responseType"] as? String) ?? "").lowercased()
+            let isAnonymous = (body["anonymous"] as? Bool) ?? false
             var request = URLRequest(url: targetURL)
             request.httpMethod = method
 
@@ -292,8 +298,12 @@ extension TabItem: WKScriptMessageHandler {
                 request.timeoutInterval = 30.0
             }
 
+            var hasExplicitCookieHeader = false
             if let headers = body["headers"] as? [String: Any] {
                 for (k, v) in headers {
+                    if k.lowercased() == "cookie" {
+                        hasExplicitCookieHeader = true
+                    }
                     request.setValue("\(v)", forHTTPHeaderField: k)
                 }
             }
@@ -306,46 +316,85 @@ extension TabItem: WKScriptMessageHandler {
                 request.httpBody = dataString.data(using: .utf8)
             }
 
-            let task = Self.gmURLSession.dataTask(with: request) { [weak self] data, response, error in
-                DispatchQueue.main.async {
-                    if let error = error {
-                        self?.respondToXhrError(requestID: reqId, errorText: error.localizedDescription)
-                        return
-                    }
-
-                    let httpResp = response as? HTTPURLResponse
-                    let statusCode = httpResp?.statusCode ?? 200
-                    let responseText: String
-                    if let data = data {
-                        responseText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
-                    } else {
-                        responseText = ""
-                    }
-
-                    var headerLines: [String] = []
-                    if let allHeaders = httpResp?.allHeaderFields {
-                        for (k, v) in allHeaders {
-                            headerLines.append("\(k): \(v)")
+            let startRequest: (URLRequest) -> Void = { [weak self] finalRequest in
+                guard let self = self, !self.isDestroyed else { return }
+                let task = Self.gmURLSession.dataTask(with: finalRequest) { [weak self] data, response, error in
+                    DispatchQueue.main.async {
+                        self?.activeGMXHRTasks.removeValue(forKey: reqId)
+                        if let error = error {
+                            let nsErr = error as NSError
+                            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+                                return
+                            }
+                            let isTimeout = (nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorTimedOut)
+                            self?.respondToXhrError(requestID: reqId, errorText: error.localizedDescription, isTimeout: isTimeout)
+                            return
                         }
+
+                        let httpResp = response as? HTTPURLResponse
+                        let statusCode = httpResp?.statusCode ?? 200
+                        let responseText: String
+                        if let data = data {
+                            responseText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+                        } else {
+                            responseText = ""
+                        }
+
+                        var headerLines: [String] = []
+                        if let allHeaders = httpResp?.allHeaderFields {
+                            for (k, v) in allHeaders {
+                                headerLines.append("\(k): \(v)")
+                            }
+                        }
+                        let headersString = headerLines.joined(separator: "\r\n")
+                        let finalUrlString = response?.url?.absoluteString ?? urlString
+                        let needsBinary = (responseType == "arraybuffer" || responseType == "blob")
+                        let base64String = (needsBinary ? data?.base64EncodedString() : nil) ?? ""
+
+                        let callArgs: [Any] = [reqId, statusCode, responseText, headersString, finalUrlString, base64String]
+                        let argsData = (try? JSONSerialization.data(withJSONObject: callArgs, options: [])) ?? Data()
+                        let argsJSON = String(data: argsData, encoding: .utf8) ?? "[]"
+
+                        self?.webView.evaluateJavaScript("if (typeof window.__gm_handleXhrResponse === 'function') { window.__gm_handleXhrResponse.apply(null, \(argsJSON)); }", completionHandler: nil)
                     }
-                    let headersString = headerLines.joined(separator: "\r\n")
-                    let finalUrlString = response?.url?.absoluteString ?? urlString
-                    let needsBinary = (responseType == "arraybuffer" || responseType == "blob")
-                    let base64String = (needsBinary ? data?.base64EncodedString() : nil) ?? ""
-
-                    let callArgs: [Any] = [reqId, statusCode, responseText, headersString, finalUrlString, base64String]
-                    let argsData = (try? JSONSerialization.data(withJSONObject: callArgs, options: [])) ?? Data()
-                    let argsJSON = String(data: argsData, encoding: .utf8) ?? "[]"
-
-                    self?.webView.evaluateJavaScript("if (typeof window.__gm_handleXhrResponse === 'function') { window.__gm_handleXhrResponse.apply(null, \(argsJSON)); }", completionHandler: nil)
                 }
+                self.activeGMXHRTasks[reqId] = task
+                task.resume()
             }
-            task.resume()
+
+            let cookiePerm = UserScriptStore.shared.cookiePermission
+            let pageHost = (message.frameInfo.request.url?.host ?? webView.url?.host)?.lowercased() ?? ""
+            let targetHost = targetURL.host?.lowercased() ?? ""
+            let shouldAttachCookies: Bool
+            if isAnonymous || hasExplicitCookieHeader || cookiePerm == .disabled {
+                shouldAttachCookies = false
+            } else if cookiePerm == .allDomains {
+                shouldAttachCookies = true
+            } else {
+                shouldAttachCookies = !pageHost.isEmpty && (targetHost == pageHost || cookieDomain(pageHost, matches: targetHost) || cookieDomain(targetHost, matches: pageHost))
+            }
+
+            if shouldAttachCookies {
+                webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                    guard let self = self else { return }
+                    let matching = cookies.filter { self.cookieMatchesURL($0, url: targetURL) }
+                    var reqWithCookies = request
+                    if !matching.isEmpty {
+                        let header = matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                        reqWithCookies.setValue(header, forHTTPHeaderField: "Cookie")
+                    }
+                    DispatchQueue.main.async {
+                        startRequest(reqWithCookies)
+                    }
+                }
+            } else {
+                startRequest(request)
+            }
         }
     }
 
-    private func respondToXhrError(requestID: String, errorText: String) {
-        let errArgs: [Any] = [requestID, errorText]
+    private func respondToXhrError(requestID: String, errorText: String, isTimeout: Bool = false) {
+        let errArgs: [Any] = [requestID, errorText, isTimeout]
         let errData = (try? JSONSerialization.data(withJSONObject: errArgs, options: [])) ?? Data()
         let errJSON = String(data: errData, encoding: .utf8) ?? "[]"
         DispatchQueue.main.async { [weak self] in
