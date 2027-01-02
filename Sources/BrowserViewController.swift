@@ -219,13 +219,14 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
         if miniAudioBar.isHidden || miniAudioBar.alpha <= 0.01 {
             inset = 24
         } else {
+            let barHeight = miniAudioBar.bounds.height > 0 ? miniAudioBar.bounds.height : 84
             let barTop = miniAudioBarCurrentOrigin.y > 0 ? miniAudioBarCurrentOrigin.y : miniAudioBar.frame.minY
             let webBottom = webContainer.frame.maxY
             if webBottom > 0 && barTop < webBottom {
-                let barBottom = barTop + 84
+                let barBottom = barTop + barHeight
                 // Only lift the button when the mini bar is near the bottom area of the web view
                 if barBottom >= webBottom - 160 {
-                    inset = max(24, Int(round(webBottom - barTop + 8)))
+                    inset = max(24, Int(round(webBottom - barTop + 6)))
                 } else {
                     inset = 24
                 }
