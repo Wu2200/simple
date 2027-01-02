@@ -62,6 +62,7 @@ final class BrowserViewController: UIViewController, UITextFieldDelegate, TabIte
     let addressField = AddressTextField()
     let expandButton = TouchButton()
     let clearButton = TouchButton()
+    let scanButton = TouchButton()
     let reloadButton = TouchButton()
     let progressView = UIProgressView(progressViewStyle: .default)
 
