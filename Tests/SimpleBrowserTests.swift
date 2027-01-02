@@ -2758,4 +2758,13 @@ final class SimpleBrowserTests: XCTestCase {
         XCTAssertFalse(CustomPlayerMediaItem.isSeekTargetBuffered(ranges: ranges, target: .infinity))
         XCTAssertFalse(CustomPlayerMediaItem.isSeekTargetBuffered(ranges: [], target: 0))
     }
+
+    func testDownloadScriptHandlesRemoteAnchorDownloadLinks() {
+        let script = TabItem.coreDownloadScriptSource
+        XCTAssertTrue(script.contains("sendRemoteDownload"))
+        XCTAssertTrue(script.contains("handleAnchorDownload"))
+        XCTAssertTrue(script.contains("url: url"))
+        XCTAssertTrue(script.contains("filename: filename || ''"))
+        XCTAssertTrue(script.contains("if (handleAnchorDownload(el))"))
+    }
 }
