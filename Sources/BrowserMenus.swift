@@ -447,14 +447,34 @@ extension BrowserViewController {
 
     func showSearchEnginePicker() {
         let alert = UIAlertController(title: "选择默认搜索引擎", message: nil, preferredStyle: .actionSheet)
+        let activeCustomId = SearchEngineStore.shared.currentCustomEngine?.id
         for engine in SearchEngine.allCases {
-            let isCurrent = engine == SearchEngineStore.shared.currentEngine
+            let isCurrent = (activeCustomId == nil) && (engine == SearchEngineStore.shared.currentEngine)
             let title = isCurrent ? "\(engine.name) ✓" : engine.name
             alert.addAction(UIAlertAction(title: title, style: .default) { _ in
-                SearchEngineStore.shared.currentEngine = engine
+                SearchEngineStore.shared.selectBuiltIn(engine)
             })
         }
+        for custom in SearchEngineStore.shared.customEngines {
+            let isCurrent = (activeCustomId == custom.id)
+            let title = isCurrent ? "\(custom.name) ✓" : custom.name
+            alert.addAction(UIAlertAction(title: title, style: .default) { _ in
+                SearchEngineStore.shared.selectCustom(id: custom.id)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "管理自定义搜索引擎…", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            let vc = CustomSearchEngineManagerViewController()
+            let nav = UINavigationController(rootViewController: vc)
+            nav.modalPresentationStyle = .pageSheet
+            self.present(nav, animated: true)
+        })
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let popover = alert.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
         present(alert, animated: true)
     }
 
@@ -640,13 +660,21 @@ extension BrowserViewController {
         ))
 
 
-        let currentEngine = SearchEngineStore.shared.currentEngine
         items.append(CustomBottomSheetItem(
-            title: currentEngine.name,
+            title: SearchEngineStore.shared.currentEngineDisplayName,
             iconName: "magnifyingglass",
             dismissOnTap: true,
             handler: { [weak self] in
                 self?.showSearchEnginePicker()
+            }
+        ))
+
+        items.append(CustomBottomSheetItem(
+            title: "页内查找",
+            iconName: "text.magnifyingglass",
+            dismissOnTap: true,
+            handler: { [weak self] in
+                self?.presentFindInPage()
             }
         ))
 
@@ -700,7 +728,7 @@ extension BrowserViewController {
         let panel = CustomBottomSheetViewController(title: "选项", items: items, layout: .grid)
         if #available(iOS 16.0, *) {
             if let presentation = panel.sheetPresentationController {
-                presentation.detents = [.custom { _ in 260 }]
+                presentation.detents = [.custom { _ in 320 }]
                 presentation.prefersGrabberVisible = false
                 presentation.preferredCornerRadius = 24
             }
