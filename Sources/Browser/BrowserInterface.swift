@@ -149,6 +149,25 @@ extension BrowserViewController {
             for: .touchUpInside
         )
 
+        scanButton.translatesAutoresizingMaskIntoConstraints = false
+        scanButton.tintColor = UIColor(red: 0.48, green: 0.48, blue: 0.51, alpha: 1.0)
+        scanButton.setImage(
+            UIImage(
+                systemName: "qrcode.viewfinder",
+                withConfiguration: UIImage.SymbolConfiguration(
+                    pointSize: 15,
+                    weight: .medium
+                )
+            ),
+            for: .normal
+        )
+        scanButton.hitTestInsets = UIEdgeInsets(top: -8, left: -8, bottom: -8, right: -8)
+        scanButton.addTarget(
+            self,
+            action: #selector(handleScanQRCode),
+            for: .touchUpInside
+        )
+
         progressView.translatesAutoresizingMaskIntoConstraints = false
         progressView.progressTintColor = .systemBlue
         progressView.trackTintColor = .clear
@@ -209,6 +228,7 @@ extension BrowserViewController {
         addressContentView.addSubview(expandButton)
         addressContentView.addSubview(reloadButton)
         addressContentView.addSubview(clearButton)
+        addressContentView.addSubview(scanButton)
         addressContentView.addSubview(progressView)
 
         bottomPanel.addSubview(addressContainer)
@@ -373,6 +393,16 @@ extension BrowserViewController {
             ),
             clearButton.widthAnchor.constraint(equalToConstant: 24),
             clearButton.heightAnchor.constraint(equalToConstant: 24),
+
+            scanButton.trailingAnchor.constraint(
+                equalTo: addressContentView.trailingAnchor,
+                constant: -10
+            ),
+            scanButton.centerYAnchor.constraint(
+                equalTo: addressContentView.centerYAnchor
+            ),
+            scanButton.widthAnchor.constraint(equalToConstant: 24),
+            scanButton.heightAnchor.constraint(equalToConstant: 24),
 
             expandButton.trailingAnchor.constraint(
                 equalTo: reloadButton.leadingAnchor,
